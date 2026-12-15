@@ -159,6 +159,9 @@ const orbit: OrbitBridge = {
   },
   linear: {
     catalog: () => ipcRenderer.invoke('orbit:linear:catalog'),
+    links: scope => ipcRenderer.invoke('orbit:linear:links', scope),
+    resolve: (scope, ids) => ipcRenderer.invoke('orbit:linear:resolve', scope, ids),
+    saveLinks: (scope, edits) => ipcRenderer.invoke('orbit:linear:saveLinks', scope, edits),
     lookup: (scope, number) => ipcRenderer.invoke('orbit:linear:lookup', scope, number),
     issueProjects: (scope, issueIds) => ipcRenderer.invoke('orbit:linear:issueProjects', scope, issueIds),
     issues: (at) => ipcRenderer.invoke('orbit:linear:issues', at),

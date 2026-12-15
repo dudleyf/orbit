@@ -204,6 +204,7 @@ export function outsideRows(
       seenAt: iso(s.seenAt),
       markedDoneAt: iso(s.markedDoneAt),
       parentId,
+      ...(s.parentRef ? { hasParent: true as const } : {}),
       ...(dotOwnWork(s.provider, s.nativeRef, parentKey, parentId, dotWork) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
@@ -237,9 +238,10 @@ export function runRows(
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
   const shifts = shiftLinks(db)
   const links = linksByCard(db)
-  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, ...turn }) => {
+  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, outsideParentRef, ...turn }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
-    const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
+    const parentKey = parentRef ?? (outsideParentRef && parentKeyOf(run.provider, outsideParentRef))
+    const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentKey)
     const cardKey = sessionCardKey(run.provider, run.nativeRef, run.id)
     const linear = links.get(cardKey)
     const step = runStep(run, turn)
@@ -274,7 +276,8 @@ export function runRows(
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,
       markedDoneAt: doneAt,
       parentId,
-      ...(dotOwnWork(run.provider, run.nativeRef, parentRef, parentId, dotWork) ? { dotTask: true as const } : {}),
+      ...(parentKey ? { hasParent: true as const } : {}),
+      ...(dotOwnWork(run.provider, run.nativeRef, parentKey, parentId, dotWork) ? { dotTask: true as const } : {}),
       cardKey,
       ...(linear ? { linear } : {}),
       ...(jobs?.length ? { jobs } : {}),

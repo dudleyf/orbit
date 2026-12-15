@@ -20,8 +20,13 @@ export function findLaunch(db: DatabaseSync, requestId: string): Receipt | null 
   return (row as Receipt | undefined) ?? null
 }
 
+/** Keep every receipt until the account is known. Multiple runs can end up on the same native card. */
+export function launchCards(db: DatabaseSync): [string, Receipt][] {
+  const rows = stmt(db, `SELECT ${LINK}, r.provider, r.native_ref AS nativeRef ${FROM}`).all() as (Receipt & { provider: Provider; nativeRef: string | null })[]
+  return rows.map(({ provider, nativeRef, ...link }) => [sessionCardKey(provider, nativeRef, link.runId), link])
+}
+
 /** A provider's native session can outlive the run that launched it. Its card keeps the original launch time. */
 export function linksByCard(db: DatabaseSync): Map<string, Link> {
-  const rows = stmt(db, `SELECT ${LINK}, r.provider, r.native_ref AS nativeRef ${FROM}`).all() as (Receipt & { provider: Provider; nativeRef: string | null })[]
-  return new Map(rows.map(({ runId, provider, nativeRef, ...link }) => [sessionCardKey(provider, nativeRef, runId), link]))
+  return new Map(launchCards(db))
 }

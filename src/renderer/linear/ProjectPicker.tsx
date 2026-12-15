@@ -1,20 +1,12 @@
 import { DropdownMenu, DropdownMenuList, Input, InputControlItem, MenuOption, Text } from '@orbit/design-system'
 import { ChevronDown, FolderKanban } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { isIssueNumber, type Catalog, type IssueMatch, type Project, type Read } from '../../shared/linear'
+import { issueNumber, type Catalog, type IssueMatch, type Project, type Read } from '../../shared/linear'
 import type { LinearState } from './useLinearProject'
 import styles from './LinearView.module.css'
 
 type Option = { project: Project; issue?: IssueMatch }
 type Answer = { number: string; result: Read<IssueMatch[]> }
-
-function issueNumber(text: string) {
-  // P-123 and P-TEAM-123 are Linear project keys.
-  if (/^P-/i.test(text)) return null
-  const url = /^https:\/\/linear\.app\/[^/]+\/issue\/([^/?#]+)/i.exec(text)
-  const value = (url?.[1] ?? text.replace(/^#/, '')).toUpperCase()
-  return isIssueNumber(value) ? value : null
-}
 
 function suggestions(projects: Project[], text: string, matches: IssueMatch[]): Option[] {
   const options: Option[] = []
@@ -34,13 +26,21 @@ function suggestions(projects: Project[], text: string, matches: IssueMatch[]): 
 // Session updates arrive more often than the set of working issues changes. Only query for a new
 // set of unknown IDs or a refreshed catalog, and never load the issue trees of other projects.
 function useWorkingProjects(catalog: Catalog, state: LinearState, workingIssues: Set<string>, open: boolean) {
-  const { issueProjects, accessLost, working, issues } = state
+  const { issueProjects, accessLost, working, issues, links } = state
   const [answer, setAnswer] = useState<{ catalog: Catalog; ids: string; result: Read<string[]> }>()
   const remaining = new Set(open && working ? workingIssues : [])
   const projects = new Set<string>()
   if (remaining.size) {
     for (const issue of issues) {
       if (remaining.delete(issue.id)) projects.add(issue.projectId)
+    }
+    if (catalog.scope.workspaceId === links.scope?.workspaceId && catalog.scope.userId === links.scope.userId) {
+      for (const id of remaining) {
+        const issue = links.issues.get(id)
+        if (!issue) continue
+        remaining.delete(id)
+        if (issue.projectId) projects.add(issue.projectId)
+      }
     }
   }
   const ids = [...remaining].sort().join(',')
@@ -73,7 +73,7 @@ export function ProjectPicker({ catalog, state, workingIssues }: { catalog: Cata
   const list = useId()
   const open = input !== null
   const text = input?.trim() ?? ''
-  const number = issueNumber(text)
+  const number = issueNumber(text, catalog.workspaceSlug)
   const current = projects.find(p => p.id === state.selection?.projectId)
   const activeWork = useWorkingProjects(catalog, state, workingIssues, open)
   const filtered = open ? projects.filter(p => (!mine || p.mine) && (!working || activeWork.projects.has(p.id))) : []

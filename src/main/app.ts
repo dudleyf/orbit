@@ -730,7 +730,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
     // Tasks and the housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
     combineHooks(analyzedOnly(combineHooks(jobs, forYou)), {
-      onCardMoved: () => broadcast({ kind: 'board' }),
+      onCardMoved: () => broadcast({ kind: 'board', rekey: true }),
       onTurnEnded: (run) => {
         quitGuard.turnEnded()
         usageService.turnEnded(run.provider)

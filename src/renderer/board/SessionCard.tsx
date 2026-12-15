@@ -1,8 +1,9 @@
 import { Button, HoverTooltip, Input, Tag, Text, VisuallyHidden } from '@orbit/design-system'
-import { ArrowUpRight, ChevronRight, Pencil } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Link2, Pencil } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { costLines } from '../../shared/cost'
+import { isLinkRoot } from '../../shared/linearLinks'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { formatAgo, NEEDS_YOU_LABEL } from '../../shared/status'
@@ -10,6 +11,7 @@ import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
 import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
 import { PROVIDER_LABEL } from '../composer/send'
+import type { LinearLinks } from '../linear/useLinearLinks'
 import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './Board.module.css'
@@ -93,7 +95,42 @@ function TurnTime({ startedAt }: { startedAt: string }) {
   return time && ` ${time}`
 }
 
+export type CardLinks = Pick<LinearLinks, 'book' | 'issues' | 'homeLabels' | 'openLinks'>
+
+export function projectlessLabel(row: OutsideRow, links?: CardLinks) {
+  if (!isLinkRoot(row)) return null
+  const id = links?.book.entries[row.cardKey]?.primary
+  if (!id || !links) return null
+  const issue = links.issues.get(id)
+  if (issue && issue.projectId !== null) return null
+  const key = issue?.key ?? links.homeLabels?.get(id)
+  return key ? key + ' · No project' : null
+}
+
+/** A root card owns its family's links, even when clicking the title opens a waiting child. */
+export function LinkButton({ row, links, disabled }: { row: OutsideRow; links: CardLinks; disabled?: boolean }) {
+  if (!isLinkRoot(row)) return null
+  const primary = links.book.entries[row.cardKey]?.primary
+  const label = primary ? 'Manage Linear links' : 'Link to Linear issue'
+  const key = primary && links.issues.get(primary)?.key
+  return (
+    <HoverTooltip content={key ? label + ' · ' + key : label} focusable={false}>
+      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Link2 />} disabled={disabled}
+        data-linear-card={row.cardKey}
+        className={primary ? styles.accent : undefined} aria-label={label + ' for ' + rowTitle(row)} aria-haspopup="dialog"
+        onMouseDown={e => e.preventDefault()}
+        onDragStart={e => { e.preventDefault(); e.stopPropagation() }}
+        onClick={e => {
+          e.stopPropagation()
+          e.currentTarget.focus()
+          links.openLinks(row)
+        }} />
+    </HoverTooltip>
+  )
+}
+
 export interface SessionCardProps {
+  links?: CardLinks
   row: OutsideRow
   /** Outside a Home column, spell out the provider, status and ongoing step without a hover. */
   showActivity?: boolean
@@ -157,6 +194,7 @@ export interface SessionCardProps {
  */
 export function SessionCard({
   row,
+  links,
   showActivity = false,
   sideSessions = [],
   waitingOn = null,
@@ -290,6 +328,7 @@ export function SessionCard({
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
           {!showActivity && <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>}
           {dotted([
+            !showActivity && projectlessLabel(row, links),
             folders && <span title={folders.title}>{folders.label}</span>,
             row.git && <GitChip git={row.git} density="card" />,
             row.checks?.length ? <CardChecks checks={row.checks} /> : null,
@@ -298,7 +337,8 @@ export function SessionCard({
           ])}
         </Text>
         <div className={styles.iconActions}>
-          {/* The dot's card is never done and always leads: it keeps only Rename. */}
+          {links && <LinkButton row={row} links={links} disabled={busy} />}
+          {/* The dot's card is never done and always leads. */}
           {!assistant && onPin && (
             <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
           )}

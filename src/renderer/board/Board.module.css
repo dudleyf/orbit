@@ -260,6 +260,12 @@
 .meta {
   display: block;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Leave room for the branch and unbroken Git status before fitting the actions beside them. */
+.meta:has([data-git]) {
+  flex: 1 1 9rem;
 }
 
 .meta > svg {
@@ -286,8 +292,9 @@
 
 .foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--gap-md);
+  gap: var(--gap-xs) var(--gap-md);
   min-width: 0;
 }
 

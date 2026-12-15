@@ -1,4 +1,5 @@
 import { AttachmentContentError, parseMessage } from './attachments'
+import type { LinkBook } from './linearLinks'
 import type { NewSession } from './thread'
 import { isTicketId, type TicketStateType } from './tickets'
 
@@ -18,13 +19,28 @@ export type Issue = {
   status: string
   statusType: TicketStateType | null
 }
-export type Read<T> = { kind: 'ok'; value: T } | { kind: 'unavailable' | 'denied' | 'transient'; message: string }
-export type Catalog = { scope: Scope; projects: Project[] }
+export type Read<T> =
+  | { kind: 'ok'; value: T }
+  | { kind: 'unavailable' | 'denied'; message: string }
+  | { kind: 'transient'; message: string; candidateConflicts?: string[] }
+export type VerifiedScope = { scope: Scope; workspaceSlug: string | null }
+export type LinkSnapshot = VerifiedScope & { book: LinkBook }
+/** Main can attach the local link book to the same verified catalog read. */
+export type Catalog = { scope: Scope; projects: Project[]; workspaceSlug?: string | null; book?: LinkBook }
 export type IssueMatch = Pick<Issue, 'id' | 'key' | 'title'> & { projectId: string | null }
 
 /** Only send an issue identifier or a bare number to Linear. Project text stays local. */
 export function isIssueNumber(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 64 && (isTicketId(value) || /^\d+$/.test(value))
+}
+
+/** The project picker and session editor share one boundary for text sent to issue lookup. */
+export function issueNumber(text: string, workspaceSlug?: string | null) {
+  const url = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([^/?#]+)/i.exec(text)
+  if (url && url[1] !== workspaceSlug) return null
+  const value = (url?.[2] ?? text.replace(/^#/, '')).toUpperCase()
+  // P-123 and P-TEAM-123 are Linear project keys.
+  return !value.startsWith('P-') && isIssueNumber(value) ? value : null
 }
 
 export function matchesNumber(key: string, number: string): boolean {
@@ -67,7 +83,7 @@ export function launchMessage(text: unknown, images: unknown) {
 }
 
 /** Only the stable identity and original launch time travel with a board row. */
-export type Link = Scope & { issueId: string; startedAt: number }
+export type Link = Scope & { issueId: string; startedAt: number; runId?: string }
 
 export function compare(review: Review, fresh: Preview, acceptMissing: boolean): Decision {
   const { target, hashes } = fresh.review

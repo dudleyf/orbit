@@ -1,18 +1,19 @@
 import { Button, InputControlItem, Search, Text, VisuallyHidden } from '@orbit/design-system'
-import { ChevronDown, ChevronRight, ChevronUp, Plus, RefreshCw, X } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronRight, ChevronUp, Plus, RefreshCw, X } from 'lucide-react'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react'
 import type { Detail } from '../../shared/linear'
-import { activityAt, familyOpens, rowTitle, sessionPlacement } from '../../shared/outside'
+import { activityAt, familyOpens, rowTitle, sessionPlacement, type SessionFamily } from '../../shared/outside'
 import { formatWhen } from '../../shared/status'
 import type { OutsideRow } from '../../shared/types'
 import { agoWords } from '../agents/words'
-import { FoldedRows, FoldToggle, SessionCard, SessionRow, SideRows, sideCount } from '../board/SessionCard'
+import { FoldedRows, FoldToggle, LinkButton, SessionCard, SessionRow, SideRows, sideCount, type CardLinks } from '../board/SessionCard'
+import { COLUMN_LOOK } from '../board/look'
 import { ticketLook } from '../board/TicketChip'
 import { PROVIDER_LABEL } from '../composer/send'
 import { OpenExternal } from '../openExternal'
 import { Markdown } from '../thread/Markdown'
 import { ProjectPicker } from './ProjectPicker'
-import { visibleSessions, type IssueSessions } from './sessions'
+import { visibleSessions, type IssueSessions, type RelatedSession } from './sessions'
 import { projectTree, type Projection } from './tree'
 import type { LinearState } from './useLinearProject'
 import styles from './LinearView.module.css'
@@ -22,7 +23,7 @@ const searchLabel = 'Search by title or ID'
 type Monitor = {
   sessions: IssueSessions
   now: number
-  onView(row: OutsideRow): void
+  onView(row: OutsideRow, family?: SessionFamily): void
 }
 
 export function LinearView({ state, ...monitor }: { state: LinearState } & Monitor): JSX.Element {
@@ -30,6 +31,14 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
   const { sessions, now } = monitor
   const { rows, totals, revealed } = useMemo(() => projectTree(issues, sessions.activity, view), [issues, sessions.activity, view])
   useEffect(() => state.reveal(revealed), [state.reveal, revealed])
+  // Once every earlier session resumes, a later history list starts folded again.
+  useEffect(() => {
+    if (loading || state.links.loading || !state.links.scope) return
+    for (const id of view.expandedHistory) {
+      if (sessions.byIssue.get(id)?.earlier.length || sessions.relatedByIssue.get(id)?.some(ref => ref.state === 'earlier')) continue
+      state.showHistory(id, false)
+    }
+  }, [loading, state.links.loading, state.links.scope, view.expandedHistory, sessions, state.showHistory])
   useLayoutEffect(state.restoreScroll, [state.restoreScroll, sessions, view.all])
   const complete = updatedAt !== null
   return (
@@ -64,6 +73,11 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
           </>
         )}
         {state.settingsError && <Text role="alert" variant="body-sm" tone="system-warning">Could not load or save Linear preferences.</Text>}
+        {catalog && state.links.error?.kind === 'transient' && (
+          <Text role="alert" variant="body-sm" tone="system-warning">
+            {state.links.error.message} <Button hierarchy="link" size="xs" onClick={() => void state.links.retry()}>Retry links</Button>
+          </Text>
+        )}
         {error && (
           <Text role="alert" variant="body-sm" tone="system-warning">
             <span>{error.message}</span>{updatedAt && <span> Last updated {agoWords(updatedAt, now)}.</span>}
@@ -129,57 +143,97 @@ function IssueRow({ row, state, ...monitor }: { row: Projection['rows'][number];
               </Text>}
         </section>
       )}
-      <IssueCards issueId={issue.id} {...monitor} />
+      <IssueCards issueId={issue.id} state={state} {...monitor} />
     </li>
   )
 }
 
-function IssueCards({ issueId, sessions, now, onView }: { issueId: string } & Monitor) {
+function idleStatus(row: OutsideRow) {
+  return row.lastTurn === 'failed' ? 'Failed' : row.lastTurn === 'interrupted' ? 'Interrupted' : 'Idle'
+}
+
+function IssueCards({ issueId, state, sessions, now, onView }: { issueId: string; state: LinearState } & Monitor) {
   const bucket = sessions.byIssue.get(issueId)
-  if (!bucket) return null
+  const related = sessions.relatedByIssue.get(issueId) ?? []
+  if (!bucket && !related.length) return null
+  const earlier = related.filter(reference => reference.state === 'earlier')
+  const rows = bucket?.earlier ?? []
+  const historyOpen = state.view.expandedHistory.has(issueId)
   return (
     <ul className={styles.cards}>
-      {visibleSessions(bucket).map(family => {
+      {bucket && visibleSessions(bucket).map(family => {
         const { row, placement, ownPlacement, children, waitingOn } = family
         const at = new Date(family.at).toISOString()
+        const open = (member: OutsideRow) => onView(member, family)
         if (placement.column !== 'recent') {
-          return <SessionCard key={row.id} showActivity row={row} {...placement} done={ownPlacement.done}
+          return <SessionCard key={row.id} showActivity row={row} links={state.links} {...placement} done={ownPlacement.done}
             cardDone={placement.done} ownPlacement={ownPlacement} activeAt={at} sideSessions={children}
-            waitingOn={waitingOn} now={now} onView={onView} />
+            waitingOn={waitingOn} now={now} onView={open} />
         }
-        const status = row.lastTurn === 'failed' ? 'Failed' : row.lastTurn === 'interrupted' ? 'Interrupted' : 'Idle'
         return (
           <SessionRow key={row.id} row={row} opens={familyOpens(family)} placement={placement} at={at} now={now}
-            onView={onView} busy={false} label={rowTitle(row)}
+            onView={open} busy={false} label={rowTitle(row)}
+            actions={<LinkButton row={row} links={state.links} />}
             badge={<>
               <Text as="span" variant="body-xs" tone="secondary">{PROVIDER_LABEL[row.provider]}</Text>
-              <Text as="span" variant="body-xs" tone={row.lastTurn === 'failed' ? 'system-destructive' : 'secondary'}>{status}</Text>
+              <Text as="span" variant="body-xs" tone={row.lastTurn === 'failed' ? 'system-destructive' : 'secondary'}>{idleStatus(row)}</Text>
             </>}
             below={children.length > 0 && (
               <FoldedRows count={sideCount(children.length)} label="Side sessions" rows={children}>
-                <SideRows rows={children} now={now} busy={false} onView={onView} />
+                <SideRows rows={children} now={now} busy={false} onView={open} />
               </FoldedRows>
             )} />
         )
       })}
-      {bucket.earlier.length > 0 && <EarlierSessions rows={bucket.earlier} now={now} onView={onView} />}
+      {related.map(reference => reference.state !== 'earlier' && (
+        <Reference key={reference.family.row.id} reference={reference} onView={onView} links={state.links} />
+      ))}
+      {rows.length + earlier.length > 0 && (
+        <EarlierSessions rows={rows} related={earlier} now={now} onView={onView} links={state.links}
+          open={historyOpen} onToggle={() => state.showHistory(issueId, !historyOpen)} />
+      )}
     </ul>
   )
 }
 
-function EarlierSessions({ rows, now, onView }: { rows: OutsideRow[] } & Pick<Monitor, 'now' | 'onView'>) {
-  const [open, setOpen] = useState(false)
+function Reference({ reference, onView, links }: { reference: RelatedSession; links: CardLinks } & Pick<Monitor, 'onView'>) {
+  const { family, primaryKey, state } = reference
+  const title = rowTitle(family.row)
+  const status = state === 'earlier' ? 'Earlier' : state === 'idle' ? idleStatus(family.row) : COLUMN_LOOK[state].label
+  return (
+    <li className={styles.referenceRow}>
+      <Text as="button" variant="body-sm" className={styles.reference} onClick={() => onView(familyOpens(family), family)}>
+        <ArrowUpRight size={14} aria-hidden />
+        <VisuallyHidden>Open related session</VisuallyHidden>
+        <span className={styles.referenceTitle} title={title}>{title}</span>
+        <Text as="span" variant="body-xs" tone="secondary" className={styles.primary}>· {primaryKey ?? 'Primary unavailable'}</Text>
+        <Text as="span" variant="body-xs" tone="secondary" className={styles.referenceStatus}>{status}</Text>
+      </Text>
+      <LinkButton row={family.row} links={links} />
+    </li>
+  )
+}
+
+function EarlierSessions({ rows, related, now, onView, links, open, onToggle }: Pick<Monitor, 'now' | 'onView'> & {
+  rows: OutsideRow[]
+  related: RelatedSession[]
+  links: CardLinks
+  open: boolean
+  onToggle(): void
+}) {
   return (
     <li>
-      <FoldToggle open={open} onToggle={() => setOpen(!open)} text={`Earlier sessions (${rows.length})`} />
+      <FoldToggle open={open} onToggle={onToggle} text={`Earlier sessions (${rows.length + related.length})`} />
       {open && (
         <ul className={styles.history}>
           {rows.map(row => (
             <SessionRow key={row.id} row={row} placement={sessionPlacement(row, now) ?? {
               column: 'previous', background: 0, unseen: false, done: false,
             }} at={activityAt(row)} now={now} busy={false} onView={onView}
+              actions={<LinkButton row={row} links={links} />}
               badge={<Text as="span" variant="body-xs" tone="secondary">{PROVIDER_LABEL[row.provider]}</Text>} />
           ))}
+          {related.map(reference => <Reference key={reference.family.row.id} reference={reference} onView={onView} links={links} />)}
         </ul>
       )}
     </li>

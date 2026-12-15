@@ -13,6 +13,7 @@ import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { rekeyCard } from './board'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
 import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import { rekeyCardLinks } from './linearCardLinks'
 import type { SyncState } from './sessionTitles'
 
 interface RunRow {
@@ -543,8 +544,11 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string)
     if (!run) return false
     if (run.native_ref !== nativeRef) stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
     trackOrbitSession(db, runId)
-    // The same ref gives the same key, which rekeyCard leaves alone.
-    return rekeyCard(db, sessionCardKey(run.provider, run.native_ref, runId), sessionCardKey(run.provider, nativeRef))
+    if (run.native_ref === nativeRef) return false
+    const from = sessionCardKey(run.provider, run.native_ref, runId)
+    const to = sessionCardKey(run.provider, nativeRef)
+    const linksMoved = rekeyCardLinks(db, runId, from, to)
+    return rekeyCard(db, from, to) || linksMoved
   })
 }
 
@@ -881,6 +885,8 @@ export interface BoardRun extends TurnStep {
   waitingReason?: NeedsYouReason
   /** The session it was started under, as provider:native_ref; null when none. */
   parentRef: string | null
+  /** The provider can report the parent after this session was filed as a run. */
+  outsideParentRef: string | null
 }
 
 /** How much of a step's text or summary is read for its one short line: room for whitespace it collapses. */
@@ -972,12 +978,15 @@ export function listBoardRuns(db: DatabaseSync): BoardRun[] {
   const rows = stmt(
     db,
     `SELECT ${RUN_COLUMNS},
+       CASE WHEN es.native_ref = r.native_ref THEN es.parent_ref END AS outside_parent_ref,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
        -- An observed run's step is its record's (Run.outside.step); one Orbit drives has its own events' while a turn runs.
        ${TURN_STEP_COLUMNS}
      ${RUN_FROM} ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
-  ).all() as unknown as (RunRow & TurnStepRow & { done_at: number | null; open_approval: number; open_question: number; parent_ref: string | null })[]
+  ).all() as unknown as (RunRow & TurnStepRow & {
+    done_at: number | null; open_approval: number; open_question: number; parent_ref: string | null; outside_parent_ref: string | null
+  })[]
   return rows.map((r) => {
     const run = toRun(r)
     const open: PendingRequest['kind'][] = []
@@ -990,6 +999,7 @@ export function listBoardRuns(db: DatabaseSync): BoardRun[] {
       doneAt: iso(r.done_at),
       ...(waitingReason ? { waitingReason } : {}),
       parentRef: r.parent_ref,
+      outsideParentRef: r.outside_parent_ref,
       ...toTurnStep(r),
     }
   })

@@ -58,6 +58,51 @@ function fake(answers: Record<string, (args: Args) => unknown> = {}, status: Arg
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('Linear through Codex', () => {
+  it.each([undefined, 'http://linear.app/example', 'https://linear.app.evil/example', 'https://user@linear.app/example',
+    'https://linear.app/example/issue/ENG-1', 'https://linear.app/'])('does not infer workspace membership from %s', async url => {
+    const { reader } = fake({ 'linear.get_workspace': () => json({ id: scope.workspaceId, url }) })
+    expect(await reader.verify(scope, signal)).toEqual({ scope, workspaceSlug: null })
+  })
+
+  it('verifies identity once per batch, resolving only exact accessible keys and UUIDs including projectless issues', async () => {
+    const { reader, calls, close } = fake({
+      'linear.get_workspace': () => json({ id: scope.workspaceId, url: 'https://linear.app/our-space/' }),
+      'linear.get_issue': ({ id }) => {
+        if (id === 'ENG-20') return refusal('Not found PRIVATE')
+        if (id === 'ENG-21') return json({ ...child, id, archivedAt: '2026-12-15' })
+        return json(id === parentUuid ? { ...parent, projectId: null } : child)
+      },
+    })
+    expect((await reader.catalog(signal)).workspaceSlug).toBe('our-space')
+    expect(await reader.resolve(scope, ['ENG-10', 'ENG-10', parentUuid, 'ENG-20', 'ENG-21'], signal)).toEqual([
+      { id: childUuid, key: child.id, title: child.title, projectId },
+      { id: parentUuid, key: parent.id, title: parent.title, projectId: null },
+    ])
+    expect(calls['linear.get_issue'].map(call => call.id)).toEqual(['ENG-10', parentUuid, 'ENG-20', 'ENG-21'])
+    expect(calls['linear.get_user']).toHaveLength(2)
+    expect(close).toHaveBeenCalledTimes(2)
+    await expect(reader.resolve({ ...scope, workspaceId: otherId }, [childUuid], signal)).rejects.toMatchObject({ kind: 'denied' })
+    expect(calls['linear.get_issue']).toHaveLength(4)
+  })
+
+  it('does not substitute an issue with another UUID or a similar key', async () => {
+    const { reader } = fake({ 'linear.get_issue': () => json(child) })
+    expect(await reader.resolve(scope, ['ENG-1', parentUuid], signal)).toEqual([])
+  })
+
+  it.each(['401 Not authenticated', 'Unauthorized', 'Not signed in', 'Not connected'])('rejects the whole batch on authentication loss (%s)', async reason => {
+    const { reader, close } = fake({ 'linear.get_issue': ({ id }) => id === child.id ? json(child) : refusal(reason + ' PRIVATE') })
+    await expect(reader.resolve(scope, [child.id, parent.id], signal)).rejects.toMatchObject({
+      kind: 'denied', message: expect.not.stringContaining('PRIVATE'),
+    })
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it.each(['HTTP 403 Forbidden', 'HTTP 404 Not Found'])('omits only the inaccessible issue (%s)', async reason => {
+    const { reader } = fake({ 'linear.get_issue': ({ id }) => id === child.id ? json(child) : refusal(reason) })
+    expect(await reader.resolve(scope, [child.id, parent.id], signal)).toMatchObject([{ id: childUuid }])
+  })
+
   it('resolves only linked issues to current projects in one scoped read, skipping archived or unassigned issues', async () => {
     const { reader, calls, close } = fake({
       'linear.get_issue': ({ id }) => json({
@@ -85,7 +130,7 @@ describe('Linear through Codex', () => {
         : json({ projects: [project], hasNextPage: true, cursor: 'next' }),
     })
     await expect(reader.catalog(signal)).resolves.toEqual({
-      scope,
+      scope, workspaceSlug: null,
       projects: [{ key: 'P-ENG-1', id: projectId, name: 'Bridge', mine: false }, { key: 'P-ENG-2', id: otherId, name: 'Stairs', mine: false }],
     })
     expect(rpc).toHaveBeenCalledWith('thread/start', {
@@ -326,6 +371,14 @@ describe('fresh Linear issue detail', () => {
 
   it('holds the draft on denied issue access', async () => {
     const { reader } = fake({ 'linear.get_issue': () => refusal('Permission denied') })
+    await expect(reader.detail(target, signal)).rejects.toMatchObject({ kind: 'denied' })
+  })
+
+  it('invalidates a detail if authentication is lost reading optional comments', async () => {
+    const { reader } = fake({
+      'linear.get_issue': () => json(detail),
+      'linear.list_comments': () => refusal('401 Not authenticated'),
+    })
     await expect(reader.detail(target, signal)).rejects.toMatchObject({ kind: 'denied' })
   })
 

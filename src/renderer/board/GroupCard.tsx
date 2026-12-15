@@ -15,10 +15,11 @@ import type { BoardActions } from './Board'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
-import { FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
+import { FoldedRows, FoldToggle, FRESH_MS, LinkButton, liveTurn, projectlessLabel, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine, type CardLinks } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 
 export interface GroupCardProps {
+  links?: CardLinks
   /**
    * The group's card: lifted to its most pressing member, its members newest first (arrangeBoard), each keeping its row
    * while it stays in its column (steadyOrder).
@@ -54,6 +55,7 @@ export interface GroupCardProps {
  */
 export function GroupCard({
   card,
+  links,
   now,
   naming = false,
   onNamed = () => {},
@@ -119,6 +121,7 @@ export function GroupCard({
         {members.map((member) => (
           <MemberRow
             key={member.row.id}
+            links={links}
             member={member}
             pinned={pinned}
             now={now}
@@ -167,6 +170,7 @@ export function GroupLabel({ name, edit, busy }: { name: string; edit: ReturnTyp
  */
 function MemberRow({
   member,
+  links,
   pinned,
   now,
   busy,
@@ -177,6 +181,7 @@ function MemberRow({
   onLeave,
 }: {
   member: SessionFamily
+  links?: CardLinks
   /** Its group is pinned: a done member stays in Recent. */
   pinned: boolean
   now: number
@@ -189,6 +194,7 @@ function MemberRow({
 }) {
   const { row, placement, ownPlacement, children } = member
   const line = rowTitle(row)
+  const projectless = projectlessLabel(row, links)
   const [open, setOpen] = useState(false)
   return (
     <SessionRow
@@ -208,15 +214,17 @@ function MemberRow({
           <FoldToggle open={open} onToggle={() => setOpen(!open)} text={`+${children.length}`} aria-label={`+${sideCount(children.length)}`} title={sideCount(children.length)} />
         )
       }
-      below={
-        open && children.length > 0 && (
+      below={<>
+        {projectless && <Text variant="body-xs" tone="secondary">{projectless}</Text>}
+        {open && children.length > 0 && (
           <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
             <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />
           </ul>
-        )
-      }
+        )}
+      </>}
       actions={
         <>
+          {links && <LinkButton row={row} links={links} disabled={busy} />}
           <DoneCheck title={line} done={ownPlacement.done} pinned={pinned} disabled={busy} onToggle={() => onSetDone(row, !ownPlacement.done)} />
           <HoverTooltip content="Remove from group" focusable={false}>
             <Button

@@ -11,7 +11,7 @@ import { resultText } from '../sites/mcp/types'
 export class LinearAccessError extends Error {
   readonly kind: 'denied' | 'unavailable'
 
-  constructor(kind: LinearAccessError['kind'], message: string) {
+  constructor(kind: LinearAccessError['kind'], message: string, readonly itemOnly = false) {
     super(message)
     this.kind = kind
   }
@@ -20,9 +20,11 @@ export class LinearAccessError extends Error {
 /** Never send a raw connector error (which can contain private data) through to the window. */
 export function readError(message: string): Error {
   // An issue key such as ENG-403 can appear even in a timeout.
-  const deniedStatus = /(?<!-)\b(401|403|404)\b/.test(message)
-  if (deniedStatus || /\b(forbidden|unauthori[sz]ed|not found|permission denied|access denied|not authenticated|not signed in|not connected|no access)\b/i.test(message)) {
-    return new LinearAccessError('denied', 'Linear denied access or could not find this item. Check your Linear connection in Codex.')
+  if (/(?<!-)\b401\b|\b(unauthori[sz]ed|not authenticated|not signed in|not connected)\b/i.test(message)) {
+    return new LinearAccessError('denied', 'Check your Linear connection in Codex and sign in again.')
+  }
+  if (/(?<!-)\b(403|404)\b|\b(forbidden|not found|permission denied|access denied|no access)\b/i.test(message)) {
+    return new LinearAccessError('denied', 'Linear denied access or could not find this item. Check your Linear connection in Codex.', true)
   }
   return new Error('Could not read this page from Linear. Try again.')
 }
@@ -66,6 +68,11 @@ export function identity(data: Row): string {
   return data.id.toLowerCase()
 }
 
+/** Without an exact workspace URL even a valid issue URL is unverified. */
+export function workspaceSlug(data: Row): string | null {
+  return typeof data.url === 'string' ? /^https:\/\/linear\.app\/([a-z0-9_-]+)\/?$/i.exec(data.url)?.[1] ?? null : null
+}
+
 export function project(row: unknown): Project {
   const name = isRecord(row) && trimmedText(row.name)
   if (!isRecord(row) || !name || !isUuid(row.uuid) || typeof row.id !== 'string' || !/^P-(?:[A-Z0-9]+-)*\d+$/.test(row.id)) {
@@ -97,6 +104,12 @@ export function issueMatch(row: unknown, number: string): IssueMatch | null {
     throw new Error('Could not verify the Linear issue match.')
   }
   return { id: row.uuid.toLowerCase(), key: row.id, title, projectId: row.projectId?.toLowerCase() ?? null }
+}
+
+export function exactMatch(row: Row, id: string): IssueMatch | null {
+  if (!isTicketId(row.id) || !isUuid(row.uuid)) throw new Error('Could not verify the Linear issue identity.')
+  if (isUuid(id) ? row.uuid.toLowerCase() !== id.toLowerCase() : row.id !== id) return null
+  return issueMatch(row, row.id)
 }
 
 export function issue(row: unknown): Issue {

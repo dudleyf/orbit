@@ -15,7 +15,7 @@ import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import { boardCardKey, boardFamilies, groupCardKey, pinnedOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
-import { familyMembers, familyOf, rowTitle, sessionPlacement, sideSessionsUnder } from '../shared/outside'
+import { familyMembers, familyOf, rowTitle, sessionPlacement, sideSessionsUnder, type SessionFamily } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
@@ -24,7 +24,8 @@ import { Shifts } from './shifts/Shifts'
 import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
 import { IssueComposer } from './linear/IssueComposer'
 import { LinearView } from './linear/LinearView'
-import { issueSessions, type IssueSessions } from './linear/sessions'
+import { LinkEditor } from './linear/LinkEditor'
+import { issueSessions } from './linear/sessions'
 import { useLinearProject } from './linear/useLinearProject'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
@@ -345,15 +346,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     setOpenedFrom({ destination: shiftRunView(shiftRunId), sessionId: runId })
     void orbit.viewSession({ type: 'run', id: runId })
   }
-  const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear)
+  const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear, boardRows)
   // Start from all retained rows, including sessions too old for Home.
-  const linked = useMemo<IssueSessions>(() => view.kind === 'linear' && linear.catalog
-    ? issueSessions(linear.catalog.scope, linear.issues, boardRows, orbit.boardLayout, now)
-    : { activity: new Map(), byIssue: new Map(), workingIssues: new Set() },
-  [view.kind, linear.catalog, linear.issues, boardRows, orbit.boardLayout, now])
-  const openLinearSession = (row: OutsideRow) => {
-    const cards = [...linked.byIssue.values()].flatMap(bucket => [...bucket.live, ...bucket.idle])
-    const card = familyOf(cards, row.id)
+  const linearScope = view.kind === 'linear' ? linear.catalog?.scope : undefined
+  const { scope, book, issues: matches } = linear.links
+  const linked = useMemo(() => issueSessions(linearScope, linear.issues, boardRows, orbit.boardLayout, now, { scope, book, issues: matches }),
+    [linearScope, linear.issues, boardRows, orbit.boardLayout, now, scope, book, matches])
+  const openLinearSession = (row: OutsideRow, card?: SessionFamily) => {
     const retained = card ? familyMembers(card).filter(m => !sessionPlacement(m.row, now)).map(m => m.row.cardKey) : []
     setOpenedFrom({ destination: LINEAR, sessionId: row.id, retained })
     viewRow(row)
@@ -693,6 +692,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
                         families={families}
+                        links={linear.links}
                         now={now}
                         onOpenOutside={orbit.openOutside}
                         onSetRowDone={orbit.setRowDone}
@@ -711,6 +711,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   )}
                 </div>
               </Covered.Provider>
+              {linear.links.editing && (
+                <LinkEditor key={linear.links.editing.cardKey} row={linear.links.editing} state={linear} onLinear={view.kind === 'linear'} />
+              )}
               {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a
                   row under it. Hidden, not unmounted, under Settings or setup, so it is there at once on Back. */}
               {viewReady && <UsageCorner hidden={covered} footer={view.kind === 'linear' ? !linear.draft : !hasComposer(view)} />}

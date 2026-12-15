@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isRecord, isUuid } from '../../shared/guards'
 import type { Catalog, Issue, IssueMatch, Launch, Preview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
-import type { OrbitBridge } from '../../shared/types'
+import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import { draftFor, useDrafts, type Draft } from '../composer/drafts'
 import { keep } from '../state/useOrbit'
 import type { TreeView } from './tree'
+import { useLinearLinks } from './useLinearLinks'
+import { read } from './linkDiscovery'
 
 type Failure = Exclude<Read<never>, { kind: 'ok' }>
 type Anchor = { top: number; issueId?: string; offset?: number }
@@ -15,7 +17,7 @@ type Snapshot = {
   catalog: Catalog | null
   selection: Selection | null
   issues: Issue[]
-  view: TreeView
+  view: TreeView & { expandedHistory: Set<string> }
   loading: boolean
   error: Failure | null
   updatedAt: string | null
@@ -23,6 +25,7 @@ type Snapshot = {
 }
 
 export interface LinearState extends Snapshot {
+  links: ReturnType<typeof useLinearLinks>
   select(projectId: string, issue?: IssueMatch): void
   lookup: OrbitBridge['linear']['lookup']
   issueProjects: OrbitBridge['linear']['issueProjects']
@@ -40,6 +43,7 @@ export interface LinearState extends Snapshot {
   search(query: string): void
   showAll(): void
   fold(id: string, expanded: boolean, onPath?: boolean): void
+  showHistory(issueId: string, open: boolean): void
   reveal(ids: Set<string>): void
   restoreScroll(): void
   scroller: RefObject<HTMLDivElement>
@@ -47,7 +51,7 @@ export interface LinearState extends Snapshot {
 }
 
 const empty = (): Snapshot => ({
-  draft: null, catalog: null, selection: null, issues: [], view: { all: false, folds: {}, query: '', revealed: new Set() },
+  draft: null, catalog: null, selection: null, issues: [], view: preferences(null),
   loading: true, error: null, updatedAt: null, inspection: null,
 })
 
@@ -64,13 +68,13 @@ function stored(raw: string | null): Record<string, unknown> {
   return {}
 }
 
-function preferences(raw: string | null): TreeView {
+function preferences(raw: string | null): Snapshot['view'] {
   const { all, folds } = stored(raw)
   const valid: Record<string, boolean> = {}
   if (isRecord(folds)) {
     for (const [id, open] of Object.entries(folds)) if (isUuid(id) && typeof open === 'boolean') valid[id] = open
   }
-  return { all: all === true, folds: valid, revealed: new Set(), query: '' }
+  return { all: all === true, folds: valid, revealed: new Set(), expandedHistory: new Set(), query: '' }
 }
 
 function anchor(raw: string | null): Anchor {
@@ -95,15 +99,6 @@ function position(el: HTMLDivElement): Anchor {
   return { top, issueId: row.dataset.issueId, offset: top - row.offsetTop }
 }
 
-/** A rejected IPC call (for example during launch) is not evidence of a lost connection. */
-async function read<T>(request: Promise<Read<T>>): Promise<Read<T>> {
-  try {
-    return await request
-  } catch {
-    return { kind: 'transient', message: 'Could not read Linear. Try again.' }
-  }
-}
-
 export async function readPreview(bridge: OrbitBridge, at: Target): Promise<Read<Preview>> {
   const result = await read(bridge.linear.preview(at))
   if (result.kind !== 'ok') return result
@@ -116,7 +111,9 @@ export async function readPreview(bridge: OrbitBridge, at: Target): Promise<Read
   return result
 }
 
-export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingThread = false): LinearState {
+const noRows: OutsideRow[] = []
+
+export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingThread = false, rows: OutsideRow[] = noRows): LinearState {
   const [state, set] = useState(empty)
   // A move changes the project, never the owner of an unsent message or an outstanding receipt.
   const drafts = useDrafts()
@@ -233,9 +230,10 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     if (!visible) {
       // Reading a linked thread pauses polling without ending the project visit.
       set(old => {
-        const reset = !readingThread && old.view.revealed.size > 0
+        const reset = !readingThread && (old.view.revealed.size > 0 || old.view.expandedHistory.size > 0)
         if (!reset && !old.inspection) return old
-        return { ...old, inspection: null, view: reset ? { ...old.view, revealed: new Set() } : old.view }
+        const view = reset ? { ...old.view, revealed: new Set<string>(), expandedHistory: new Set<string>() } : old.view
+        return { ...old, inspection: null, view }
       })
       return
     }
@@ -324,11 +322,20 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     if (revealed.size > view.revealed.size) set(old => old.view === view ? { ...old, view: { ...view, revealed } } : old)
   }, [view])
 
+  const showHistory = useCallback((issueId: string, open: boolean) => set(old => {
+    if (old.view.expandedHistory.has(issueId) === open) return old
+    const expandedHistory = new Set(old.view.expandedHistory)
+    if (open) expandedHistory.add(issueId)
+    else expandedHistory.delete(issueId)
+    return { ...old, view: { ...old.view, expandedHistory } }
+  }), [])
+
   const account = state.catalog && accountKey(state.catalog.scope)
+  const links = useLinearLinks(bridge, visible, rows, state, fail)
   const mine = filter?.account === account && filter.mine
   const working = filter?.account === account && filter.working
   return {
-    ...state, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, issueProjects, mine, working,
+    ...state, links, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, issueProjects, mine, working,
     toggleFilter: name => {
       if (!account || filter?.account !== account) return
       setFilter({ ...filter, [name]: !filter[name] })
@@ -363,5 +370,6 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     },
     showAll: () => change(!view.all, view.folds),
     fold: (id, expanded, onPath) => change(view.all, { ...view.folds, [id]: expanded }, onPath),
+    showHistory,
   }
 }

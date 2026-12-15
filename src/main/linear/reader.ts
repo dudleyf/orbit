@@ -1,6 +1,6 @@
 /** One short-lived Codex app-server per read. Only connector calls run on the thread, never a model turn. */
 import { isUuid, trimmedText } from '../../shared/guards'
-import type { Catalog, Detail, Issue, IssueMatch, Project, Scope, Selection, Target } from '../../shared/linear'
+import type { Catalog, Detail, Issue, IssueMatch, Project, Scope, Selection, Target, VerifiedScope } from '../../shared/linear'
 import { openAppServer, type Rpc, startEphemeralThread } from '../providers/codex/appServer'
 import { allPages } from '../providers/codex/pages'
 import type { ListMcpServerStatusResponse } from '../providers/codex/protocol/v2/ListMcpServerStatusResponse'
@@ -12,6 +12,8 @@ export { LinearAccessError }
 
 export interface LinearReader {
   catalog(signal: AbortSignal): Promise<Catalog>
+  verify(scope: Scope | undefined, signal: AbortSignal): Promise<VerifiedScope>
+  resolve(scope: Scope, ids: string[], signal: AbortSignal): Promise<IssueMatch[]>
   lookup(scope: Scope, number: string, signal: AbortSignal): Promise<IssueMatch[]>
   issueProjects(scope: Scope, issueIds: string[], signal: AbortSignal): Promise<string[]>
   issues(at: Selection, signal: AbortSignal): Promise<Issue[]>
@@ -19,6 +21,7 @@ export interface LinearReader {
 }
 
 const ISSUE_FIELDS = ['id', 'uuid', 'title', 'projectId', 'parentId', 'url', 'status', 'statusType', 'archivedAt']
+const MATCH_FIELDS = ['id', 'uuid', 'title', 'projectId', 'archivedAt']
 type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
 type Call = (tool: Tool, args: Row) => Promise<Row>
 
@@ -52,39 +55,58 @@ async function connect(rpc: Rpc, cwd: string, signal: AbortSignal): Promise<Call
 }
 
 export function createReader(binary: () => Promise<string | null>): LinearReader {
-  async function read<T>(at: Scope | null, signal: AbortSignal, load: (call: Call, scope: Scope) => Promise<T>): Promise<T> {
+  async function read<T>(at: Scope | undefined, signal: AbortSignal, load: (call: Call, verified: VerifiedScope) => Promise<T>): Promise<T> {
     const bin = await transport(signal, binary)
     signal.throwIfAborted()
     if (!bin) throw new LinearAccessError('unavailable', 'Install Codex and connect Linear to use this view.')
     const server = await transport(signal, () => openAppServer(bin, signal, 'Orbit only reads Linear'))
     try {
       const call = await transport(signal, () => connect(server.rpc, server.cwd, signal))
+      const workspace = await call('linear.get_workspace', {})
       const scope = {
-        workspaceId: parse.identity(await call('linear.get_workspace', {})),
+        workspaceId: parse.identity(workspace),
         userId: parse.identity(await call('linear.get_user', { query: 'me' })),
       }
       if (at && (scope.workspaceId !== at.workspaceId || scope.userId !== at.userId)) {
         throw new LinearAccessError('denied', 'The Linear account or workspace changed. Choose a project again.')
       }
-      return await load(call, scope)
+      return await load(call, { scope, workspaceSlug: parse.workspaceSlug(workspace) })
     } finally {
       await server.close()
     }
   }
   return {
-    catalog: signal => read(null, signal, async (call, scope) => {
+    verify: (at, signal) => read(at, signal, async (_, verified) => verified),
+    catalog: signal => read(undefined, signal, async (call, { scope, workspaceSlug }) => {
       const [list, assigned] = await Promise.all([projects(call, undefined, scope.userId), assignedProjects(call, signal)])
-      return { scope, projects: list.map(project => ({
+      return { scope, workspaceSlug, projects: list.map(project => ({
         ...project, mine: assigned && (assigned.has(project.id) || project.mine),
       })) }
     }),
     lookup: (scope, number, signal) => read(scope, signal, async call => {
-      const fields = ['id', 'uuid', 'title', 'projectId', 'archivedAt']
       const rows = await allPages('Linear issue matches', async cursor => {
-        const result = await call('linear.list_issues', { query: number, fields, includeArchived: false, ...(cursor && { cursor }) })
+        const result = await call('linear.list_issues', { query: number, fields: MATCH_FIELDS, includeArchived: false, ...(cursor && { cursor }) })
         return parse.page(result, 'issues', row => parse.issueMatch(row, number))
       })
       return parse.distinct(rows.filter(row => row !== null))
+    }),
+    resolve: (scope, identifiers, signal) => read(scope, signal, async call => {
+      const ids = [...new Set(identifiers)]
+      const matches: IssueMatch[] = []
+      for (let i = 0; i < ids.length; i += 4) {
+        const batch = await Promise.all(ids.slice(i, i + 4).map(async id => {
+          try {
+            return parse.exactMatch(await call('linear.get_issue', { id, fields: MATCH_FIELDS }), id)
+          } catch (error) {
+            signal.throwIfAborted()
+            // Workspace access succeeded. A single missing or private issue must not hide the others.
+            if (error instanceof LinearAccessError && error.itemOnly) return null
+            throw error
+          }
+        }))
+        for (const match of batch) if (match) matches.push(match)
+      }
+      return parse.distinct(matches)
     }),
     // A run keeps its issue UUID through project moves. Resolve just the working issues in one connection.
     issueProjects: (scope, issueIds, signal) => read(scope, signal, async call => {
@@ -181,8 +203,9 @@ async function detail(call: Call, at: Target, signal: AbortSignal): Promise<Deta
   async function optional<T>(label: string, load: () => T | Promise<T>, fallback: T): Promise<T> {
     try {
       return await load()
-    } catch {
+    } catch (error) {
       signal.throwIfAborted()
+      if (error instanceof LinearAccessError && !error.itemOnly) throw error
       missing.push(label)
       return fallback
     }

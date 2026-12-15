@@ -223,6 +223,21 @@ CREATE TABLE IF NOT EXISTS linear_session_links (
   issue_id TEXT NOT NULL
 );
 
+-- Editable links follow the session card. The original run receipt above stays intact for retries.
+CREATE TABLE IF NOT EXISTS linear_card_links (
+  card_key TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  primary_id TEXT,
+  related_ids TEXT NOT NULL CHECK (json_type(related_ids) = 'array'),
+  source TEXT NOT NULL CHECK (source IN ('manual', 'title', 'message', 'worktree', 'branch')),
+  started_at INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  PRIMARY KEY (card_key, workspace_id, user_id),
+  CHECK (source = 'manual' OR primary_id IS NOT NULL),
+  CHECK ((source = 'manual' AND primary_id IS NOT NULL) OR json_array_length(related_ids) = 0)
+);
+
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and
 -- results. Two clocks: title, description and url are guarded by updated_at, Linear's
 -- updatedAt as a result gave it (ISO text); status and status_type by state_at, the time that state held (a result's

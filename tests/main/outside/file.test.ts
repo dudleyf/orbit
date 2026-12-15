@@ -12,6 +12,7 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistoryTurn } from '../../../src/main/providers/types'
 import type { Provider } from '../../../src/shared/types'
+import { linkCandidates } from '../../../src/shared/linearLinks'
 import { textLine } from '../../../src/shared/text'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, listExternalSessions, markSeen, setAppStates, setMarkedDone, setTrackedRecord, setWaitingJudgment, upsertExternalSession, markDriven, setOwnRecord } from '../../../src/main/store/external'
@@ -394,6 +395,25 @@ describe('outsideRows', () => {
     const runRow = runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!
     expect(runRow.parentId).toBe(parentId)
     expect(db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(run.id)).toEqual({ parent_ref: `claude:${parent.nativeRef}` })
+  })
+
+  it('keeps children of dismissed and untracked parents out of a valid root’s link batch', async () => {
+    const parent = session()
+    const parentId = upsertExternalSession(db, parent).id
+    const child = upsertExternalSession(db, session({ title: 'ENG-10', parentRef: parent.nativeRef })).id
+    const filed = upsertExternalSession(db, session({ title: 'ENG-10', parentRef: 'untracked' })).id
+    const run = await fileOutsideSession(db, filed, { readHistory: async () => null })
+    const late = session({ title: 'ENG-10' })
+    const continued = await fileOutsideSession(db, upsertExternalSession(db, late).id, { readHistory: async () => null })
+    upsertExternalSession(db, { ...late, parentRef: parent.nativeRef })
+    const root = session({ title: 'ENG-12' })
+    upsertExternalSession(db, root)
+    dismissOutsideSession(db, parentId)
+    const rows = [...outsideRows(db, FOLDER, SOURCES), ...runRows(db, FOLDER, SOURCES)]
+    for (const id of [child, run.id, continued.id]) expect(rows.find(row => row.id === id)).toMatchObject({ parentId: null, hasParent: true })
+    const matches = linkCandidates(rows, 'acme')
+    expect([...matches.keys()]).toEqual(['claude:' + root.nativeRef])
+    expect(matches.get('claude:' + root.nativeRef)?.automatic?.key).toBe('ENG-12')
   })
 
   it('caps the first message at 500 characters with an ellipsis', () => {

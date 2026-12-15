@@ -5,7 +5,8 @@ import { useLinearProject } from '../../../src/renderer/linear/useLinearProject'
 import { createFixtureBridge, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
 import { OpenExternal } from '../../../src/renderer/openExternal'
 import type { Catalog, Issue, Preview, Read, Scope } from '../../../src/shared/linear'
-import type { OrbitBridge } from '../../../src/shared/types'
+import type { OrbitBridge, OutsideRow } from '../../../src/shared/types'
+import { outsideRow } from '../helpers'
 import { deferred } from '../../deferred'
 
 const uuid = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
@@ -21,10 +22,10 @@ const rowA = issue(a, 10)
 const rowB = issue(b, 20)
 const bridgeFor = (issues: Issue[] = [rowA, rowB]) => createFixtureBridge({ linear: { catalog: catalog(), issues, details: [] } })
 
-function Page({ bridge, visible = true, working = [] }: { bridge: OrbitBridge; visible?: boolean; working?: string[] }) {
-  const state = useLinearProject(bridge, visible)
+function Page({ bridge, visible = true, working = [], rows }: { bridge: OrbitBridge; visible?: boolean; working?: string[]; rows?: OutsideRow[] }) {
+  const state = useLinearProject(bridge, visible, false, rows)
   return visible ? <OpenExternal.Provider value={bridge.openExternal}><LinearView state={state}
-    sessions={{ activity: new Map(), byIssue: new Map(), workingIssues: new Set(working) }}
+    sessions={{ activity: new Map(), byIssue: new Map(), relatedByIssue: new Map(), workingIssues: new Set(working) }}
     now={Date.now()} onView={() => {}} /></OpenExternal.Provider> : null
 }
 
@@ -235,6 +236,19 @@ describe('Project picker', () => {
 })
 
 describe('Linear project', () => {
+  it('retries a temporary link read failure without leaving the open project', async () => {
+    const bridge = bridgeFor()
+    vi.spyOn(bridge.linear, 'catalog').mockResolvedValueOnce({ kind: 'ok', value: catalog() })
+    const links = vi.spyOn(bridge.linear, 'links').mockResolvedValueOnce({ kind: 'transient', message: 'Could not read session links.' })
+    render(<Page bridge={bridge} rows={[outsideRow({ id: 'local' })]} />)
+    await choose(a.name)
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not read session links.')
+    await click('Retry links')
+    expect(links).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('Only in A')).toBeVisible()
+  })
+
   it('distinguishes first load, disconnect, no projects, incomplete first read, an empty project and no matches', async () => {
     const bridge = bridgeFor([rowA])
     const pending = deferred<Read<Catalog>>()

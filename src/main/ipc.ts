@@ -12,6 +12,8 @@ import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
 import { isRecord, isStrings, isUuid } from '../shared/guards'
 import { isIssueNumber, launchMessage, type Selection, type Target } from '../shared/linear'
+import { candidateMatches, isCandidateKey, linkCandidates, type LinkEdit } from '../shared/linearLinks'
+import { cardLinks, saveCardLinks } from './store/linearCardLinks'
 import { isReviewHashes } from './linear/context'
 import type { LinearBrowser } from './linear/browse'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
@@ -1145,9 +1147,11 @@ export function registerIpc(
     if (!isRecord(v) || !isUuid(v.workspaceId) || !isUuid(v.userId) || !isUuid(v.projectId)) throw new Error('Invalid Linear project')
     return { workspaceId: v.workspaceId, userId: v.userId, projectId: v.projectId }
   }
-  handle('orbit:linear:catalog', (_e, ...args: unknown[]) => {
+  handle('orbit:linear:catalog', async (_e, ...args: unknown[]) => {
     if (args.length) throw new Error('Invalid Linear catalog request')
-    return linear?.catalog() ?? noLinear
+    const result = await linear?.catalog()
+    if (result?.kind !== 'ok') return result ?? noLinear
+    return { kind: 'ok', value: { ...result.value, book: cardLinks(db, result.value.scope) } }
   })
   function linearScope(scope: unknown) {
     if (!isRecord(scope) || Object.keys(scope).length !== 2 || !isUuid(scope.workspaceId) || !isUuid(scope.userId)) {
@@ -1155,6 +1159,58 @@ export function registerIpc(
     }
     return { workspaceId: scope.workspaceId, userId: scope.userId }
   }
+  handle('orbit:linear:links', async (_e, scope: unknown, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear links request')
+    const account = scope === undefined ? undefined : linearScope(scope)
+    const result = await linear?.verify(account)
+    if (result?.kind !== 'ok') return result ?? noLinear
+    return { kind: 'ok', value: { ...result.value, book: cardLinks(db, result.value.scope) } }
+  })
+  handle('orbit:linear:resolve', (_e, scope: unknown, ids: unknown, ...args: unknown[]) => {
+    if (args.length || !Array.isArray(ids) || !ids.length || ids.length > 250 ||
+      ![...ids].every(id => isUuid(id) || isCandidateKey(id))) {
+      throw new Error('Invalid Linear issue identifiers')
+    }
+    const account = linearScope(scope)
+    return linear?.resolve(account, ids) ?? noLinear
+  })
+  function validEdit(edit: unknown): edit is LinkEdit {
+    if (!isRecord(edit)) return false
+    const { cardKey, primary, related, source, expectedRevision, expectedLaunchRunId, candidate } = edit
+    if (expectedLaunchRunId !== undefined && (source !== 'manual' || !isUuid(expectedLaunchRunId))) return false
+    if (Object.keys(edit).length !== (source === 'manual' && !expectedLaunchRunId ? 5 : 6)) return false
+    if (source !== 'manual' && (expectedRevision !== 0 || !isRecord(candidate) || Object.keys(candidate).length !== 2 ||
+      !isCandidateKey(candidate.key) || typeof candidate.scoped !== 'boolean')) return false
+    if (typeof cardKey !== 'string' || !isSessionCardKey(cardKey) ||
+      typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+      typeof source !== 'string' || !['manual', 'branch', 'worktree', 'message', 'title'].includes(source) ||
+      !Array.isArray(related) || ![...related].every(isUuid)) return false
+    if (primary === null) return source === 'manual' && !related.length
+    if (!isUuid(primary) || (source !== 'manual' && related.length)) return false
+    return new Set([primary, ...related].map(id => id.toLowerCase())).size === related.length + 1
+  }
+  handle('orbit:linear:saveLinks', async (_e, scope: unknown, edits: unknown, ...args: unknown[]) => {
+    if (args.length || !Array.isArray(edits) || !edits.length || edits.length > 250 || ![...edits].every(validEdit) ||
+      new Set(edits.map(edit => edit.cardKey)).size !== edits.length) throw new Error('Invalid Linear link edits')
+    const account = linearScope(scope)
+    const result = await linear?.verify(account)
+    if (result?.kind !== 'ok') return result ?? noLinear
+    try {
+      // A title, parent, or shared checkout can change during verification. No await between this read and the transaction.
+      if (edits.some(edit => edit.source !== 'manual')) {
+        const candidates = linkCandidates(boardRows(db, outside.sources, rowOptions()), result.value.workspaceSlug)
+        const candidateConflicts = edits.filter(edit => !candidateMatches(edit, candidates)).map(edit => edit.cardKey)
+        if (candidateConflicts.length) {
+          return { kind: 'transient', candidateConflicts, message: 'The session changed before Orbit could link it. Try again.' }
+        }
+      }
+      const book = saveCardLinks(db, account, edits)
+      broadcast({ kind: 'linearLinks' })
+      return { kind: 'ok', value: book }
+    } catch {
+      return { kind: 'transient', message: 'Could not save these Linear links. Refresh and try again.' }
+    }
+  })
   handle('orbit:linear:lookup', (_e, scope: unknown, number: unknown, ...args: unknown[]) => {
     if (args.length || !isIssueNumber(number)) throw new Error('Invalid Linear issue number')
     const account = linearScope(scope)

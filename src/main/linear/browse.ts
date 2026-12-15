@@ -1,11 +1,12 @@
-import type { Launch, Outcome, Read } from '../../shared/linear'
+import type { Launch, Outcome, Read, Scope, VerifiedScope } from '../../shared/linear'
 import type { OrbitBridge } from '../../shared/types'
 import type { SessionsDeps } from '../sessions'
 import { preview } from './context'
 import { startLinear } from './start'
 import { LinearAccessError, type LinearReader } from './reader'
 
-export type LinearBrowser = Pick<OrbitBridge['linear'], 'catalog' | 'lookup' | 'issueProjects' | 'issues' | 'preview'> & {
+export type LinearBrowser = Pick<OrbitBridge['linear'], 'catalog' | 'resolve' | 'lookup' | 'issueProjects' | 'issues' | 'preview'> & {
+  verify(scope?: Scope): Promise<Read<VerifiedScope>>
   start(deps: SessionsDeps, request: Launch): Promise<Read<Outcome>>
   dispose(): Promise<void>
 }
@@ -33,6 +34,8 @@ export function createBrowser(reader: LinearReader): LinearBrowser {
   }
   return {
     catalog: () => read(signal => reader.catalog(signal)),
+    verify: scope => read(signal => reader.verify(scope, signal)),
+    resolve: (scope, ids) => read(signal => reader.resolve(scope, ids, signal)),
     lookup: (scope, number) => read(signal => reader.lookup(scope, number, signal)),
     issueProjects: (scope, issueIds) => read(signal => reader.issueProjects(scope, issueIds, signal)),
     issues: at => read(signal => reader.issues(at, signal)),

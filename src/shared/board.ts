@@ -137,7 +137,7 @@ function groupPlacement(members: SessionFamily[], waiting: SessionFamily | undef
  * share a key until the next reload: the run's row stays, and a side session whose parent was the outside row names
  * the run's row instead, so it stays on that card.
  */
-export function oneRowPerCard<T extends Pick<OutsideRow, 'id' | 'kind' | 'cardKey' | 'parentId'>>(rows: T[]): T[] {
+export function oneRowPerCard<T extends Pick<OutsideRow, 'id' | 'kind' | 'cardKey' | 'parentId' | 'hasParent'>>(rows: T[]): T[] {
   const kept = new Map<string, T>()
   for (const row of rows) {
     const seen = kept.get(row.cardKey)
@@ -147,7 +147,13 @@ export function oneRowPerCard<T extends Pick<OutsideRow, 'id' | 'kind' | 'cardKe
   const keptRows = new Set(kept.values())
   // A dropped row's id, to the id of the row kept under its key.
   const movedTo = new Map(rows.filter((r) => !keptRows.has(r)).map((r) => [r.id, kept.get(r.cardKey)!.id]))
-  return rows.filter((r) => keptRows.has(r)).map((r) => (r.parentId && movedTo.has(r.parentId) ? { ...r, parentId: movedTo.get(r.parentId)! } : r))
+  // A continuation can share the child's identity without carrying its original parent ref.
+  const children = new Set(rows.filter(r => r.hasParent).map(r => r.cardKey))
+  return rows.filter(r => keptRows.has(r)).map(row => {
+    const parentId = row.parentId && movedTo.get(row.parentId)
+    if (parentId) row = { ...row, parentId }
+    return !row.hasParent && children.has(row.cardKey) ? { ...row, hasParent: true } : row
+  })
 }
 
 /**

@@ -131,6 +131,7 @@
 .fold,
 .key,
 .title,
+.reference,
 .link {
   background: none;
   border: none;
@@ -140,6 +141,7 @@
 }
 
 .row button:focus-visible,
+.reference:focus-visible,
 .link:focus-visible {
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
   outline-offset: 1px;
@@ -148,6 +150,7 @@
 
 .title:hover,
 .key:hover,
+.reference:hover .referenceTitle,
 .link:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -203,6 +206,42 @@
 .history {
   padding-top: var(--padding-xs);
   padding-left: var(--padding-lg);
+}
+
+.referenceRow,
+.reference {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-width: 0;
+  min-height: var(--size-height-standard-xs);
+}
+
+.reference {
+  flex: 1;
+}
+
+.reference > svg,
+.referenceStatus {
+  flex: none;
+  color: var(--fg-secondary);
+}
+
+.referenceTitle,
+.primary {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.primary {
+  flex: none;
+  max-width: 35%;
+}
+
+.referenceStatus {
+  margin-inline-start: auto;
+  padding-inline-start: var(--padding-sm);
 }
 
 .details {

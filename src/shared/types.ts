@@ -3,7 +3,8 @@ import type { ShellRun } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
-import type { Catalog, Issue, IssueMatch, Launch, Link, Outcome, Preview, Read, Scope, Selection, Target } from './linear'
+import type { Catalog, Issue, IssueMatch, Launch, Link, LinkSnapshot, Outcome, Preview, Read, Scope, Selection, Target } from './linear'
+import type { LinkBook, LinkEdit } from './linearLinks'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
@@ -86,7 +87,8 @@ export type ChangeEvent =
   /** A theme file was added, edited or removed. */
   | { kind: 'themes' }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
-  | { kind: 'board' }
+  | { kind: 'board'; rekey?: true }
+  | { kind: 'linearLinks' }
   /** The packaged app's update changed: a download started or finished, or the downloaded update was dropped (failed). */
   | ({ kind: 'update' } & UpdateState)
   /** A provider's usage changed (a refresh finished, or Codex pushed a rate-limit update); usage.get() reads it. */
@@ -435,6 +437,8 @@ export interface OutsideRow {
   markedDoneAt: string | null
   /** The row id of the tracked session that started this one as a side session; null when none is tracked. */
   parentId: string | null
+  /** A recorded parent still owns this session's links even when it is no longer on the board. */
+  hasParent?: true
   /**
    * The ChatGPT dot's own work (never its own row): a session its listing names as the dot's (DOT_PARENT_REF), one
    * whose id is one of the dot's tasks this launch, or one folded under the dot's row. Its updates post no line for it.
@@ -855,6 +859,9 @@ export interface OrbitBridge {
   }
   linear: {
     catalog(): Promise<Read<Catalog>>
+    links(scope?: Scope): Promise<Read<LinkSnapshot>>
+    resolve(scope: Scope, ids: string[]): Promise<Read<IssueMatch[]>>
+    saveLinks(scope: Scope, edits: LinkEdit[]): Promise<Read<LinkBook>>
     lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
     issueProjects(scope: Scope, issueIds: string[]): Promise<Read<string[]>>
     issues(at: Selection): Promise<Read<Issue[]>>

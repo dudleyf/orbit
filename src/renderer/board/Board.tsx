@@ -13,7 +13,7 @@ import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
 import { GroupCard } from './GroupCard'
 import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { SessionCard } from './SessionCard'
+import { SessionCard, type CardLinks } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn } from './status'
 import { useCardDrag } from './useCardDrag'
 
@@ -23,6 +23,7 @@ export interface BoardProps {
    * card is tracked in its column.
    */
   families?: SessionFamily[]
+  links?: CardLinks
   /** Opens an outside session in the app it lives in. */
   onOpenOutside?(id: string): Promise<unknown>
   /** Marks a session done (to Previous work, or Recent while pinned), or not done. */
@@ -117,6 +118,7 @@ export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Ma
  */
 export function Board({
   families = NO_FAMILIES,
+  links,
   onOpenOutside = ignore,
   onSetRowDone = ignore,
   onRenameRow,
@@ -225,6 +227,7 @@ export function Board({
                     return (
                       <GroupCard
                         key={c.key}
+                        links={links}
                         card={c}
                         now={now}
                         naming={naming === c.group.id}
@@ -246,6 +249,7 @@ export function Board({
                   return (
                     <SessionCard
                       key={c.key}
+                      links={links}
                       row={row}
                       sideSessions={children}
                       waitingOn={waitingOn}

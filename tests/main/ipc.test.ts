@@ -12,6 +12,7 @@ import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { type AgentActionResult, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { deferred } from '../deferred'
+import { boardRun } from './outside/builders'
 import { AT_READY } from '../launchEvents'
 import { waitUntil } from '../processes'
 import type { Updater } from '../../src/main/updater'
@@ -37,7 +38,7 @@ const { openDb } = await import('../../src/main/store/db')
 const { RunSupervisor, STOP_UNDER_WAY } = await import('../../src/main/supervisor')
 const { FakeAdapter } = await import('../../src/main/providers/fake')
 const { WriterHeldError } = await import('../../src/main/providers/types')
-const { getRun, listEventsForRun } = await import('../../src/main/store/runs')
+const { getRun, listEventsForRun, setGeneratedTitle } = await import('../../src/main/store/runs')
 const { ShellRuns } = await import('../../src/main/shell')
 const { stoppableByKey } = await import('../../src/main/serial')
 const { commandCall } = await import('../../src/shared/commands')
@@ -106,10 +107,11 @@ describe('registerIpc before the launch check finishes', () => {
 
   it('Linear reads wait for readiness and reject malformed or extra arguments before any reader runs', async () => {
     const ready = deferred()
-    const linear = { catalog: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn() }
+    const linear = { catalog: vi.fn(), verify: vi.fn(), resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn() }
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: ready.promise, linear })
     expect([...handlers.keys()].filter(k => k.startsWith('orbit:linear:')).sort()).toEqual([
-      'orbit:linear:catalog', 'orbit:linear:issueProjects', 'orbit:linear:issues', 'orbit:linear:lookup', 'orbit:linear:preview', 'orbit:linear:start',
+      'orbit:linear:catalog', 'orbit:linear:issueProjects', 'orbit:linear:issues', 'orbit:linear:links', 'orbit:linear:lookup',
+      'orbit:linear:preview', 'orbit:linear:resolve', 'orbit:linear:saveLinks', 'orbit:linear:start',
     ])
     const catalog = call('orbit:linear:catalog')
     await Promise.resolve()
@@ -118,6 +120,23 @@ describe('registerIpc before the launch check finishes', () => {
     await catalog
     expect(linear.catalog).toHaveBeenCalledTimes(1)
     await expect(call('orbit:linear:catalog', 'write')).rejects.toThrow(/Invalid/)
+    for (const args of [[project], [null], [scope, {}]]) await expect(call('orbit:linear:links', ...args)).rejects.toThrow(/Invalid/)
+    for (const args of [[project, ['ENG-10']], [scope, ['10']], [scope, ['P-1']], [scope, ['ENG-1 NOTE']], [scope, []],
+      [scope, ['ENG-1'], {}], [scope, Array(251).fill('ENG-10')]]) {
+      await expect(call('orbit:linear:resolve', ...args)).rejects.toThrow(/Invalid/)
+    }
+    expect(linear.resolve).not.toHaveBeenCalled()
+    await call('orbit:linear:resolve', scope, ['ENG-10', target.issueId])
+    expect(linear.resolve).toHaveBeenCalledWith(scope, ['ENG-10', target.issueId])
+    const edit = { cardKey: 'run:1', expectedRevision: 0, primary: target.issueId, related: [], source: 'manual' }
+    for (const bad of [{ expectedRevision: -1 }, { expectedRevision: 0.5 }, { expectedLaunchRunId: 'bad' }, { cardKey: 'group:foo' }, { cardKey: 'bad' },
+      { primary: 'ENG-10' }, { related: [1] }, { related: [target.issueId] }, { source: 'launch' }, { source: 'created' }, { extra: true }]) {
+      await expect(call('orbit:linear:saveLinks', scope, [{ ...edit, ...bad }])).rejects.toThrow(/Invalid/)
+    }
+    for (const args of [[scope, []], [scope, edit], [scope, [edit], {}], [project, [edit]], [scope, [edit, edit]]]) {
+      await expect(call('orbit:linear:saveLinks', ...args)).rejects.toThrow(/Invalid/)
+    }
+    expect(linear.verify).not.toHaveBeenCalled()
     for (const args of [[null, '10'], [project, '10'], [scope, 'project name'], [scope, ''], [scope, '1'.repeat(65)], [scope, 'ENG-1', {}]]) {
       await expect(call('orbit:linear:lookup', ...args)).rejects.toThrow(/Invalid/)
     }
@@ -146,6 +165,35 @@ describe('registerIpc before the launch check finishes', () => {
     expect(linear.preview).toHaveBeenCalledWith(target)
   })
 
+  it('checks the current candidate after verification, then keeps a committed link across a later rename', async () => {
+    const verifying = deferred()
+    const resume = deferred()
+    const linear = {
+      catalog: vi.fn(), resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn(),
+      verify: async () => {
+        verifying.resolve()
+        await resume.promise
+        return { kind: 'ok' as const, value: { scope, workspaceSlug: 'example' } }
+      },
+    }
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, linear })
+    const run = boardRun(db)
+    const cardKey = 'run:' + run.id
+    const edit = { cardKey, expectedRevision: 0, primary: target.issueId, related: [], source: 'title' }
+    const save = (key: string, scoped = false) => call('orbit:linear:saveLinks', scope, [{ ...edit, candidate: { key, scoped } }])
+    setGeneratedTitle(db, run.id, 'ENG-10 Reports')
+    const pending = save('ENG-10')
+    await Promise.race([pending, verifying.promise])
+    setGeneratedTitle(db, run.id, 'ENG-8 Reports')
+    resume.resolve()
+    expect(await pending).toMatchObject({ kind: 'transient', candidateConflicts: [cardKey] })
+    expect(await save('ENG-8', true)).toMatchObject({ kind: 'transient', candidateConflicts: [cardKey] })
+    expect(await call('orbit:linear:links', scope)).toMatchObject({ value: { book: { blocked: [] } } })
+    expect(await save('ENG-8')).toMatchObject({ kind: 'ok', value: { entries: { [cardKey]: { source: 'title', revision: 1 } } } })
+    setGeneratedTitle(db, run.id, 'ENG-12 Rename')
+    expect(await call('orbit:linear:links', scope)).toMatchObject({ value: { book: { entries: { [cardKey]: { primary: target.issueId } } } } })
+  })
+
   it('validates Linear sends before reading and accepts only a reviewed fresh session', async () => {
     const { createBrowser } = await import('../../src/main/linear/browse')
     const detail = vi.fn(async () => ({
@@ -156,7 +204,8 @@ describe('registerIpc before the launch check finishes', () => {
       project: { id: project.projectId, key: 'P-1', name: 'Example' },
       description: 'Fresh description', parents: [], parentSummary: '', missing: [], links: [], blockers: [], comments: [], moreComments: false,
     }))
-    const linear = createBrowser({ catalog: async () => ({ scope, projects: [] }), lookup: async () => [], issueProjects: async () => [], issues: async () => [], detail })
+    const linear = createBrowser({ catalog: async () => ({ scope, projects: [] }), lookup: async () => [], issueProjects: async () => [],
+      verify: async () => ({ scope, workspaceSlug: 'example' }), resolve: vi.fn(), issues: async () => [], detail })
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, { agents: AGENTS, linear })
     const result = await linear.preview(target)
@@ -187,6 +236,12 @@ describe('registerIpc before the launch check finishes', () => {
     expect(claude.calls).toEqual([])
     expect(await call(channel, request)).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
     expect(claude.callsOf('start')).toMatchObject([{ firstMessage: input.text + '\n\n' + body }])
+    const [row] = await call('orbit:sessions:list') as { id: string; cardKey: string }[]
+    const unlink = { cardKey: row.cardKey, source: 'manual', primary: null, related: [], expectedRevision: 0 }
+    expect(await call('orbit:linear:saveLinks', scope, [unlink])).toMatchObject({ kind: 'transient' })
+    expect(await call('orbit:linear:saveLinks', scope, [{ ...unlink, expectedLaunchRunId: row.id }])).toMatchObject({
+      kind: 'ok', value: { entries: { [row.cardKey]: { primary: null, revision: 1 } } },
+    })
     for (const provider of ['codex', 'gemini'] as const) {
       const choice = { ...input, provider, model: DEFAULT_MODEL[provider].model }
       expect(await call(channel, { ...request, requestId: crypto.randomUUID(), input: choice })).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
@@ -205,6 +260,8 @@ describe('registerIpc before the launch check finishes', () => {
       url: 'https://linear.app/example/issue/ENG-1', status: 'Todo', statusType: 'unstarted' as const,
     }
     const reader = {
+      verify: vi.fn(async () => ({ scope, workspaceSlug: 'example' })),
+      resolve: vi.fn(async () => []),
       catalog: vi.fn(async () => ({ scope, projects: [moved] })),
       lookup: vi.fn(async () => []),
       issueProjects: vi.fn(async () => []),
@@ -217,7 +274,23 @@ describe('registerIpc before the launch check finishes', () => {
     const browser = createBrowser(reader)
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, linear: browser })
     expect(reader.catalog).not.toHaveBeenCalled()
-    expect(await call('orbit:linear:catalog')).toEqual({ kind: 'ok', value: { scope, projects: [moved] } })
+    const book = { entries: {}, blocked: [] }
+    expect(await call('orbit:linear:catalog')).toEqual({ kind: 'ok', value: { scope, projects: [moved], book } })
+    expect(reader.verify).not.toHaveBeenCalled()
+    expect(await call('orbit:linear:links')).toEqual({ kind: 'ok', value: { scope, workspaceSlug: 'example', book } })
+    const cardKey = 'run:' + boardRun(db).id
+    const edit = { cardKey, source: 'manual', primary: issue.id, related: [], expectedRevision: 0 }
+    const save = (key = cardKey) => call('orbit:linear:saveLinks', scope, [{ ...edit, cardKey: key }])
+    reader.verify.mockRejectedValueOnce(new LinearAccessError('denied', 'Account changed'))
+    expect(await save()).toMatchObject({ kind: 'denied' })
+    expect(await save('run:missing')).toMatchObject({ kind: 'transient' })
+    const nested = boardRun(db)
+    db.prepare("UPDATE runs SET parent_ref = 'claude:root' WHERE id = ?").run(nested.id)
+    expect(await save('run:' + nested.id)).toMatchObject({ kind: 'transient' })
+    expect(await save()).toMatchObject({ kind: 'ok', value: { entries: { [cardKey]: { primary: issue.id, revision: 1 } } } })
+    expect(reader.verify).toHaveBeenLastCalledWith(scope, expect.any(AbortSignal))
+    expect(await save()).toMatchObject({ kind: 'transient' })
+    expect(await call('orbit:linear:links', scope)).toMatchObject({ kind: 'ok', value: { book: { blocked: [cardKey] } } })
     expect(await call('orbit:linear:preview', target)).toMatchObject({
       kind: 'ok', value: { review: { target: { ...target, projectId: moved.id } }, body: expect.stringContaining('First description') },
     })

@@ -48,6 +48,8 @@ beforeEach(() => {
   process.env['ORBIT_HOME'] = root
   open()
   reader = {
+    verify: async () => ({ scope, workspaceSlug: 'example' }),
+    resolve: async () => [],
     catalog: async () => ({ scope, projects: [project] }),
     lookup: async () => [],
     issueProjects: async () => [],

@@ -72,7 +72,9 @@ import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
-import { compare, launchMessage, matchesNumber, type Catalog, type Detail, type Issue, type Link, type Preview, type Read, type Selection, type Target } from '../../shared/linear'
+import { compare, launchMessage, matchesNumber, type Catalog, type Detail, type Issue, type IssueMatch, type Link, type Preview, type Read, type Selection, type Target } from '../../shared/linear'
+import { candidateMatches, isLinkRoot, linkCandidates, versionMatches, type LinkBook } from '../../shared/linearLinks'
+import { withLaunchLinks } from '../linear/linkDiscovery'
 import { isCliProvider } from '../../shared/types'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
@@ -255,7 +257,7 @@ export interface FixtureSeed {
   standing?: StandingList
   /** Published sites and unreadable sources, in main's order (newest updated first), as sites.list returns them; absent: none. */
   sites?: SiteList
-  linear?: { catalog: Catalog; issues: Issue[]; details: Detail[] }
+  linear?: { catalog: Catalog; issues: Issue[]; details: Detail[]; projectless?: IssueMatch[] }
   /** Chad's groups of sites, as sites.layout returns them; absent: none. */
   siteLayout?: SiteLayout
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
@@ -343,6 +345,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
   let standingFetchedAt = -Infinity
   const linear = seed.linear && clone(seed.linear)
+  const matches = (test: (issue: IssueMatch) => boolean) => [...linear!.issues, ...(linear!.projectless ?? [])].filter(test)
+    .map(({ id, key, title, projectId }) => ({ id, key, title, projectId }))
+  const sameAccount = (at: Catalog['scope']) => at.workspaceId === linear?.catalog.scope.workspaceId && at.userId === linear.catalog.scope.userId
+  const linearBook = (): LinkBook => withLaunchLinks(linear!.catalog.book ?? { entries: {}, blocked: [] },
+    linear!.catalog.scope, [...outside, ...runs.map(runRow)])
   const disconnected = { kind: 'unavailable', message: 'Connect Linear in Codex to use this view.' } as const
   const denied = { kind: 'denied', message: 'This Linear item is no longer available.' } as const
   const canRead = (at: Selection) => linear && at.workspaceId === linear.catalog.scope.workspaceId &&
@@ -973,7 +980,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     if (history.length > 0) runHistory.set(r.id, history)
     if (launch) {
       const { workspaceId, userId, issueId } = launch.target
-      const link = { workspaceId, userId, issueId, startedAt: Date.parse(now) }
+      const link = { workspaceId, userId, issueId, runId: r.id, startedAt: Date.parse(now) }
       linearRuns.set(r.id, { link, instruction: input.text })
       receipts.set(launch.requestId, r.id)
     }
@@ -1723,12 +1730,48 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       get: async () => visibleOnly(models),
     },
     linear: {
-      catalog: async () => linear ? { kind: 'ok', value: clone(linear.catalog) } : disconnected,
+      catalog: async () => linear ? { kind: 'ok', value: clone({ ...linear.catalog, book: linearBook() }) } : disconnected,
+      links: async scope => {
+        if (!linear) return disconnected
+        if (scope && !sameAccount(scope)) return denied
+        return { kind: 'ok', value: clone({ scope: linear.catalog.scope, workspaceSlug: linear.catalog.workspaceSlug ?? null, book: linearBook() }) }
+      },
+      resolve: async (scope, ids) => {
+        if (!linear) return disconnected
+        if (!sameAccount(scope)) return denied
+        return { kind: 'ok', value: matches(issue => ids.includes(issue.key) || ids.includes(issue.id)) }
+      },
+      saveLinks: async (scope, edits) => {
+        if (!linear) return disconnected
+        if (!sameAccount(scope)) return denied
+        const book = clone(linearBook())
+        const blocked = new Set(book.blocked)
+        const rows = oneRowPerCard([...outside, ...runs.map(runRow)])
+        if (edits.some(edit => edit.source !== 'manual')) {
+          const candidates = linkCandidates(rows, linear.catalog.workspaceSlug ?? null)
+          const candidateConflicts = edits.filter(edit => !candidateMatches(edit, candidates)).map(edit => edit.cardKey)
+          if (candidateConflicts.length) return { kind: 'transient', candidateConflicts, message: 'The session changed. Try again.' }
+        }
+        for (const edit of edits) {
+          const { cardKey, expectedRevision, primary, related, source } = edit
+          const old = book.entries[cardKey]
+          const row = rows.find(item => item.cardKey === cardKey && isLinkRoot(item))
+          if (!row || !versionMatches(old, edit) || (source !== 'manual' && blocked.has(cardKey)) ||
+            (!primary && related.length) || new Set([primary, ...related]).size !== related.length + 1) {
+            return { kind: 'transient', message: 'The Linear links changed. Refresh and try again.' }
+          }
+          book.entries[cardKey] = { primary, related, source, startedAt: old?.startedAt ?? Date.parse(row.lastActivityAt), revision: expectedRevision + 1 }
+          blocked.add(cardKey)
+        }
+        book.blocked = [...blocked]
+        linear.catalog.book = clone(book)
+        emit({ kind: 'linearLinks' })
+        return { kind: 'ok', value: book }
+      },
       lookup: async (scope, number) => {
         if (!linear) return disconnected
-        if (scope.workspaceId !== linear.catalog.scope.workspaceId || scope.userId !== linear.catalog.scope.userId) return denied
-        return { kind: 'ok', value: linear.issues.filter(issue => matchesNumber(issue.key, number))
-          .map(({ id, key, title, projectId }) => ({ id, key, title, projectId })) }
+        if (!sameAccount(scope)) return denied
+        return { kind: 'ok', value: matches(issue => matchesNumber(issue.key, number)) }
       },
       issueProjects: async (scope, ids) => {
         if (!linear) return disconnected
@@ -2940,7 +2983,7 @@ function sampleLinear(now: number): FixtureSeed['linear'] {
     comments: issue.key === 'ENG-10' ? [{ author: 'Avery', createdAt: new Date(now - 3_600_000).toISOString(), body: 'Start with the weekly report.' }] : [],
     missing: [], blockers: [], moreComments: false,
   }))
-  return { catalog: { scope, projects: [{ ...project, mine: true }] }, issues, details }
+  return { catalog: { scope, workspaceSlug: 'example', projects: [{ ...project, mine: true }] }, issues, details }
 }
 
 /** The two agents on ENG-10 in the fixture preview, with a previous conversation to reopen. */
@@ -2954,7 +2997,7 @@ export function withLinearPreview(seed: FixtureSeed, name: string | null, now = 
     id, kind: 'outside', provider, title, sync: null, firstMessage: title, folder, extraFolders: [],
     lastActivityAt: ago(active), recordActivityAt: ago(active), lastTurn: 'completed', processRunning: null,
     opensIn: provider, resumeCommand: null, needsYou: false, seenAt: null, markedDoneAt: null, parentId: null,
-    cardKey: sessionCardKey(provider, 'fixture-' + id), linear: { ...scope, issueId: issue.id, startedAt: Date.parse(ago(start)) },
+    cardKey: sessionCardKey(provider, 'fixture-' + id), linear: { ...scope, issueId: issue.id, runId: id, startedAt: Date.parse(ago(start)) },
   })
   const git = { head: '4b067c7', ahead: 0, base: 'main', gone: false }
   const old = 31 * 24 * 60

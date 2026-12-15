@@ -48,7 +48,7 @@ it('keeps one receipt per request and per run, removed with the run', () => {
 it('carries only original link metadata across a new native ref, a continuation and a key change', () => {
   const run = boardRun(db, { instruction: issue.key })
   linkRun(db, run, request)
-  const link = { ...scope, issueId: issue.id, startedAt: Date.parse(run.startedAt) }
+  const link = { ...scope, issueId: issue.id, startedAt: Date.parse(run.startedAt), runId: run.id }
   expect(linksByCard(db).get('run:' + run.id)).toEqual(link)
   const nativeRef = randomUUID()
   setNativeRef(db, run.id, nativeRef)
