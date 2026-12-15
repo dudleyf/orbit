@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { linkCandidates } from '../../src/shared/linearLinks'
+import { launchEntry, linkCandidates } from '../../src/shared/linearLinks'
 import type { LinearTicket } from '../../src/shared/tickets'
 import type { OutsideRow } from '../../src/shared/types'
 import { outsideRow } from '../renderer/helpers'
@@ -11,6 +11,13 @@ const git = { branch: 'codex/eng-10-reports', head: 'abc', base: 'main', changed
 const ticket: LinearTicket = { id: 'ENG-20', title: 'Export', description: null, url: null, status: null, statusType: null, updatedAt: null }
 const url = 'https://linear.app/acme/issue/eng-10/reports-eng-99?ref=ENG-12'
 const empty = { automatic: null, suggestions: [] }
+
+it('projects receipts as an issue primary or a direct project', () => {
+  const link = { workspaceId: 'workspace', userId: 'user', runId: 'run', startedAt: 100 }
+  const entry = { related: [], source: 'launch', startedAt: 100, revision: 2, launchRunId: 'run' }
+  expect(launchEntry({ ...link, issueId: 'issue' }, 2)).toEqual({ ...entry, primary: 'issue' })
+  expect(launchEntry({ ...link, directProjectId: 'project' }, 2)).toEqual({ ...entry, primary: null, directProjectId: 'project' })
+})
 
 describe('local Linear link candidates', () => {
   it('uses a real title first and keeps lower evidence as suggestions', () => {

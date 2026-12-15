@@ -29,6 +29,22 @@
   padding-block-end: var(--padding-sm);
 }
 
+.destinations {
+  display: flex;
+  gap: var(--gap-sm);
+  margin-block-end: var(--padding-sm);
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
+  grid-auto-flow: column;
+  gap: var(--gap-xs) var(--gap-md);
+  padding-block: var(--padding-sm);
+  border-top: var(--border-width-thin) solid var(--border-divider);
+}
+
 .options {
   max-height: min(28vh, 210px);
   border: var(--border-width-thin) solid var(--border-primary);

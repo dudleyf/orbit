@@ -11,8 +11,8 @@ import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
 import { isRecord, isStrings, isUuid } from '../shared/guards'
-import { isIssueNumber, launchMessage, type Selection, type Target } from '../shared/linear'
-import { candidateMatches, isCandidateKey, linkCandidates, type LinkEdit } from '../shared/linearLinks'
+import { isIssueNumber, isLaunchInput, isProjectLaunch, launchMessage, type Selection, type Target } from '../shared/linear'
+import { candidateMatches, isCandidateKey, linkCandidates, validLinkEdits } from '../shared/linearLinks'
 import { cardLinks, saveCardLinks } from './store/linearCardLinks'
 import { isReviewHashes } from './linear/context'
 import type { LinearBrowser } from './linear/browse'
@@ -1174,31 +1174,28 @@ export function registerIpc(
     const account = linearScope(scope)
     return linear?.resolve(account, ids) ?? noLinear
   })
-  function validEdit(edit: unknown): edit is LinkEdit {
-    if (!isRecord(edit)) return false
-    const { cardKey, primary, related, source, expectedRevision, expectedLaunchRunId, candidate } = edit
-    if (expectedLaunchRunId !== undefined && (source !== 'manual' || !isUuid(expectedLaunchRunId))) return false
-    if (Object.keys(edit).length !== (source === 'manual' && !expectedLaunchRunId ? 5 : 6)) return false
-    if (source !== 'manual' && (expectedRevision !== 0 || !isRecord(candidate) || Object.keys(candidate).length !== 2 ||
-      !isCandidateKey(candidate.key) || typeof candidate.scoped !== 'boolean')) return false
-    if (typeof cardKey !== 'string' || !isSessionCardKey(cardKey) ||
-      typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
-      typeof source !== 'string' || !['manual', 'branch', 'worktree', 'message', 'title'].includes(source) ||
-      !Array.isArray(related) || ![...related].every(isUuid)) return false
-    if (primary === null) return source === 'manual' && !related.length
-    if (!isUuid(primary) || (source !== 'manual' && related.length)) return false
-    return new Set([primary, ...related].map(id => id.toLowerCase())).size === related.length + 1
-  }
   handle('orbit:linear:saveLinks', async (_e, scope: unknown, edits: unknown, ...args: unknown[]) => {
-    if (args.length || !Array.isArray(edits) || !edits.length || edits.length > 250 || ![...edits].every(validEdit) ||
-      new Set(edits.map(edit => edit.cardKey)).size !== edits.length) throw new Error('Invalid Linear link edits')
+    if (args.length || !validLinkEdits(edits)) throw new Error('Invalid Linear link edits')
     const account = linearScope(scope)
-    const result = await linear?.verify(account)
+    const targets = edits.flatMap(edit => edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
+    const catalog = targets.length ? await linear?.catalog() : undefined
+    const result = targets.length ? catalog : await linear?.verify(account)
     if (result?.kind !== 'ok') return result ?? noLinear
+    const verified = result.value.scope
+    if (verified.workspaceId !== account.workspaceId || verified.userId !== account.userId) {
+      return { kind: 'denied', message: 'The Linear account changed.' }
+    }
+    if (catalog?.kind === 'ok') {
+      const available = new Set(catalog.value.projects.map(project => project.id.toLowerCase()))
+      const projectIds = [...new Set(targets.filter(id => !available.has(id)))]
+      if (projectIds.length) {
+        return { kind: 'projectUnavailable', projectIds, message: 'The Linear project is no longer available. Choose another destination.' }
+      }
+    }
     try {
       // A title, parent, or shared checkout can change during verification. No await between this read and the transaction.
       if (edits.some(edit => edit.source !== 'manual')) {
-        const candidates = linkCandidates(boardRows(db, outside.sources, rowOptions()), result.value.workspaceSlug)
+        const candidates = linkCandidates(boardRows(db, outside.sources, rowOptions()), result.value.workspaceSlug ?? null)
         const candidateConflicts = edits.filter(edit => !candidateMatches(edit, candidates)).map(edit => edit.cardKey)
         if (candidateConflicts.length) {
           return { kind: 'transient', candidateConflicts, message: 'The session changed before Orbit could link it. Try again.' }
@@ -1223,9 +1220,13 @@ export function registerIpc(
     const account = linearScope(scope)
     return linear?.issueProjects(account, ids) ?? noLinear
   })
+  function projectSelection(at: unknown): Selection {
+    if (!isRecord(at) || Object.keys(at).length !== 3) throw new Error('Invalid Linear project')
+    return project(at)
+  }
   handle('orbit:linear:issues', (_e, at: unknown, ...args: unknown[]) => {
-    if (args.length || !isRecord(at) || Object.keys(at).length !== 3) throw new Error('Invalid Linear project')
-    const selection = project(at)
+    if (args.length) throw new Error('Invalid Linear project')
+    const selection = projectSelection(at)
     return linear?.issues(selection) ?? noLinear
   })
   function issueTarget(at: unknown): Target {
@@ -1237,6 +1238,11 @@ export function registerIpc(
     const target = issueTarget(at)
     return linear?.preview(target) ?? noLinear
   })
+  handle('orbit:linear:projectPreview', (_e, at: unknown, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear project')
+    const selection = projectSelection(at)
+    return linear?.projectPreview(selection) ?? noLinear
+  })
   handle('orbit:linear:start', (_e, request: unknown, ...args: unknown[]) => {
     if (args.length || !isRecord(request) || Object.keys(request).length !== 4) throw new Error('Invalid Linear launch')
     const { requestId, review, acceptMissing, input } = request
@@ -1244,8 +1250,7 @@ export function registerIpc(
     if (!isRecord(review) || Object.keys(review).length !== 2 || !isReviewHashes(review.hashes)) throw new Error('Invalid Linear review')
     const target = issueTarget(review.target)
     // A fresh CLI session only. Commands, parent/fork settings and prepared messages are never renderer options here.
-    const fields = ['provider', 'model', 'effort', 'fast', 'permissionProfile', 'folder', 'extraFolders', 'text', 'images']
-    if (!isRecord(input) || !isCliProvider(input.provider) || Object.keys(input).some(key => !fields.includes(key))) {
+    if (!isLaunchInput(input) || !isCliProvider(input.provider)) {
       throw new Error('Invalid Linear session')
     }
     const session = parseNewSession(input)
@@ -1255,6 +1260,10 @@ export function registerIpc(
       requestId, review: { target, hashes: review.hashes }, acceptMissing,
       input: { ...session, ...message },
     }) ?? noLinear
+  })
+  handle('orbit:linear:startProject', (_e, request: unknown, ...args: unknown[]) => {
+    if (args.length || !isProjectLaunch(request)) throw new Error('Invalid Linear project launch')
+    return linear?.startProject(sessions, request) ?? noLinear
   })
   handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   handle('orbit:sites:refresh', async (_e, force: unknown) => {

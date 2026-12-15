@@ -96,6 +96,18 @@
   padding-bottom: var(--padding-2xl);
 }
 
+.projectSessions {
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.projectSessionsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  padding-block: var(--padding-sm);
+}
+
 .empty {
   padding-top: var(--padding-xl);
 }
@@ -203,6 +215,10 @@
   gap: var(--gap-md);
 }
 
+.projectSessions .cards {
+  margin-inline-start: 0;
+}
+
 .history {
   padding-top: var(--padding-xs);
   padding-left: var(--padding-lg);
@@ -293,6 +309,13 @@
 
 .retry {
   overflow-wrap: anywhere;
+}
+
+.contextActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-xs);
 }
 
 .context {

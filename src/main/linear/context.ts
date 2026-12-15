@@ -1,14 +1,25 @@
 import { createHash } from 'node:crypto'
-import type { Detail, Preview, Review, Target } from '../../shared/linear'
+import { LINEAR_CONTEXT_TOO_LARGE, MAX_LINEAR_CONTEXT_BYTES, linearContextBody, type Detail, type Preview, type Review, type Target } from '../../shared/linear'
 import { isRecord } from '../../shared/guards'
-import { CONTEXT_OPENER } from '../../shared/orbitContext'
 import { safeBlock, safeLine } from '../../shared/untrusted'
 
-// Orbit budgets 128 KiB of UTF-8 for the entire reference, leaving room for the user's prompt.
-// Measure after sanitizing and formatting so the preview is either complete or held.
-const MAX_CONTEXT_BYTES = 128 * 1024
-const line = (text: string): string => safeLine(text, Infinity)
-const block = (text: string): string => safeBlock(text, Infinity)
+export const line = (text: string): string => safeLine(text, Infinity)
+export const block = (text: string): string => safeBlock(text, Infinity)
+
+export class ContextTooLargeError extends Error {
+  constructor() {
+    super(LINEAR_CONTEXT_TOO_LARGE)
+  }
+}
+
+export function contextReference(sections: Record<string, string>): { body: string; hashes: Record<string, string> } {
+  const body = linearContextBody(sections)
+  if (Buffer.byteLength(body) > MAX_LINEAR_CONTEXT_BYTES) {
+    throw new ContextTooLargeError()
+  }
+  const hashes = Object.fromEntries(Object.entries(sections).map(([name, text]) => [name, createHash('sha256').update(text).digest('hex')]))
+  return { body, hashes }
+}
 
 const names = ['issue', 'state', 'project', 'parent path', 'description', 'parent summary', 'blockers', 'links', 'comments', 'omissions'] as const
 
@@ -48,11 +59,7 @@ export function preview(at: Target, detail: Detail): Preview {
     ].join('\n\n'),
     omissions: missing.length ? 'Unavailable from Linear: ' + missing.join(', ') : '',
   }
-  const body = [...CONTEXT_OPENER, Object.values(sections).filter(Boolean).join('\n\n'), '</orbit_context>'].join('\n')
-  if (Buffer.byteLength(body) > MAX_CONTEXT_BYTES) {
-    throw new Error('This Linear context is too large to send (128 KiB maximum). Start from Home with a shorter excerpt.')
-  }
-  const hashes = Object.fromEntries(Object.entries(sections).map(([name, text]) => [name, createHash('sha256').update(text).digest('hex')]))
+  const { body, hashes } = contextReference(sections)
   return { review: { target, hashes }, body, missing, detail: { ...detail, missing, comments, moreComments } }
 }
 

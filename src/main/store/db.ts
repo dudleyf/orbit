@@ -266,10 +266,33 @@ function dropShiftsV1(db: DatabaseSync): void {
   })
 }
 
+/** Rebuild issue-only link tables to replace their destination constraints, preserving row order and the stored choices. */
+function applySchema(db: DatabaseSync): void {
+  const legacy = [
+    { table: 'linear_session_links', columns: 'run_id, request_id, workspace_id, user_id, issue_id' },
+    { table: 'linear_card_links', columns: 'card_key, workspace_id, user_id, primary_id, related_ids, source, started_at, revision' },
+  ].filter(({ table }) => {
+    const columns = columnNames(db, table)
+    return columns.size > 0 && !columns.has('project_id')
+  })
+  if (!legacy.length) {
+    db.exec(schema)
+    return
+  }
+  transaction(db, () => {
+    for (const { table } of legacy) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_legacy`)
+    db.exec(schema)
+    for (const { table, columns } of legacy) {
+      db.exec(`INSERT INTO ${table} (rowid, ${columns}) SELECT rowid, ${columns} FROM ${table}_legacy`)
+      db.exec(`DROP TABLE ${table}_legacy`)
+    }
+  })
+}
+
 export function migrate(db: DatabaseSync): void {
   dropGoalEra(db)
   dropShiftsV1(db)
-  db.exec(schema)
+  applySchema(db)
   // The built-in Night shift group, always there (it is never removed or renamed).
   db.prepare("INSERT OR IGNORE INTO shift_groups (id, name, kind, created_at) VALUES (?, 'Night shift', 'night', 0)").run(NIGHT_GROUP_ID)
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)

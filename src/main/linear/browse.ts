@@ -1,13 +1,15 @@
-import type { Launch, Outcome, Read, Scope, VerifiedScope } from '../../shared/linear'
+import type { Launch, Outcome, ProjectLaunch, ProjectOutcome, Read, Scope, VerifiedScope } from '../../shared/linear'
 import type { OrbitBridge } from '../../shared/types'
 import type { SessionsDeps } from '../sessions'
 import { preview } from './context'
-import { startLinear } from './start'
+import { ProjectContextTooLargeError, readProjectPreview } from './projectContext'
+import { startLinear, startProject } from './start'
 import { LinearAccessError, type LinearReader } from './reader'
 
-export type LinearBrowser = Pick<OrbitBridge['linear'], 'catalog' | 'resolve' | 'lookup' | 'issueProjects' | 'issues' | 'preview'> & {
+export type LinearBrowser = Pick<OrbitBridge['linear'], 'catalog' | 'resolve' | 'lookup' | 'issueProjects' | 'issues' | 'preview' | 'projectPreview'> & {
   verify(scope?: Scope): Promise<Read<VerifiedScope>>
   start(deps: SessionsDeps, request: Launch): Promise<Read<Outcome>>
+  startProject(deps: SessionsDeps, request: ProjectLaunch): Promise<Read<ProjectOutcome>>
   dispose(): Promise<void>
 }
 
@@ -28,6 +30,7 @@ export function createBrowser(reader: LinearReader): LinearBrowser {
     try {
       return { kind: 'ok', value: await track(load(quit.signal)) }
     } catch (error) {
+      if (error instanceof ProjectContextTooLargeError) return { kind: 'transient', message: error.message, projectUrl: error.projectUrl }
       if (error instanceof LinearAccessError) return { kind: error.kind, message: error.message }
       return { kind: 'transient', message: error instanceof Error ? error.message : 'Could not read Linear. Try again.' }
     }
@@ -40,7 +43,9 @@ export function createBrowser(reader: LinearReader): LinearBrowser {
     issueProjects: (scope, issueIds) => read(signal => reader.issueProjects(scope, issueIds, signal)),
     issues: at => read(signal => reader.issues(at, signal)),
     preview: at => read(async signal => preview(at, await reader.detail(at, signal))),
+    projectPreview: at => read(signal => readProjectPreview(reader, at, signal)),
     start: (deps, request) => track(startLinear(deps, reader, request, quit.signal)),
+    startProject: (deps, request) => track(startProject(deps, reader, request, quit.signal)),
     async dispose() {
       quit.abort()
       await Promise.allSettled(pending)

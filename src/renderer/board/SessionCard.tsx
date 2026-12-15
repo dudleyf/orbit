@@ -95,9 +95,14 @@ function TurnTime({ startedAt }: { startedAt: string }) {
   return time && ` ${time}`
 }
 
-export type CardLinks = Pick<LinearLinks, 'book' | 'issues' | 'homeLabels' | 'openLinks'>
+export type CardLinks = Pick<LinearLinks, 'book' | 'issues' | 'homeLabels' | 'projectNames' | 'openLinks'>
 
-export function projectlessLabel(row: OutsideRow, links?: CardLinks) {
+function directProjectName(row: OutsideRow, links?: CardLinks) {
+  const id = links?.book.entries[row.cardKey]?.directProjectId
+  if (id && isLinkRoot(row)) return links?.projectNames.get(id)
+}
+
+function projectlessLabel(row: OutsideRow, links?: CardLinks) {
   if (!isLinkRoot(row)) return null
   const id = links?.book.entries[row.cardKey]?.primary
   if (!id || !links) return null
@@ -107,17 +112,22 @@ export function projectlessLabel(row: OutsideRow, links?: CardLinks) {
   return key ? key + ' · No project' : null
 }
 
+export function homeDestinationLabel(row: OutsideRow, links?: CardLinks) {
+  return directProjectName(row, links) ?? projectlessLabel(row, links)
+}
+
 /** A root card owns its family's links, even when clicking the title opens a waiting child. */
 export function LinkButton({ row, links, disabled }: { row: OutsideRow; links: CardLinks; disabled?: boolean }) {
   if (!isLinkRoot(row)) return null
-  const primary = links.book.entries[row.cardKey]?.primary
-  const label = primary ? 'Manage Linear links' : 'Link to Linear issue'
-  const key = primary && links.issues.get(primary)?.key
+  const entry = links.book.entries[row.cardKey]
+  const linked = entry?.primary || entry?.directProjectId
+  const label = linked ? 'Manage Linear links' : 'Link to Linear'
+  const destination = directProjectName(row, links) ?? (entry?.primary && links.issues.get(entry.primary)?.key)
   return (
-    <HoverTooltip content={key ? label + ' · ' + key : label} focusable={false}>
+    <HoverTooltip content={destination ? label + ' · ' + destination : label} focusable={false}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Link2 />} disabled={disabled}
         data-linear-card={row.cardKey}
-        className={primary ? styles.accent : undefined} aria-label={label + ' for ' + rowTitle(row)} aria-haspopup="dialog"
+        className={linked ? styles.accent : undefined} aria-label={label + ' for ' + rowTitle(row)} aria-haspopup="dialog"
         onMouseDown={e => e.preventDefault()}
         onDragStart={e => { e.preventDefault(); e.stopPropagation() }}
         onClick={e => {
@@ -328,7 +338,7 @@ export function SessionCard({
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
           {!showActivity && <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>}
           {dotted([
-            !showActivity && projectlessLabel(row, links),
+            !showActivity && homeDestinationLabel(row, links),
             folders && <span title={folders.title}>{folders.label}</span>,
             row.git && <GitChip git={row.git} density="card" />,
             row.checks?.length ? <CardChecks checks={row.checks} /> : null,

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
-import type { Launch } from '../../src/shared/linear'
+import type { Launch, ProjectLaunch } from '../../src/shared/linear'
+import { DEFAULT_MODEL } from '../../src/shared/models'
 
 it('the fixture links only accepted Linear launches and reuses their receipts while keeping Home separate', async () => {
   const linear = sampleSeed().linear!
@@ -35,4 +36,47 @@ it('the fixture links only accepted Linear launches and reuses their receipts wh
   expect(await bridge.linear.start({ ...request, review: another })).toMatchObject({ kind: 'denied' })
   const home = await bridge.sessions.start(request.input)
   expect((await bridge.sessions.list()).find(r => r.id === home.id)).not.toHaveProperty('linear')
+})
+
+it('the fixture launches Codex with the complete project reference and prevents a mixed receipt replay', async () => {
+  const linear = sampleSeed().linear!
+  const project = linear.catalog.projects[0]
+  const target = { ...linear.catalog.scope, projectId: project.id }
+  const bridge = createFixtureBridge({ linear })
+  const result = await bridge.linear.projectPreview(target)
+  if (result.kind !== 'ok') throw new Error(result.message)
+  const { body, review } = result.value
+  expect(body).toContain(project.name)
+  expect(body).toMatch(/\n- ENG-8 [^\n]+\n  - ENG-9 [^\n]+\n  - ENG-10 /)
+  const request: ProjectLaunch = {
+    review, requestId: 'abcdef00-0000-4000-8000-000000000006', acceptMissing: false,
+    input: { provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, fast: false, permissionProfile: 'auto', folder: '/work', text: 'Review project' },
+  }
+  const badInputs: Partial<ProjectLaunch['input']>[] = [
+    { model: 'openrouter/auto' }, { model: 'openrouter/auto-code' }, { model: 'unknown-model' },
+    { permissionProfile: 'unknown' as ProjectLaunch['input']['permissionProfile'] },
+  ]
+  for (const input of badInputs) {
+    await expect(bridge.linear.startProject({ ...request, input: { ...request.input, ...input } })).rejects.toThrow()
+  }
+  const stale = { ...review, hashes: { ...review.hashes, issues: '0'.repeat(64) } }
+  expect(await bridge.linear.startProject({ ...request, review: stale })).toMatchObject({
+    kind: 'ok', value: { kind: 'changed', sections: ['issues'] },
+  })
+  expect(await bridge.sessions.list()).toEqual([])
+  const [created, replay] = await Promise.all([
+    bridge.linear.startProject(request), bridge.linear.startProject({ ...request, requestId: request.requestId.toUpperCase() }),
+  ])
+  expect(replay).toEqual(created)
+  for (const input of badInputs) {
+    await expect(bridge.linear.startProject({ ...request, input: { ...request.input, ...input } })).rejects.toThrow()
+  }
+  const runs = await bridge.sessions.list()
+  expect(runs).toMatchObject([{ provider: 'codex', firstMessage: request.input.text, linear: { directProjectId: project.id } }])
+  expect(created).toEqual({ kind: 'ok', value: { kind: 'created', runId: runs[0].id } })
+  const view = await bridge.sessions.thread({ type: 'run', id: runs[0].id })
+  expect(view.thread?.items).toMatchObject([{ kind: 'user', text: request.input.text + '\n\n' + body }])
+  const issue = await bridge.linear.preview({ ...target, issueId: linear.issues[0].id })
+  if (issue.kind !== 'ok') throw new Error(issue.message)
+  expect(await bridge.linear.start({ ...request, review: issue.value.review })).toMatchObject({ kind: 'denied' })
 })

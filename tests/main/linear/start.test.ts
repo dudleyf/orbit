@@ -5,17 +5,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { macOSBlocks } from '../../../src/main/folderGrant'
+import { createBrowser } from '../../../src/main/linear/browse'
 import { preview } from '../../../src/main/linear/context'
+import { projectPreview } from '../../../src/main/linear/projectContext'
 import { LinearAccessError, type LinearReader } from '../../../src/main/linear/reader'
-import { startLinear } from '../../../src/main/linear/start'
+import { startLinear, startProject } from '../../../src/main/linear/start'
 import { runRows } from '../../../src/main/outside/file'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { startSession, type SessionsDeps } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
+import { cardLinks, saveCardLinks } from '../../../src/main/store/linearCardLinks'
+import { findLaunch } from '../../../src/main/store/linearSessions'
 import { getRun, runInstruction } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
-import type { Detail, Launch } from '../../../src/shared/linear'
+import type { Detail, Launch, ProjectDetail, ProjectLaunch } from '../../../src/shared/linear'
+import { linkCandidates } from '../../../src/shared/linearLinks'
+import { DEFAULT_MODEL } from '../../../src/shared/models'
+import { discovery } from '../../../src/renderer/linear/linkDiscovery'
 import { deferred } from '../../deferred'
 
 const scope = { workspaceId: randomUUID(), userId: randomUUID() }
@@ -30,9 +37,20 @@ const detail: Detail = {
   links: [], missing: [], moreComments: false, comments: [],
 }
 const reviewed = preview(target, detail)
+const at = { ...scope, projectId: project.id }
+const projectDetail: ProjectDetail = {
+  project, url: 'https://linear.app/example/project/example/overview', status: 'In Progress',
+  description: 'Replace the weekly reporting pipeline.', milestones: [], issues: [
+    detail.issue,
+    { ...detail.issue, id: randomUUID(), key: 'ENG-2', title: 'Ship it', parent: detail.issue.id },
+  ],
+}
+const projectReviewed = projectPreview(at, projectDetail)
 let deps: SessionsDeps
 let claude: FakeAdapter
+let codex: FakeAdapter
 let request: Launch
+let projectRequest: ProjectLaunch
 let reader: LinearReader
 let controller: AbortController
 let root: string
@@ -40,7 +58,8 @@ let root: string
 function open() {
   const db = openDb(dbPath())
   claude = new FakeAdapter('claude')
-  const supervisor = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  codex = new FakeAdapter('codex')
+  const supervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   deps = { db, supervisor, home: root, sources: [], folderChecks: macOSBlocks(async () => {}) }
 }
 beforeEach(() => {
@@ -55,10 +74,15 @@ beforeEach(() => {
     issueProjects: async () => [],
     issues: async () => [detail.issue],
     detail: async () => detail,
+    projectDetail: vi.fn(async () => projectDetail),
   }
   request = {
     requestId: randomUUID(), review: reviewed.review, acceptMissing: false,
     input: { provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, permissionProfile: 'auto', folder: root, text: '  Inspect /simplify  ' },
+  }
+  projectRequest = {
+    requestId: randomUUID(), review: projectReviewed.review, acceptMissing: false,
+    input: { ...request.input, provider: 'codex', model: DEFAULT_MODEL.codex.model, text: '  Review /simplify  ' },
   }
   controller = new AbortController()
 })
@@ -70,7 +94,123 @@ afterEach(() => {
 })
 
 const send = (over: Partial<Launch> = {}) => startLinear(deps, reader, { ...request, ...over }, controller.signal)
+const sendProject = (over: Partial<ProjectLaunch> = {}) => startProject(deps, reader, { ...projectRequest, ...over }, controller.signal)
 const rows = () => runRows(deps.db, root, [])
+
+it('creates one run after a lost project reply, even after the card is moved and Orbit reopens', async () => {
+  const duplicate = { requestId: projectRequest.requestId.toUpperCase() }
+  const [first, concurrent] = await Promise.all([sendProject(), sendProject(duplicate)])
+  expect(concurrent).toEqual(first)
+  expect(rows()).toHaveLength(1)
+  const [row] = rows()
+  expect(first).toEqual({ kind: 'ok', value: { kind: 'created', runId: row.id } })
+  expect(findLaunch(deps.db, projectRequest.requestId)?.directProjectId).toBe(project.id)
+  expect(runInstruction(deps.db, row.id)).toBe(projectRequest.input.text)
+  expect(row.firstMessage).toBe(projectRequest.input.text.trim())
+  expect(codex.callsOf('start')).toMatchObject([{ firstMessage: projectRequest.input.text + '\n\n' + projectReviewed.body }])
+  const book = cardLinks(deps.db, scope)
+  expect(book.entries[row.cardKey]).toMatchObject({ primary: null, directProjectId: project.id })
+  expect(linkCandidates([row], 'example').get(row.cardKey)?.suggestions).toEqual([])
+  expect(discovery(book, linkCandidates([row], 'example'), projectDetail.issues, new Map(), true, undefined, [])).toMatchObject({ ids: [], edits: [] })
+  const otherProject = randomUUID()
+  saveCardLinks(deps.db, scope, {
+    cardKey: row.cardKey, source: 'manual', primary: null, related: [], directProjectId: otherProject,
+    expectedRevision: 0, expectedLaunchRunId: row.id,
+  })
+  expect(cardLinks(deps.db, scope).entries[row.cardKey]).toMatchObject({ directProjectId: otherProject })
+  deps.db.close()
+  open()
+  const read = vi.spyOn(reader, 'projectDetail').mockRejectedValue(new Error('Project gone'))
+  const catalog = vi.spyOn(reader, 'catalog').mockRejectedValue(new Error('Project list failed'))
+  const verify = vi.spyOn(reader, 'verify')
+  expect(await sendProject(duplicate)).toEqual(first)
+  expect(verify).toHaveBeenCalledExactlyOnceWith(scope, controller.signal)
+  expect(catalog).not.toHaveBeenCalled()
+  const wrongProject = await sendProject({ review: {
+    ...projectRequest.review, target: { ...projectRequest.review.target, projectId: otherProject },
+  } })
+  expect(wrongProject.kind).toBe('denied')
+  expect(await send({ requestId: projectRequest.requestId })).toMatchObject({ kind: 'denied' })
+  expect(read).not.toHaveBeenCalled()
+  expect(rows()).toHaveLength(1)
+  expect(codex.callsOf('start')).toEqual([])
+  expect(claude.callsOf('start')).toEqual([])
+})
+
+it('shares request serialization when an issue and a project launch race', async () => {
+  const [issue, projectLaunch] = await Promise.all([send(), sendProject({ requestId: request.requestId })])
+  expect([issue.kind, projectLaunch.kind].sort()).toEqual(['denied', 'ok'])
+  expect(rows()).toHaveLength(1)
+  expect(claude.callsOf('start').length + codex.callsOf('start').length).toBe(1)
+})
+
+it('asks for a new review before milestone consent when project context changes', async () => {
+  const updated = { ...projectDetail, milestones: null, description: 'New brief' }
+  reader.projectDetail = async () => updated
+  const fresh = projectPreview(at, updated)
+  expect(await sendProject({ acceptMissing: true })).toEqual({ kind: 'ok', value: {
+    kind: 'changed', preview: fresh, sections: ['description', 'milestones', 'omissions'],
+  } })
+  expect(await sendProject({ review: fresh.review })).toEqual({ kind: 'ok', value: { kind: 'partial', preview: fresh } })
+  expect(rows()).toEqual([])
+  expect(await sendProject({ review: fresh.review, acceptMissing: true })).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
+  expect(codex.callsOf('start')).toMatchObject([{ firstMessage: projectRequest.input.text + '\n\n' + fresh.body }])
+})
+
+it('returns only a verified project link when context exceeds the limit and withholds inaccessible details', async () => {
+  const browser = createBrowser(reader)
+  reader.projectDetail = async () => ({ ...projectDetail, description: '🙂'.repeat(33_000) })
+  const oversized = { kind: 'transient', message: expect.stringMatching(/too large.*128 KiB/i), projectUrl: projectDetail.url }
+  expect(await browser.projectPreview(at)).toEqual(oversized)
+  expect(await sendProject()).toEqual(oversized)
+  reader.projectDetail = async () => { throw new LinearAccessError('denied', 'Lost access') }
+  expect(await browser.projectPreview(at)).toEqual({ kind: 'denied', message: 'Lost access' })
+  expect(await sendProject({ acceptMissing: true })).toEqual({ kind: 'denied', message: 'Lost access' })
+  reader.projectDetail = async () => { throw new Error('Issue page unavailable') }
+  expect(await sendProject({ acceptMissing: true })).toEqual({ kind: 'transient', message: 'Issue page unavailable' })
+  expect(rows()).toEqual([])
+  expect(codex.callsOf('start')).toEqual([])
+  await browser.dispose()
+  expect(await browser.projectPreview(at)).toMatchObject({ kind: 'unavailable' })
+})
+
+it('withholds a project preview whose reader completes during quit', async () => {
+  const browser = createBrowser(reader)
+  const detail = deferred<ProjectDetail>()
+  reader.projectDetail = () => detail.promise
+  const pending = browser.projectPreview(at)
+  const closed = browser.dispose()
+  detail.resolve(projectDetail)
+  expect(await pending).toEqual({ kind: 'unavailable', message: 'Orbit is closing.' })
+  await closed
+})
+
+it('rolls back a failed project receipt and a quit during folder or model checks', async () => {
+  deps.db.exec("CREATE TRIGGER refuse_link BEFORE INSERT ON linear_session_links BEGIN SELECT RAISE(ABORT, 'Link refused'); END")
+  expect(await sendProject()).toMatchObject({ kind: 'transient' })
+  expect(rows()).toEqual([])
+  deps.db.exec('DROP TRIGGER refuse_link')
+  const browser = createBrowser(reader)
+  let closed: Promise<void> | undefined
+  codex.checkModel = async () => { closed = browser.dispose() }
+  expect(await browser.startProject(deps, projectRequest)).toMatchObject({ kind: 'unavailable' })
+  await closed
+  expect(rows()).toEqual([])
+  expect(findLaunch(deps.db, projectRequest.requestId)).toBeNull()
+  expect(codex.callsOf('start')).toEqual([])
+})
+
+it('verifies both current account IDs before a project receipt can be replayed', async () => {
+  expect(await sendProject()).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
+  for (const field of ['workspaceId', 'userId']) {
+    const review = { ...projectReviewed.review, target: { ...projectReviewed.review.target, [field]: randomUUID() } }
+    expect(await sendProject({ review })).toMatchObject({ kind: 'denied' })
+    reader.verify = async () => ({ scope: { ...scope, [field]: randomUUID() }, workspaceSlug: 'example' })
+    expect(await sendProject()).toMatchObject({ kind: 'denied' })
+  }
+  expect(reader.projectDetail).toHaveBeenCalledTimes(1)
+  expect(codex.callsOf('start')).toHaveLength(1)
+})
 
 it('serializes duplicate sends, recovers a lost response after reopening, and permits another launch for the same issue', async () => {
   const startRun = vi.spyOn(deps.supervisor, 'startRun')
@@ -129,7 +269,7 @@ it('withholds a receipt from another scope or issue and verifies the current ide
     expect(await send({ review })).toMatchObject({ kind: 'denied' })
   }
   for (const field of ['workspaceId', 'userId']) {
-    reader.catalog = async () => ({ scope: { ...scope, [field]: randomUUID() }, projects: [project] })
+    reader.verify = async () => ({ scope: { ...scope, [field]: randomUUID() }, workspaceSlug: 'example' })
     expect(await send()).toMatchObject({ kind: 'denied' })
   }
   expect(claude.callsOf('start')).toHaveLength(1)

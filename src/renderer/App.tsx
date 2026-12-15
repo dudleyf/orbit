@@ -25,6 +25,7 @@ import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
 import { IssueComposer } from './linear/IssueComposer'
 import { LinearView } from './linear/LinearView'
 import { LinkEditor } from './linear/LinkEditor'
+import { ProjectComposer } from './linear/ProjectComposer'
 import { issueSessions } from './linear/sessions'
 import { useLinearProject } from './linear/useLinearProject'
 import { Sites } from './sites/Sites'
@@ -348,10 +349,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }
   const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear, boardRows)
   // Start from all retained rows, including sessions too old for Home.
-  const linearScope = view.kind === 'linear' ? linear.catalog?.scope : undefined
+  const linearCatalog = view.kind === 'linear' ? linear.catalog : null
+  const selectedProjectId = linear.selection?.projectId
   const { scope, book, issues: matches } = linear.links
-  const linked = useMemo(() => issueSessions(linearScope, linear.issues, boardRows, orbit.boardLayout, now, { scope, book, issues: matches }),
-    [linearScope, linear.issues, boardRows, orbit.boardLayout, now, scope, book, matches])
+  const linked = useMemo(() => issueSessions(linearCatalog?.scope, linear.issues, boardRows, orbit.boardLayout, now,
+    { scope, book, issues: matches }, linearCatalog?.projects ?? [], selectedProjectId),
+    [linearCatalog, linear.issues, boardRows, orbit.boardLayout, now, scope, book, matches, selectedProjectId])
   const openLinearSession = (row: OutsideRow, card?: SessionFamily) => {
     const retained = card ? familyMembers(card).filter(m => !sessionPlacement(m.row, now)).map(m => m.row.cardKey) : []
     setOpenedFrom({ destination: LINEAR, sessionId: row.id, retained })
@@ -521,7 +524,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       {linear.draft && (
                         <div className={styles.dock}>
                           <div className={styles.measure}>
-                            <IssueComposer key={linear.draft.key} bridge={bridge} state={linear} />
+                            {linear.draft.kind === 'project'
+                              ? <ProjectComposer key={linear.draft.key} bridge={bridge} state={linear} draft={linear.draft} />
+                              : <IssueComposer key={linear.draft.key} bridge={bridge} state={linear} draft={linear.draft} />}
                           </div>
                         </div>
                       )}

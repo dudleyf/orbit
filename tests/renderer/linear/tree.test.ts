@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Issue } from '../../../src/shared/linear'
-import { projectTree, type Projection, type TreeView } from '../../../src/renderer/linear/tree'
+import { projectTree, type Projection, type TreeView } from '../../../src/shared/linearTree'
 
 function issue(key: string, fields: Partial<Issue> = {}): Issue {
   return {

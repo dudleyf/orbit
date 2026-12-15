@@ -1,6 +1,6 @@
 /** One short-lived Codex app-server per read. Only connector calls run on the thread, never a model turn. */
 import { isUuid, trimmedText } from '../../shared/guards'
-import type { Catalog, Detail, Issue, IssueMatch, Project, Scope, Selection, Target, VerifiedScope } from '../../shared/linear'
+import type { Catalog, Detail, Issue, IssueMatch, Project, ProjectDetail, Scope, Selection, Target, VerifiedScope } from '../../shared/linear'
 import { openAppServer, type Rpc, startEphemeralThread } from '../providers/codex/appServer'
 import { allPages } from '../providers/codex/pages'
 import type { ListMcpServerStatusResponse } from '../providers/codex/protocol/v2/ListMcpServerStatusResponse'
@@ -18,11 +18,12 @@ export interface LinearReader {
   issueProjects(scope: Scope, issueIds: string[], signal: AbortSignal): Promise<string[]>
   issues(at: Selection, signal: AbortSignal): Promise<Issue[]>
   detail(at: Target, signal: AbortSignal): Promise<Detail>
+  projectDetail(at: Selection, signal: AbortSignal): Promise<ProjectDetail>
 }
 
 const ISSUE_FIELDS = ['id', 'uuid', 'title', 'projectId', 'parentId', 'url', 'status', 'statusType', 'archivedAt']
 const MATCH_FIELDS = ['id', 'uuid', 'title', 'projectId', 'archivedAt']
-type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
+type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.get_project' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
 type Call = (tool: Tool, args: Row) => Promise<Row>
 
 // Even setup failures can contain private stderr. Translate transport errors before exposing them to the view.
@@ -125,18 +126,43 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
       }
       return [...projects]
     }),
-    issues: (at, signal) => read(at, signal, async call => {
-      if (!isUuid(at.projectId)) throw new Error('Invalid Linear project.')
-      const args = { project: at.projectId, fields: ISSUE_FIELDS, includeArchived: false }
-      const rows = await allPages('Linear issues', async cursor => {
-        const result = await call('linear.list_issues', { ...args, ...(cursor && { cursor }) })
-        return parse.page(result, 'issues', parse.issue)
-      })
-      if (rows.some(row => row.projectId !== at.projectId)) throw new Error('Linear returned issues from a different project.')
-      return parse.distinct(rows)
-    }),
+    issues: (at, signal) => read(at, signal, call => projectIssues(call, at.projectId)),
     detail: (at, signal) => read(at, signal, call => detail(call, at, signal)),
+    projectDetail: (at, signal) => read(at, signal, async (call, { workspaceSlug }) => {
+      if (!isUuid(at.projectId)) throw new Error('Invalid Linear project.')
+      const brief = await projectBrief(call, at.projectId, workspaceSlug, signal)
+      return { ...brief, issues: await projectIssues(call, at.projectId) }
+    }),
   }
+}
+
+async function projectIssues(call: Call, projectId: string): Promise<Issue[]> {
+  if (!isUuid(projectId)) throw new Error('Invalid Linear project.')
+  const args = { project: projectId, fields: ISSUE_FIELDS, includeArchived: false }
+  const rows = await allPages('Linear issues', async cursor => {
+    const result = await call('linear.list_issues', { ...args, ...(cursor && { cursor }) })
+    return parse.page(result, 'issues', parse.issue)
+  })
+  if (rows.some(row => row.projectId !== projectId)) throw new Error('Linear returned issues from a different project.')
+  return parse.distinct(rows)
+}
+
+async function projectBrief(call: Call, projectId: string, workspaceSlug: string | null, signal: AbortSignal): Promise<Omit<ProjectDetail, 'issues'>> {
+  let row: Row | undefined
+  try {
+    row = await call('linear.get_project', { query: projectId, includeMilestones: true })
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof LinearAccessError && !error.itemOnly) throw error
+  }
+  if (row) {
+    const brief = parse.projectBrief(row, projectId, workspaceSlug)
+    const milestones = parse.milestones(row)
+    if (milestones !== null) return { ...brief, milestones }
+  }
+  // Including milestones can fail the whole call. Read and verify the brief independently before offering partial context.
+  const brief = parse.projectBrief(await call('linear.get_project', { query: projectId, includeMilestones: false }), projectId, workspaceSlug)
+  return { ...brief, milestones: null }
 }
 
 async function assignedProjects(call: Call, signal: AbortSignal): Promise<Set<string | null> | undefined> {

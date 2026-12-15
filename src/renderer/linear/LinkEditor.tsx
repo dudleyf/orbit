@@ -1,13 +1,14 @@
-import { Button, DropdownMenuList, Input, MenuOption, Text } from '@orbit/design-system'
+import { Button, DropdownMenuList, Input, InputControlItem, MenuOption, Text } from '@orbit/design-system'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Search, Unlink, X } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { issueNumber, type IssueMatch, type Read, type Scope } from '../../shared/linear'
-import { versionMatches, type LinkVersion } from '../../shared/linearLinks'
+import { issueNumber, type IssueMatch, type LinkSave, type Read, type Scope } from '../../shared/linear'
+import { versionMatches, type LinkEntry, type LinkVersion } from '../../shared/linearLinks'
 import { rowTitle } from '../../shared/outside'
 import type { OutsideRow } from '../../shared/types'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
+import { suggestions as projectSuggestions, type ProjectOption } from './projectOptions'
 import type { LinearState } from './useLinearProject'
 import styles from './LinkEditor.module.css'
 
@@ -20,10 +21,11 @@ export function LinkEditor({ row, state, onLinear }: { row: OutsideRow; state: L
   const { links } = state
   const { scope, saving, closeLinks } = links
   const [opener] = useState(() => document.activeElement as HTMLElement | null)
-  // Changing a primary or unlinking can remove the entire session row in Linear.
-  const [fallback] = useState(() => opener?.closest('[data-issue-id]')?.querySelector<HTMLElement>('button:enabled'))
+  // Moving or unlinking can remove the entire session row in Linear.
+  const [fallback] = useState(() => opener?.closest('[data-issue-id], [data-project-sessions]')?.querySelector<HTMLElement>('button:enabled'))
   const error = links.error ?? (onLinear && !state.catalog ? state.error : null)
-  const linked = links.book.entries[row.cardKey]?.primary
+  const entry = links.book.entries[row.cardKey]
+  const linked = entry?.primary || entry?.directProjectId
   return (
     <Dialog.Root open onOpenChange={open => !open && !saving && closeLinks()}>
       <DialogPortal>
@@ -36,14 +38,14 @@ export function LinkEditor({ row, state, onLinear }: { row: OutsideRow; state: L
         }}>
           <header>
             <Dialog.Title asChild>
-              <Text as="h2" variant="heading-h3">{linked ? 'Manage Linear links' : 'Link to Linear issue'}</Text>
+              <Text as="h2" variant="heading-h3">{linked ? 'Manage Linear links' : 'Link to Linear'}</Text>
             </Dialog.Title>
             <Dialog.Description asChild>
               <Text variant="body-sm" tone="secondary" className={styles.session} title={rowTitle(row)}>{rowTitle(row)}</Text>
             </Dialog.Description>
           </header>
           {scope ? (
-            <EditLinks key={scope.workspaceId + scope.userId} state={state} scope={scope} cardKey={row.cardKey} />
+            <EditLinks key={scope.workspaceId + scope.userId + onLinear} state={state} scope={scope} cardKey={row.cardKey} />
           ) : (
             <>
               {error && !links.loading && !(onLinear && state.loading)
@@ -60,71 +62,144 @@ export function LinkEditor({ row, state, onLinear }: { row: OutsideRow; state: L
   )
 }
 
-type Draft = { ids: string[]; version: LinkVersion; selected: IssueMatch[] }
+type Destination = Pick<LinkEntry, 'primary' | 'directProjectId' | 'related'>
+type Draft = Destination & { version: LinkVersion; selected: IssueMatch[] }
+type DestinationKind = 'Project' | 'Issue'
+const unlinked: Destination = { primary: null, related: [] }
 
 function EditLinks({ state, scope, cardKey }: { state: LinearState; scope: Scope; cardKey: string }) {
   const { links } = state
-  const { error, loading, saving, issues } = links
+  const { error, loading, saving, issues, projectCatalog, projectNames } = links
   const entry = links.book.entries[cardKey]
   const [draft, setDraft] = useState<Draft>()
-  const [failure, setFailure] = useState<string>()
-  // Keep UUIDs even when a read cannot return the current title or project. Only the user can drop one.
-  const ids = draft?.ids ?? (entry?.primary ? [entry.primary, ...entry.related] : [])
-  const selected = draft?.selected ?? []
-  const conflict = draft && !versionMatches(entry, draft.version)
-  const busy = loading || saving
-  const unlinking = entry?.primary && !ids.length
+  const [failure, setFailure] = useState<Exclude<LinkSave, { kind: 'ok' }>>()
   const candidates = links.candidates.get(cardKey)
   const suggestions = candidates && entry?.primary !== null
     ? [...(candidates.automatic ? [candidates.automatic] : []), ...candidates.suggestions] : []
+  const initialTab = entry?.directProjectId || (!entry?.primary && !suggestions.length) ? 'Project' : 'Issue'
+  const [tab, setTab] = useState<DestinationKind>(initialTab)
+  const [mine, setMine] = useState(true)
+  const [clearCount, setClearCount] = useState(0)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  // Keep UUIDs even when a read cannot return the current title or project. Only the user can drop one.
+  const { primary, directProjectId, related } = draft ?? entry ?? unlinked
+  const ids = primary ? [primary, ...related] : related
+  const selected = draft?.selected ?? []
+  const conflict = !!draft && !versionMatches(entry, draft.version)
+  const busy = loading || saving
+  const linked = !!(entry?.primary || entry?.directProjectId)
+  const unlinking = linked && !primary && !directProjectId
+  const changed = !!draft && (linked || !!primary || !!directProjectId)
 
-  function stage(ids: string[], added?: IssueMatch) {
+  function stage(destination: Destination, added?: IssueMatch) {
     setFailure(undefined)
-    const version: LinkVersion = { expectedRevision: entry?.revision ?? 0 }
-    if (entry?.launchRunId) version.expectedLaunchRunId = entry.launchRunId
-    setDraft({ ids, version, selected: added ? [...selected, added] : selected })
+    const version: LinkVersion = draft?.version ?? {
+      expectedRevision: entry?.revision ?? 0,
+      ...(entry?.launchRunId ? { expectedLaunchRunId: entry.launchRunId } : {}),
+    }
+    setDraft({ ...destination, version, selected: added ? [...selected, added] : selected })
+  }
+
+  function chooseIssue(issue: IssueMatch) {
+    // With an issue destination, subsequent selections add references as before.
+    stage(primary ? { primary, related: [...related, issue.id] } : { primary: issue.id, related }, issue)
+  }
+
+  function destinationName(destination?: Destination) {
+    if (destination?.directProjectId) return projectNames.get(destination.directProjectId) ?? 'Project unavailable'
+    if (destination?.primary) return issueFor(destination.primary)?.key ?? 'Issue unavailable'
+    return 'No Linear destination'
+  }
+
+  function issueFor(id: string) {
+    return issues.get(id) ?? selected.find(item => item.id === id)
   }
 
   async function save() {
-    if (!draft || conflict || busy) return
-    const [primary = null, ...related] = ids
-    const result = await links.save({ cardKey, ...draft.version, primary, related }, selected)
+    if (!draft || !changed || conflict || busy) return
+    const result = await links.save({
+      cardKey, ...draft.version, primary, related, ...(directProjectId ? { directProjectId } : {}),
+    }, selected)
     if (result.kind === 'ok') links.closeLinks()
-    else setFailure(result.message)
+    else {
+      if (result.kind === 'projectUnavailable') setDraft(undefined)
+      setFailure(result)
+    }
   }
 
-  const warning = conflict ? 'These links changed while you were editing.' : error?.message ?? failure
+  useLayoutEffect(() => {
+    if (unlinking) saveButton.current?.focus()
+  }, [unlinking])
+
+  useLayoutEffect(() => {
+    if (draft?.directProjectId && projectCatalog && !projectNames.has(draft.directProjectId)) setDraft(undefined)
+  }, [draft, projectCatalog, projectNames])
+
+  const warning = conflict ? 'These links changed while you were editing.' : error?.message ?? failure?.message
   return (
     <>
       <div className={styles.body}>
         {unlinking ? (
           <Text variant="body-sm" role="status">Saving will remove all links and stop automatic matching for this session.</Text>
         ) : (
-          <IssuePicker key={ids.join(',')} state={state} scope={scope} ids={ids} selected={selected} suggestions={suggestions}
-            disabled={busy || !!conflict} add={issue => stage([...ids, issue.id], issue)} />
+          <>
+            <div className={styles.destinations} role="group" aria-label="Destination type">
+              {(['Project', 'Issue'] as const).map(kind => (
+                <Button key={kind} size="sm" hierarchy={tab === kind ? 'secondary' : 'ghost'}
+                  aria-pressed={tab === kind} disabled={saving} onClick={() => setTab(kind)}>{kind}</Button>
+              ))}
+            </div>
+            {tab === 'Project' ? (
+              <ProjectSearch state={state} scope={scope} mine={mine} toggleMine={() => setMine(!mine)} clearCount={clearCount}
+                disabled={busy || conflict} currentId={directProjectId}
+                choose={id => stage({ primary: null, directProjectId: id, related: primary ? [primary, ...related] : related })} />
+            ) : (
+              <IssuePicker key={clearCount + ':' + ids.join(',')} state={state} scope={scope} ids={ids} selected={selected} suggestions={suggestions}
+                disabled={busy || conflict} related={!!primary} add={chooseIssue} />
+            )}
+          </>
+        )}
+        {draft && changed ? (
+          <div className={styles.summary} aria-live="polite">
+            <Text variant="body-xs" tone="secondary">Current destination</Text>
+            <Text variant="body-sm">{destinationName(entry)}</Text>
+            <Text variant="body-xs" tone="secondary">New destination</Text>
+            <Text variant="body-sm">{destinationName(draft)}</Text>
+          </div>
+        ) : directProjectId && (
+          <div className={styles.issue}>
+            <div className={styles.info}>
+              <Text variant="body-xs" tone="secondary">Project · {source[entry!.source]}</Text>
+              <Text variant="body-sm">{destinationName(entry)}</Text>
+            </div>
+          </div>
         )}
         <div aria-live="polite">
           {ids.map((id, index) => {
-            const issue = issues.get(id) ?? selected.find(item => item.id === id)
+            const isPrimary = id === primary
+            const issue = issueFor(id)
             const name = issue?.key ?? 'unavailable issue ' + index
             return (
               <div key={id} className={styles.issue}>
                 <div className={styles.info}>
                   <Text variant="body-xs" tone="secondary">
-                    {index ? 'Related' : 'Primary'}
-                    {!index && entry?.primary === id && <> · <span>{source[entry.source]}</span></>}
+                    {isPrimary ? 'Primary' : 'Related'}
+                    {isPrimary && entry?.primary === id && <> · <span>{source[entry.source]}</span></>}
                     {issue?.projectId === null && ' · No project'}
                   </Text>
                   {issue ? (
                     <Text variant="body-sm"><strong>{issue.key}</strong> <span>{issue.title}</span></Text>
                   ) : <Text variant="body-sm" tone="secondary">Issue unavailable</Text>}
                 </div>
-                {index > 0 && (
+                {!isPrimary && (
                   <>
                     {issue && <Button size="xs" hierarchy="ghost" aria-label={`Make ${name} primary`} disabled={busy || !!conflict}
-                      onClick={() => stage([id, ...ids.filter(other => other !== id)])}>Make primary</Button>}
+                      onClick={() => {
+                        setTab('Issue')
+                        stage({ primary: id, related: ids.filter(other => other !== id) })
+                      }}>Make primary</Button>}
                     <Button size="xs" hierarchy="ghost" iconOnly startIcon={<X />} aria-label={`Remove ${name}`}
-                      disabled={busy || !!conflict} onClick={() => stage(ids.filter(other => other !== id))} />
+                      disabled={busy || conflict} onClick={() => stage({ primary, directProjectId, related: related.filter(other => other !== id) })} />
                   </>
                 )}
               </div>
@@ -133,32 +208,181 @@ function EditLinks({ state, scope, cardKey }: { state: LinearState; scope: Scope
         </div>
         {warning && (
           <Text variant="body-sm" tone="system-warning" role="alert">
-            {warning} <Button hierarchy="link" size="xs" disabled={busy} onClick={() => {
+            {warning} {(error || conflict || failure?.kind !== 'projectUnavailable') && <Button hierarchy="link" size="xs" disabled={busy} onClick={() => {
               setFailure(undefined)
-              if (conflict) setDraft(undefined)
+              if (conflict) {
+                setDraft(undefined)
+                setTab(initialTab)
+              }
               else void links.retry()
-            }}>{conflict ? 'Reload links' : 'Retry'}</Button>
+            }}>{conflict ? 'Reload links' : 'Retry'}</Button>}
           </Text>
         )}
       </div>
       <footer className={styles.footer}>
-        {!!ids.length && <Button size="xs" hierarchy="ghost" startIcon={<Unlink />} className={styles.unlink}
-          disabled={busy || !!conflict} onClick={() => stage([])}>{entry?.primary ? 'Unlink' : 'Clear'}</Button>}
+        {(primary || directProjectId) && <Button size="xs" hierarchy="ghost" startIcon={<Unlink />} className={styles.unlink}
+          disabled={busy || conflict} onClick={() => {
+            stage(unlinked)
+            setClearCount(count => count + 1)
+          }}>{linked ? 'Unlink' : 'Clear'}</Button>}
         <Button disabled={saving} onClick={links.closeLinks}>Cancel</Button>
-        <Button hierarchy={unlinking ? 'destructive' : 'primary'} disabled={busy || !!conflict || !draft || (!ids.length && !entry?.primary)}
+        <Button ref={saveButton} hierarchy={unlinking ? 'destructive' : 'primary'} disabled={busy || conflict || !changed}
           onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</Button>
       </footer>
     </>
   )
 }
 
+function ProjectSearch({ state, scope, mine, toggleMine, clearCount, disabled, currentId, choose }: {
+  state: LinearState; scope: Scope; mine: boolean; toggleMine(): void; disabled: boolean; currentId?: string
+  clearCount: number; choose(id: string): void
+}) {
+  const { lookup, links: { projectCatalog, loadProjects, rememberProjects, accessLost } } = state
+  const [catalogAnswer, setCatalogAnswer] = useState<Read<null>>()
+  const [catalogAttempt, retryCatalog] = useState(0)
+  const [input, setInput] = useState('')
+  const [answer, setAnswer] = useState<Read<IssueMatch[]>>()
+  const [attempt, retry] = useState(0)
+  const [index, setIndex] = useState(0)
+  const field = useRef<HTMLInputElement>(null)
+  const submitted = useRef(false)
+  const list = useId()
+  const catalog = catalogAnswer?.kind === 'ok' ? projectCatalog : null
+  const text = input.trim()
+  const number = catalog && issueNumber(text, catalog.workspaceSlug)
+  const waiting = !!number && !answer
+  const matches = answer?.kind === 'ok' ? answer.value : []
+  const projects = catalog?.projects.filter(project => !mine || project.mine) ?? []
+  const options = projectSuggestions(projects, text, matches).filter(option => option.project.id !== currentId)
+  const optionId = (option: ProjectOption) => list + '-' + (option.issue ?? option.project).id
+  const active = options[index] ?? options[0]
+  const activeId = active && optionId(active)
+
+  function edit(value: string) {
+    submitted.current = false
+    setInput(value)
+    setAnswer(undefined)
+    setIndex(0)
+  }
+
+  function select(option: ProjectOption) {
+    if (disabled) return
+    choose(option.project.id)
+    edit('')
+    field.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (!clearCount) return
+    edit('')
+    field.current?.focus()
+  }, [clearCount])
+
+  useLayoutEffect(() => {
+    let live = true
+    setCatalogAnswer(undefined)
+    setAnswer(undefined)
+    void loadProjects(scope).then(result => {
+      if (!live) return
+      if (result.kind === 'denied' || result.kind === 'unavailable') return accessLost(result)
+      if (result.kind === 'ok') {
+        rememberProjects(result.value)
+        setCatalogAnswer({ kind: 'ok', value: null })
+      } else setCatalogAnswer(result)
+    })
+    return () => { live = false }
+  }, [scope, catalogAttempt, loadProjects, accessLost, rememberProjects])
+
+  useLayoutEffect(() => {
+    if (!number || disabled) return
+    let live = true
+    const timer = setTimeout(async () => {
+      const result = await lookup(scope, number)
+      if (!live) return
+      if (result.kind === 'denied' || result.kind === 'unavailable') return accessLost(result)
+      setAnswer(result)
+    }, 300)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [scope, input, number, attempt, disabled, lookup, accessLost])
+
+  useEffect(() => {
+    if (!submitted.current || waiting) return
+    submitted.current = false
+    if (options.length === 1 && (!number || (matches.length === 1 && options[0].issue))) select(options[0])
+  }, [answer, waiting])
+
+  useLayoutEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeId])
+
+  function keys(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      if (waiting) submitted.current = true
+      else if (active) select(active)
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && options.length) {
+      event.preventDefault()
+      setIndex((index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
+    }
+  }
+
+  const error = catalogAnswer?.kind === 'transient' ? catalogAnswer : answer?.kind === 'transient' ? answer : null
+  const note = !catalog ? 'Loading projects…' : waiting ? 'Looking up ' + number + '…'
+    : options.length ? null : matches.length && matches.every(issue => !issue.projectId) ? 'No project assigned to ' + number + '.'
+    : !text && currentId && projects.some(project => project.id === currentId) ? null
+    : mine ? 'No matches in My projects. Turn off the filter to search all projects.' : 'No matching projects.'
+  return (
+    <div className={styles.picker}>
+      <Input autoFocus ref={field} role="combobox" icon={<Search />} aria-label="Linear project" disabled={disabled}
+        aria-expanded={!!active} aria-autocomplete="list" aria-controls={active ? list : undefined} aria-activedescendant={activeId}
+        autoComplete="off" spellCheck={false} placeholder="Find a project by name or issue" value={input}
+        onChange={event => edit(event.target.value)} onKeyDown={keys} />
+      <InputControlItem variant="checkbox" label="My projects" title="Projects you lead, belong to or have an assigned issue in"
+        state={mine ? 'selected' : 'enabled'} disabled={disabled}
+        onToggle={() => {
+          submitted.current = false
+          setIndex(0)
+          toggleMine()
+          field.current?.focus()
+        }} />
+      {active && (
+        <DropdownMenuList id={list} className={styles.options} role="listbox" aria-label="Matching projects"
+          onMouseDown={event => event.preventDefault()}>
+          {options.map((option, i) => {
+            const { project, issue } = option
+            const id = optionId(option)
+            return <MenuOption key={id} id={id} active={option === active} selected={option === active}
+              label={project.name} description={issue && (issue.key + ' · ' + issue.title)} count={project.key}
+              aria-label={issue ? project.name + ' · ' + issue.key : project.name}
+              onMouseMove={() => setIndex(i)} onClick={() => select(option)} />
+          })}
+        </DropdownMenuList>
+      )}
+      {error ? (
+        <Text variant="body-sm" role="alert" tone="system-warning">
+          {error.message} <Button size="xs" hierarchy="link" disabled={disabled} onClick={() => {
+            edit(input)
+            if (!catalog) retryCatalog(n => n + 1)
+            else retry(n => n + 1)
+            field.current?.focus()
+          }}>Retry</Button>
+        </Text>
+      ) : note && <Text variant="body-sm" tone="secondary" role="status">{note}</Text>}
+    </div>
+  )
+}
+
 type Option = { key: string; issue?: IssueMatch; description?: string }
 
 /** Suggested keys stay local until chosen. The first selection is primary and the rest start as related. */
-function IssuePicker({ state, scope, ids, selected, suggestions, disabled, add }: {
+function IssuePicker({ state, scope, ids, selected, suggestions, disabled, related, add }: {
   state: LinearState; scope: Scope; ids: string[]; selected: IssueMatch[]
   suggestions: { key: string; source: keyof typeof source }[]
-  disabled: boolean; add(issue: IssueMatch): void
+  disabled: boolean; related: boolean; add(issue: IssueMatch): void
 }) {
   const { lookup, links: { workspaceSlug, issues, accessLost } } = state
   const [input, setInput] = useState('')
@@ -198,7 +422,7 @@ function IssuePicker({ state, scope, ids, selected, suggestions, disabled, add }
     field.current?.focus()
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!number || local || disabled) return
     let live = true
     const timer = setTimeout(async () => {
@@ -243,7 +467,7 @@ function IssuePicker({ state, scope, ids, selected, suggestions, disabled, add }
       <Input autoFocus ref={field} role="combobox" icon={<Search />} aria-label="Linear issue" disabled={disabled}
         aria-expanded={!!active} aria-autocomplete="list" aria-controls={active ? list : undefined}
         aria-activedescendant={activeId} autoComplete="off" spellCheck={false}
-        placeholder={ids.length ? 'Add a related issue by key or URL' : 'Find an issue by key or URL'}
+        placeholder={related ? 'Add a related issue by key or URL' : 'Find an issue by key or URL'}
         value={input} onChange={event => edit(event.target.value)} onKeyDown={keys} />
       {active && (
         <DropdownMenuList id={list} className={styles.options} role="listbox" aria-label={text ? 'Matching issues' : 'Suggested issues'}

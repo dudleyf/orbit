@@ -6,10 +6,10 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { runRows } from '../../../src/main/outside/file'
-import { openDb } from '../../../src/main/store/db'
+import { openDb, transaction } from '../../../src/main/store/db'
 import { findLaunch, linkRun, linksByCard } from '../../../src/main/store/linearSessions'
 import { setNativeRef } from '../../../src/main/store/runs'
-import type { Launch } from '../../../src/shared/linear'
+import type { Launch, ProjectLaunch } from '../../../src/shared/linear'
 import { boardRun, HOME } from '../outside/builders'
 
 let root: string
@@ -43,6 +43,29 @@ it('keeps one receipt per request and per run, removed with the run', () => {
   expect(findLaunch(db, request.requestId)).toEqual({ ...scope, issueId: issue.id, runId: run.id, startedAt: Date.parse(run.startedAt) })
   db.prepare('DELETE FROM runs WHERE id = ?').run(run.id)
   expect(db.prepare('SELECT * FROM linear_session_links').all()).toEqual([])
+})
+
+it('stores exactly one destination in a receipt and rolls back a duplicate project launch', () => {
+  const run = boardRun(db)
+  const projectId = randomUUID()
+  const project: ProjectLaunch = {
+    ...request,
+    review: { target: { ...scope, projectId, kind: 'project' }, hashes: {} },
+  }
+  const insert = db.prepare(`INSERT INTO linear_session_links
+    (run_id, request_id, workspace_id, user_id, issue_id, project_id) VALUES (?, ?, ?, ?, ?, ?)`)
+  expect(() => insert.run(run.id, request.requestId, scope.workspaceId, scope.userId, issue.id, projectId)).toThrow(/check/i)
+  expect(() => insert.run(run.id, request.requestId, scope.workspaceId, scope.userId, null, null)).toThrow(/check/i)
+  linkRun(db, run, project)
+  const receipt = { ...scope, directProjectId: projectId, runId: run.id, startedAt: Date.parse(run.startedAt) }
+  expect(findLaunch(db, request.requestId)).toEqual(receipt)
+  expect(linksByCard(db).get('run:' + run.id)).toEqual(receipt)
+  expect(() => transaction(db, () => {
+    const duplicate = boardRun(db)
+    linkRun(db, duplicate, { ...request, requestId: request.requestId.toUpperCase() })
+  })).toThrow(/unique/i)
+  expect(db.prepare('SELECT id FROM runs').all()).toEqual([{ id: run.id }])
+  expect(findLaunch(db, request.requestId.toUpperCase())).toEqual(receipt)
 })
 
 it('carries only original link metadata across a new native ref, a continuation and a key change', () => {

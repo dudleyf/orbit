@@ -62,6 +62,104 @@ async function setup() {
 afterEach(() => { vi.useRealTimers() })
 
 describe('Monitor Linear sessions', () => {
+  it('counts the direct project card and opens its waiting grandchild from either project', async () => {
+    const { bridge, worker, link, linear, other } = await setup()
+    const owner = linear.catalog.projects.find(project => project.id !== other.id)!
+    const remote = linear.issues.find(issue => issue.key === 'OPS-2')!
+    const section = () => screen.getByRole('region', { name: 'Project sessions' })
+    const totals = () => screen.getByText(/\d+ working · \d+ needs you · \d+ of \d+ issues done/)
+    expect(section()).toBeVisible()
+    await act(async () => {
+      bridge.addOutside({ ...worker, linear: undefined })
+      const saved = await bridge.linear.saveLinks(linear.catalog.scope, [{
+        cardKey: worker.cardKey, primary: null, directProjectId: owner.id, related: [remote.id], source: 'manual', expectedRevision: 0,
+      }])
+      expect(saved.kind).toBe('ok')
+    })
+    expect(within(section()).getByRole('listitem', { name: 'Migrate handlers' })).toBeVisible()
+    expect(totals()).toHaveTextContent('1 working · 0 needs you · 2 of 5 issues done')
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+
+    const child = outsideRow({ id: 'child', title: 'Verify output', parentId: worker.id, lastActivityAt: ago(31 * 86_400) })
+    const grandchild = outsideRow({ id: 'approval', title: 'Approve migration', parentId: child.id, needsYou: true, waitingReason: 'approval' })
+    const projectWorker = outsideRow({ id: 'project-work', title: 'Build release', linear: {
+      ...linear.catalog.scope, directProjectId: owner.id, startedAt: link.startedAt - 1,
+    }, lastTurn: 'in_progress', processRunning: true })
+    await act(async () => {
+      bridge.addOutside(child)
+      bridge.addOutside(grandchild)
+      bridge.addOutside(projectWorker)
+    })
+    expect(totals()).toHaveTextContent('1 working · 1 needs you · 2 of 5 issues done')
+    expect(within(section()).getAllByRole('listitem').slice(0, 2).map(card => card.getAttribute('aria-label')))
+      .toEqual(['Migrate handlers', 'Build release'])
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+
+    const visit = async (open: string | RegExp, name: string) => {
+      fireEvent.scroll(scroller(), { target: { scrollTop: 65 } })
+      await act(async () => { click(open) })
+      expect(screen.getByRole('tab', { name: /Approve migration/ })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: /Verify output/ })).toBeVisible()
+      await act(async () => { click('Linear') })
+      expect(project()).toHaveValue(name)
+      expect(scroller().scrollTop).toBe(65)
+    }
+    await visit('Open Approve migration', owner.name)
+    click('Project sessions')
+    expect(button('Project sessions')).toHaveAttribute('aria-expanded', 'false')
+    expect(totals()).toHaveTextContent('1 working · 1 needs you · 2 of 5 issues done')
+    await act(async () => bridge.addOutside(outsideRow({ id: 'issue-worker', title: 'Validate updates', linear: link,
+      lastTurn: 'in_progress', processRunning: true })))
+    expect(totals()).toHaveTextContent('2 working · 1 needs you · 2 of 5 issues done')
+    expect(button('Collapse ENG-8')).toHaveAttribute('aria-expanded', 'true')
+
+    act(() => project().focus())
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: other.name })) })
+    expect(totals()).toHaveTextContent('0 working · 0 needs you · 0 of 2 issues done')
+    expect(button('Expand OPS-1')).toHaveAttribute('aria-expanded', 'false')
+    search('OPS-2')
+    expect(button(related)).toHaveTextContent(owner.key)
+    expect(button(related)).toHaveTextContent('Needs you')
+    await visit(related, other.name)
+    vi.spyOn(bridge.linear, 'catalog').mockImplementationOnce(async () => ({
+      kind: 'ok', value: { ...linear.catalog, projects: [other] },
+    }))
+    await act(async () => { click('Refresh') })
+    expect(button(related)).toHaveTextContent(/Primary unavailable.*Needs you/)
+    expect(scroller()).not.toHaveTextContent(owner.key)
+  })
+
+  it('restores open project history and keeps idle project cards in launch order', async () => {
+    const { bridge, link, linear, other } = await setup()
+    const owner = linear.catalog.projects.find(project => project.id !== other.id)!
+    const direct = { ...linear.catalog.scope, directProjectId: owner.id, startedAt: link.startedAt }
+    const old = ago(31 * 86_400)
+    const history = outsideRow({ id: 'old', title: 'Map project dependencies', lastActivityAt: old,
+      linear: { ...direct, startedAt: Date.parse(old) } })
+    await act(async () => {
+      bridge.addOutside(outsideRow({ id: 'new-idle', title: 'Review project budget', linear: direct }))
+      bridge.addOutside(outsideRow({ id: 'older-idle', title: 'Review project design', linear: { ...direct, startedAt: direct.startedAt - 1 } }))
+      bridge.addOutside(history)
+    })
+    const section = () => within(screen.getByRole('region', { name: 'Project sessions' }))
+    const cards = () => section().getAllByRole('listitem').map(card => card.getAttribute('aria-label')).filter(Boolean)
+    expect(cards()).toEqual(['Review project design', 'Review project budget'])
+    expect(button('Earlier sessions (1)')).toHaveAttribute('aria-expanded', 'false')
+    click('Earlier sessions (1)')
+    fireEvent.scroll(scroller(), { target: { scrollTop: 72 } })
+    await act(async () => { click('Open Map project dependencies') })
+    await act(async () => { click('Linear') })
+    expect(button('Earlier sessions (1)')).toHaveAttribute('aria-expanded', 'true')
+    expect(button('Open Map project dependencies')).toBeVisible()
+    expect(scroller().scrollTop).toBe(72)
+    await act(async () => {
+      await bridge.outside.dismiss(history.id)
+      bridge.addOutside({ ...history, lastActivityAt: ago(0), recordActivityAt: ago(0) })
+    })
+    expect(cards()).toEqual(['Map project dependencies', 'Review project design', 'Review project budget'])
+    expect(screen.queryByRole('button', { name: /Earlier sessions/ })).toBeNull()
+  })
+
   it('opens both references on the waiting grandchild, preserving aged ancestors, filters and scroll', async () => {
     const { bridge, worker, relate } = await setup()
     await act(async () => bridge.addOutside(worker))
@@ -304,12 +402,19 @@ describe('Monitor Linear sessions', () => {
   })
 
   it('keeps the visible issue anchored when work expands another branch above it', async () => {
-    const { bridge, worker } = await setup()
+    const { bridge, worker, linear, other } = await setup()
     const last = screen.getByText('Prepare rollout').closest('li')!
     // jsdom has no layout. Give the anchored row a different offset once the three children appear.
-    Object.defineProperty(last, 'offsetTop', { get: () => last.parentElement!.childElementCount === 2 ? 40 : 250 })
+    Object.defineProperty(last, 'offsetTop', { get: () => {
+      const tree = last.parentElement!.childElementCount === 2 ? 40 : 250
+      return screen.queryByText('Direct project worker') ? tree + 64 : tree
+    } })
     fireEvent.scroll(scroller(), { target: { scrollTop: 48 } })
     await act(async () => bridge.addOutside(worker))
     expect(scroller().scrollTop).toBe(258)
+    const owner = linear.catalog.projects.find(project => project.id !== other.id)!
+    await act(async () => bridge.addOutside(outsideRow({ id: 'project-worker', title: 'Direct project worker',
+      linear: { ...linear.catalog.scope, startedAt: now, directProjectId: owner.id } })))
+    expect(scroller().scrollTop).toBe(322)
   })
 })

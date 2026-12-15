@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { projectPreview } from '../../../src/main/linear/projectContext'
 import * as codex from '../../../src/main/providers/codex/appServer'
 import { createReader, LinearAccessError } from '../../../src/main/linear/reader'
 
@@ -18,10 +19,15 @@ const child = {
   status: 'Todo', statusType: 'unstarted', archivedAt: null, url: 'https://linear.app/example/issue/ENG-10/railing',
 }
 const parent = { ...child, id: 'ENG-8', uuid: parentUuid, title: 'Frame', parentId: null, url: 'https://linear.app/example/issue/ENG-8' }
+const later = { ...parent, id: 'ENG-12', uuid: otherId, title: 'Inspection', url: 'https://linear.app/example/issue/ENG-12' }
+const brief = {
+  ...project, description: 'Build a bridge.', status: { name: 'In Progress' }, url: 'https://linear.app/example/project/bridge/overview',
+}
+const milestone = { id: otherId, name: 'Public opening', description: 'Private milestone notes', targetDate: '2026-12-31', progress: '0%' }
 const issueFields = ['id', 'uuid', 'title', 'projectId', 'parentId', 'url', 'status', 'statusType', 'archivedAt']
 const json = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
 const refusal = (text: string) => ({ isError: true, content: [{ type: 'text', text }] })
-const tools = Object.fromEntries(['get_workspace', 'get_user', 'list_projects', 'list_issues', 'get_issue', 'list_comments'].map(name => ['linear.' + name, {}]))
+const tools = Object.fromEntries(['get_workspace', 'get_user', 'list_projects', 'get_project', 'list_issues', 'get_issue', 'list_comments'].map(name => ['linear.' + name, {}]))
 type Args = Record<string, unknown>
 
 /** Stub only the process boundary. The real thread lockdown, pagination and result parsing run against this server. */
@@ -186,6 +192,112 @@ describe('Linear through Codex', () => {
     ])
     expect(methods).not.toContain('turn/start')
     expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('builds the project preview from all pages, in numeric tree order inside one verified connection', async () => {
+    const { reader, calls, close } = fake({
+      'linear.get_project': () => json({ ...brief, milestones: [milestone] }),
+      'linear.list_issues': ({ cursor }) => cursor
+        ? json({ issues: [parent, { ...child, title: 'Migrate endpoints', status: 'Done', statusType: 'completed', description: 'Issue body' }], hasNextPage: false })
+        : json({ issues: [later], hasNextPage: true, cursor: 'more' }),
+    })
+    const detail = await reader.projectDetail(at, signal)
+    const { body } = projectPreview(at, detail)
+    expect([...body.matchAll(/^( *)- (ENG-\d+) /gm)].map(m => [m[1].length, m[2]]))
+      .toEqual([[0, 'ENG-8'], [2, 'ENG-10'], [0, 'ENG-12']])
+    expect(body).toContain('  - ENG-10 Migrate endpoints · Done')
+    expect(body).not.toContain('Issue body')
+    expect(body).not.toContain('Private milestone notes')
+    expect(detail.milestones).toEqual([{ name: 'Public opening', targetDate: '2026-12-31', progress: '0%' }])
+    expect(calls['linear.get_user']).toEqual([{ query: 'me' }])
+    expect(calls['linear.get_project']).toEqual([{ query: at.projectId, includeMilestones: true }])
+    expect(calls['linear.list_issues']).toEqual([
+      { project: at.projectId, includeArchived: false, fields: issueFields },
+      { project: at.projectId, includeArchived: false, fields: issueFields, cursor: 'more' },
+    ])
+    expect(calls['linear.list_comments']).toBeUndefined()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('counts a verified project with no description, milestones or issues as complete', async () => {
+    const { reader, calls } = fake({ 'linear.get_project': () => json({ ...brief, description: null, milestones: [] }) })
+    const detail = await reader.projectDetail(at, signal)
+    const empty = projectPreview(at, detail)
+    expect(detail).toMatchObject({ description: '', milestones: [], issues: [] })
+    expect(empty.missing).toEqual([])
+    expect(calls['linear.get_project']).toHaveLength(1)
+  })
+
+  it('holds the whole project preview when the second issue page fails', async () => {
+    const { reader, calls } = fake({
+      'linear.get_project': () => json({ ...brief, milestones: [] }),
+      'linear.list_issues': ({ cursor }) => cursor
+        ? refusal('Timed out')
+        : json({ issues: [later], hasNextPage: true, cursor: 'more' }),
+    })
+    await expect(reader.projectDetail(at, signal)).rejects.toThrow()
+    expect(calls['linear.list_issues']).toHaveLength(2)
+  })
+
+  it.each([
+    refusal('Timed out'), refusal('Forbidden'),
+    json(brief), json({ ...brief, milestones: [{ id: otherId }] }),
+  ])('marks only the failed milestone list after a verified brief read (%j)', async answer => {
+    const { reader, calls, close } = fake({
+      'linear.get_project': ({ includeMilestones }) => includeMilestones ? answer : json(brief),
+    })
+    const detail = await reader.projectDetail(at, signal)
+    const partial = projectPreview(at, detail)
+    expect(detail.milestones).toBeNull()
+    expect(partial.missing).toEqual(['milestones'])
+    expect(partial.body).toContain(brief.description)
+    expect(calls['linear.get_project']).toEqual([
+      { query: at.projectId, includeMilestones: true }, { query: at.projectId, includeMilestones: false },
+    ])
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it.each(['workspaceId', 'userId'] as const)('projects never read outside their verified %s', async field => {
+    const { reader, calls } = fake()
+    await expect(reader.projectDetail({ ...at, [field]: otherId }, signal)).rejects.toMatchObject({ kind: 'denied' })
+    expect(calls['linear.get_project']).toBeUndefined()
+    expect(calls['linear.list_issues']).toBeUndefined()
+  })
+
+  it.each([true, false])('never returns a brief for a different project (includeMilestones: %s)', async includeMilestones => {
+    const { reader, calls } = fake({
+      'linear.get_project': ({ includeMilestones: include }) => include === includeMilestones
+        ? json({ ...brief, uuid: otherId, milestones: [] })
+        : refusal('Timed out'),
+    })
+    await expect(reader.projectDetail(at, signal)).rejects.toThrow(/project/)
+    expect(calls['linear.list_issues']).toBeUndefined()
+  })
+
+  it.each([
+    { description: undefined }, { status: 'In Progress' },
+    { url: 'https://linear.app/other/project/bridge/overview' },
+    { url: 'https://linear.app@example.com/example/project/bridge' },
+  ])('requires a complete verified brief after a milestone failure (%j)', async override => {
+    const { reader, calls } = fake({
+      'linear.get_workspace': () => json({ id: scope.workspaceId, url: 'https://linear.app/example' }),
+      'linear.get_project': ({ includeMilestones }) => includeMilestones ? refusal('Timed out') : json({ ...brief, ...override }),
+    })
+    await expect(reader.projectDetail(at, signal)).rejects.toThrow(/project/)
+    expect(calls['linear.list_issues']).toBeUndefined()
+  })
+
+  it.each([true, false])('propagates authentication loss (includeMilestones: %s)', async includeMilestones => {
+    const { reader, calls } = fake({
+      'linear.get_project': ({ includeMilestones: include }) => include === includeMilestones
+        ? refusal('401 Not authenticated PRIVATE')
+        : refusal('Timed out'),
+    })
+    await expect(reader.projectDetail(at, signal)).rejects.toMatchObject({
+      kind: 'denied', message: expect.not.stringContaining('PRIVATE'),
+    })
+    expect(calls['linear.get_project']).toHaveLength(includeMilestones ? 1 : 2)
+    expect(calls['linear.list_issues']).toBeUndefined()
   })
 
   it('looks up the exact issue key across projects without matching a reference in another issue', async () => {

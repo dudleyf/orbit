@@ -1,35 +1,22 @@
 import { DropdownMenu, DropdownMenuList, Input, InputControlItem, MenuOption, Text } from '@orbit/design-system'
 import { ChevronDown, FolderKanban } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { issueNumber, type Catalog, type IssueMatch, type Project, type Read } from '../../shared/linear'
+import { issueNumber, type Catalog, type IssueMatch, type Read } from '../../shared/linear'
+import { suggestions, type ProjectOption } from './projectOptions'
+import type { IssueSessions } from './sessions'
 import type { LinearState } from './useLinearProject'
 import styles from './LinearView.module.css'
 
-type Option = { project: Project; issue?: IssueMatch }
 type Answer = { number: string; result: Read<IssueMatch[]> }
-
-function suggestions(projects: Project[], text: string, matches: IssueMatch[]): Option[] {
-  const options: Option[] = []
-  for (const issue of matches) {
-    const project = projects.find(p => p.id === issue.projectId)
-    if (project) options.push({ project, issue })
-  }
-  const words = text.toLowerCase().split(/\s+/)
-  const prefix = text.toUpperCase()
-  for (const project of projects) {
-    const name = project.name.toLowerCase()
-    if (words.every(word => name.includes(word)) || (prefix.startsWith('P-') && project.key.startsWith(prefix))) options.push({ project })
-  }
-  return options
-}
+type WorkingSessions = Pick<IssueSessions, 'workingIssues' | 'workingProjects'>
 
 // Session updates arrive more often than the set of working issues changes. Only query for a new
 // set of unknown IDs or a refreshed catalog, and never load the issue trees of other projects.
-function useWorkingProjects(catalog: Catalog, state: LinearState, workingIssues: Set<string>, open: boolean) {
+function useWorkingProjects(catalog: Catalog, state: LinearState, sessions: WorkingSessions, open: boolean) {
   const { issueProjects, accessLost, working, issues, links } = state
   const [answer, setAnswer] = useState<{ catalog: Catalog; ids: string; result: Read<string[]> }>()
-  const remaining = new Set(open && working ? workingIssues : [])
-  const projects = new Set<string>()
+  const remaining = new Set(open && working ? sessions.workingIssues : [])
+  const projects = new Set(open && working ? sessions.workingProjects : [])
   if (remaining.size) {
     for (const issue of issues) {
       if (remaining.delete(issue.id)) projects.add(issue.projectId)
@@ -62,7 +49,7 @@ function useWorkingProjects(catalog: Catalog, state: LinearState, workingIssues:
   return { projects, loading: !!ids && !result, error: result?.kind === 'transient' }
 }
 
-export function ProjectPicker({ catalog, state, workingIssues }: { catalog: Catalog; state: LinearState; workingIssues: Set<string> }) {
+export function ProjectPicker({ catalog, state, sessions }: { catalog: Catalog; state: LinearState; sessions: WorkingSessions }) {
   const { scope, projects } = catalog
   const { lookup, accessLost, mine, working } = state
   const [input, setInput] = useState<string | null>(null)
@@ -75,13 +62,13 @@ export function ProjectPicker({ catalog, state, workingIssues }: { catalog: Cata
   const text = input?.trim() ?? ''
   const number = issueNumber(text, catalog.workspaceSlug)
   const current = projects.find(p => p.id === state.selection?.projectId)
-  const activeWork = useWorkingProjects(catalog, state, workingIssues, open)
+  const activeWork = useWorkingProjects(catalog, state, sessions, open)
   const filtered = open ? projects.filter(p => (!mine || p.mine) && (!working || activeWork.projects.has(p.id))) : []
   const result = number && answer?.number === number ? answer.result : null
   const waiting = (!!number && !result) || activeWork.loading
   const matches = result?.kind === 'ok' ? result.value : []
   const options = open ? suggestions(filtered, text, matches) : []
-  const id = (option: Option) => list + '-' + (option.issue ?? option.project).id
+  const id = (option: ProjectOption) => list + '-' + (option.issue ?? option.project).id
   const index = Math.max(0, options.findIndex(option => id(option) === active))
   const activeId = options[index] && id(options[index])
 
@@ -92,7 +79,7 @@ export function ProjectPicker({ catalog, state, workingIssues }: { catalog: Cata
     setAnswer(undefined)
   }
 
-  function choose(option: Option) {
+  function choose(option: ProjectOption) {
     edit(null)
     field.current?.blur()
     state.select(option.project.id, option.issue)
@@ -160,7 +147,7 @@ export function ProjectPicker({ catalog, state, workingIssues }: { catalog: Cata
     : mine && projects.some(p => p.mine === undefined) ? 'Could not load all assignments. Refresh to retry.'
     : options.length ? null
     : matches.length && matches.every(i => !i.projectId) ? 'No project assigned to ' + number + '.'
-    : working && !activeWork.projects.size ? 'No projects with working sessions right now. Use + beside an issue to start one.'
+    : working && !activeWork.projects.size ? 'No projects with working sessions right now.'
     : working && mine ? 'No matches in My projects with working sessions. Try turning off a filter.'
     : working ? 'No matches in projects with working sessions. Turn off the filter to search all projects.'
     : mine ? 'No matches in My projects. Turn off the filter to search all projects.'

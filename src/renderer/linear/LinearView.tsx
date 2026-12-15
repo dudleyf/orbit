@@ -1,7 +1,8 @@
 import { Button, InputControlItem, Search, Text, VisuallyHidden } from '@orbit/design-system'
 import { ArrowUpRight, ChevronDown, ChevronRight, ChevronUp, Plus, RefreshCw, X } from 'lucide-react'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react'
 import type { Detail } from '../../shared/linear'
+import { projectTree, type Projection } from '../../shared/linearTree'
 import { activityAt, familyOpens, rowTitle, sessionPlacement, type SessionFamily } from '../../shared/outside'
 import { formatWhen } from '../../shared/status'
 import type { OutsideRow } from '../../shared/types'
@@ -13,8 +14,7 @@ import { PROVIDER_LABEL } from '../composer/send'
 import { OpenExternal } from '../openExternal'
 import { Markdown } from '../thread/Markdown'
 import { ProjectPicker } from './ProjectPicker'
-import { visibleSessions, type IssueSessions, type RelatedSession } from './sessions'
-import { projectTree, type Projection } from './tree'
+import { visibleSessions, type Cards, type IssueSessions, type RelatedSession } from './sessions'
 import type { LinearState } from './useLinearProject'
 import styles from './LinearView.module.css'
 
@@ -29,16 +29,19 @@ type Monitor = {
 export function LinearView({ state, ...monitor }: { state: LinearState } & Monitor): JSX.Element {
   const { catalog, selection, issues, view, loading, error, updatedAt } = state
   const { sessions, now } = monitor
+  const projectHeading = useId()
+  const projectContent = useId()
   const { rows, totals, revealed } = useMemo(() => projectTree(issues, sessions.activity, view), [issues, sessions.activity, view])
   useEffect(() => state.reveal(revealed), [state.reveal, revealed])
   // Once every earlier session resumes, a later history list starts folded again.
   useEffect(() => {
     if (loading || state.links.loading || !state.links.scope) return
     for (const id of view.expandedHistory) {
-      if (sessions.byIssue.get(id)?.earlier.length || sessions.relatedByIssue.get(id)?.some(ref => ref.state === 'earlier')) continue
+      const cards = id === selection?.projectId ? sessions.projectCards : sessions.byIssue.get(id)
+      if (cards?.earlier.length || sessions.relatedByIssue.get(id)?.some(ref => ref.state === 'earlier')) continue
       state.showHistory(id, false)
     }
-  }, [loading, state.links.loading, state.links.scope, view.expandedHistory, sessions, state.showHistory])
+  }, [loading, state.links.loading, state.links.scope, view.expandedHistory, sessions, selection?.projectId, state.showHistory])
   useLayoutEffect(state.restoreScroll, [state.restoreScroll, sessions, view.all])
   const complete = updatedAt !== null
   return (
@@ -49,7 +52,7 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
             <>
               <VisuallyHidden role="heading" aria-level={1}>Linear</VisuallyHidden>
               <ProjectPicker key={catalog.scope.workspaceId + catalog.scope.userId} catalog={catalog}
-                state={state} workingIssues={sessions.workingIssues} />
+                state={state} sessions={sessions} />
             </>
           ) : <Text as="h1" variant="heading-h3">Linear</Text>}
           <Button hierarchy="ghost" size="xs" disabled={loading} onClick={state.refresh}
@@ -60,7 +63,7 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
         {complete && (
           <>
             <Text variant="body-sm">
-              {totals.working} working · {totals.waiting} needs you · {totals.done} of {totals.total} {totals.total === 1 ? 'issue' : 'issues'} done
+              {totals.working + sessions.projectActivity.working} working · {totals.waiting + sessions.projectActivity.waiting} needs you · {totals.done} of {totals.total} {totals.total === 1 ? 'issue' : 'issues'} done
             </Text>
             <div className={styles.tools}>
               <div className={styles.search}>
@@ -85,8 +88,27 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
         )}
       </header>
       <div ref={state.scroller} className={styles.scroller} role="region" aria-label="Project issues" aria-busy={loading}>
+        {selection && (
+          <section className={styles.projectSessions} aria-labelledby={projectHeading} data-project-sessions>
+            <header className={styles.projectSessionsHead}>
+              <Text as="h2" variant="body-emphasis-sm" id={projectHeading}>
+                <Button hierarchy="ghost" size="xs" aria-expanded={view.projectSessionsOpen} aria-controls={projectContent}
+                  onClick={state.foldProjectSessions} startIcon={view.projectSessionsOpen ? <ChevronDown /> : <ChevronRight />}>
+                  Project sessions
+                </Button>
+              </Text>
+              <Button ref={state.projectDraftButton} hierarchy="ghost" size="xs" startIcon={<Plus />} onClick={state.openProjectDraft}>
+                New session
+              </Button>
+            </header>
+            <div id={projectContent}>
+              {view.projectSessionsOpen && <SessionCards destinationId={selection.projectId} bucket={sessions.projectCards}
+                state={state} waitingFirst {...monitor} />}
+            </div>
+          </section>
+        )}
         {rows.length ? (
-          <ul className={styles.rows}>
+          <ul className={styles.rows} data-issue-rows>
             {rows.map(row => <IssueRow key={row.issue.id} row={row} state={state} {...monitor} />)}
           </ul>
         ) : (
@@ -143,7 +165,8 @@ function IssueRow({ row, state, ...monitor }: { row: Projection['rows'][number];
               </Text>}
         </section>
       )}
-      <IssueCards issueId={issue.id} state={state} {...monitor} />
+      <SessionCards destinationId={issue.id} bucket={monitor.sessions.byIssue.get(issue.id)}
+        related={monitor.sessions.relatedByIssue.get(issue.id)} state={state} {...monitor} />
     </li>
   )
 }
@@ -152,16 +175,21 @@ function idleStatus(row: OutsideRow) {
   return row.lastTurn === 'failed' ? 'Failed' : row.lastTurn === 'interrupted' ? 'Interrupted' : 'Idle'
 }
 
-function IssueCards({ issueId, state, sessions, now, onView }: { issueId: string; state: LinearState } & Monitor) {
-  const bucket = sessions.byIssue.get(issueId)
-  const related = sessions.relatedByIssue.get(issueId) ?? []
-  if (!bucket && !related.length) return null
-  const earlier = related.filter(reference => reference.state === 'earlier')
+function SessionCards({ destinationId, state, bucket, related = [], waitingFirst, now, onView }: {
+  destinationId: string
+  state: LinearState
+  bucket?: Cards
+  related?: RelatedSession[]
+  waitingFirst?: boolean
+} & Pick<Monitor, 'now' | 'onView'>) {
+  const visible = bucket ? visibleSessions(bucket, waitingFirst) : []
   const rows = bucket?.earlier ?? []
-  const historyOpen = state.view.expandedHistory.has(issueId)
+  if (!visible.length && !rows.length && !related.length) return null
+  const earlier = related.filter(reference => reference.state === 'earlier')
+  const historyOpen = state.view.expandedHistory.has(destinationId)
   return (
     <ul className={styles.cards}>
-      {bucket && visibleSessions(bucket).map(family => {
+      {visible.map(family => {
         const { row, placement, ownPlacement, children, waitingOn } = family
         const at = new Date(family.at).toISOString()
         const open = (member: OutsideRow) => onView(member, family)
@@ -190,7 +218,7 @@ function IssueCards({ issueId, state, sessions, now, onView }: { issueId: string
       ))}
       {rows.length + earlier.length > 0 && (
         <EarlierSessions rows={rows} related={earlier} now={now} onView={onView} links={state.links}
-          open={historyOpen} onToggle={() => state.showHistory(issueId, !historyOpen)} />
+          open={historyOpen} onToggle={() => state.showHistory(destinationId, !historyOpen)} />
       )}
     </ul>
   )

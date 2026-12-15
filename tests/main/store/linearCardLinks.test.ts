@@ -11,7 +11,7 @@ import { upsertExternalSession } from '../../../src/main/store/external'
 import { cardLinks, saveCardLinks } from '../../../src/main/store/linearCardLinks'
 import { findLaunch, linkRun } from '../../../src/main/store/linearSessions'
 import { setNativeRef } from '../../../src/main/store/runs'
-import type { Launch } from '../../../src/shared/linear'
+import type { Launch, ProjectLaunch } from '../../../src/shared/linear'
 import type { LinkEdit } from '../../../src/shared/linearLinks'
 import { boardRun, HOME, NOW, outsideSession } from '../outside/builders'
 
@@ -25,6 +25,11 @@ const request: Launch = {
   review: { target: { ...scope, projectId: randomUUID(), issueId: originalId }, hashes: {} },
   acceptMissing: false,
   input: { provider: 'codex', model: 'placeholder-model', effort: null, fast: false, permissionProfile: 'auto', folder: HOME, text: 'Inspect this' },
+}
+const projectRequest: ProjectLaunch = {
+  ...request,
+  requestId: randomUUID(),
+  review: { target: { ...scope, projectId: randomUUID(), kind: 'project' }, hashes: {} },
 }
 const edit = (cardKey: string, changes: Partial<LinkEdit> = {}): LinkEdit => ({
   cardKey, expectedRevision: 0, primary: randomUUID(), related: [], source: 'manual', ...changes,
@@ -100,16 +105,59 @@ it('does not revive the original launch when a continuation starts fresh on anot
   expect(entries['codex:' + fresh].primary).toBeNull()
 })
 
-it('rolls an edit and the native ID back with a failed board move', () => {
+it('rolls a project edit and the native ID back with a failed board move', () => {
   const run = boardRun(db, { provider: 'codex' })
   const key = 'run:' + run.id
-  const book = saveCardLinks(db, scope, edit(key))
+  const project = { primary: null, directProjectId: randomUUID(), related: [originalId] }
+  const book = saveCardLinks(db, scope, edit(key, project))
+  expect(book.entries[key]).toMatchObject(project)
   setPinned(db, key, true)
   db.exec("CREATE TRIGGER fail_move BEFORE DELETE ON board_cards BEGIN SELECT raise(ABORT, 'failed move'); END")
   expect(() => setNativeRef(db, run.id, randomUUID())).toThrow('failed move')
   expect(boardLayout(db).pinned).toEqual([key])
   expect(cardLinks(db, scope)).toEqual(book)
   expect(saveCardLinks(db, scope, edit(key, { expectedRevision: 1 })).entries[key].revision).toBe(2)
+})
+
+it('only allows a direct project as a manual destination with distinct related issues', () => {
+  const key = 'run:' + boardRun(db).id
+  const id = randomUUID()
+  const directProjectId = randomUUID()
+  const project = { primary: null, directProjectId, related: [id] }
+  const invalid: Partial<LinkEdit>[] = [
+    { directProjectId },
+    { ...project, source: 'title', related: [] },
+    { ...project, directProjectId: 'P-10' },
+    { ...project, related: [id, id.toUpperCase()] },
+    { ...project, related: [directProjectId] },
+  ]
+  for (const bad of invalid) expect(() => saveCardLinks(db, scope, edit(key, bad))).toThrow()
+  expect(cardLinks(db, scope).blocked).toEqual([])
+  const book = saveCardLinks(db, scope, edit(key, { ...project, directProjectId: directProjectId.toUpperCase() }))
+  expect(book.entries[key]).toMatchObject({ ...project, revision: 1 })
+  expect(() => saveCardLinks(db, scope, edit(key, { primary: null }))).toThrow(/changed/)
+  const issue = saveCardLinks(db, scope, edit(key, { primary: id, expectedRevision: 1 }))
+  expect(issue.entries[key]).toMatchObject({ primary: id, related: [], revision: 2 })
+  expect(cardLinks(db, scope).entries[key]).not.toHaveProperty('directProjectId')
+  const unlinked = saveCardLinks(db, scope, edit(key, { primary: null, expectedRevision: 2 }))
+  expect(unlinked.entries[key]).toMatchObject({ primary: null, related: [], revision: 3 })
+  expect(unlinked.blocked).toContain(key)
+})
+
+it('checks destination rules for edits stored directly in SQLite', () => {
+  const key = 'run:' + boardRun(db).id
+  const insert = db.prepare(`INSERT INTO linear_card_links
+    (card_key, workspace_id, user_id, primary_id, project_id, related_ids, source, started_at, revision)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+  const id = randomUUID()
+  const projectId = randomUUID()
+  const insertEdit = (primary: string | null, direct: string | null, related: string[], source: string) =>
+    insert.run(key, scope.workspaceId, scope.userId, primary, direct, JSON.stringify(related), source, NOW)
+  expect(() => insertEdit(id, projectId, [], 'manual')).toThrow(/check/i)
+  expect(() => insertEdit(null, projectId, [], 'branch')).toThrow(/check/i)
+  expect(() => insertEdit(null, null, [id], 'manual')).toThrow(/check/i)
+  insertEdit(null, projectId, [id], 'manual')
+  expect(cardLinks(db, scope).entries[key]).toMatchObject({ primary: null, directProjectId: projectId, related: [id] })
 })
 
 it('accepts only distinct UUIDs with one primary or a complete manual unlink', () => {
@@ -191,13 +239,13 @@ it('never reuses an inferred revision after a launch supersedes it and a user co
   expect(cardLinks(db, scope).entries[key]).toEqual(corrected)
 })
 
-function convergeLaunches(ref: string) {
+function convergeLaunches(ref: string, firstRequest: Launch | ProjectLaunch = request) {
   const first = boardRun(db, { provider: 'codex' })
   const second = boardRun(db, { provider: 'codex' })
   const secondId = randomUUID()
   db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(NOW + 1, first.id)
   db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(NOW + 2, second.id)
-  linkRun(db, first, request)
+  linkRun(db, first, firstRequest)
   linkRun(db, second, { ...request, requestId: randomUUID(), review: { ...request.review, target: { ...request.review.target, issueId: secondId } } })
   setNativeRef(db, second.id, ref)
   setNativeRef(db, first.id, ref)
@@ -218,19 +266,22 @@ it('rejects a stale unlink after untouched launches converge and the winning rec
   expect(saveCardLinks(db, scope, { ...unlink, expectedLaunchRunId: second.id }).entries[key].primary).toBeNull()
 })
 
-it('uses each card’s remaining receipts when two same-account launches split off an inferred session', () => {
+it.each(['issue', 'project'])('uses each card’s remaining receipts when the first launch targets a different %s', kind => {
   const ref = randomUUID()
   const key = 'codex:' + ref
   upsertExternalSession(db, outsideSession({ provider: 'codex', nativeRef: ref, startedAt: NOW }))
   const inferred = saveCardLinks(db, scope, edit(key, { source: 'message' })).entries[key]
-  const { first, second, secondId } = convergeLaunches(ref)
+  const { first, second, secondId } = convergeLaunches(ref, kind === 'project' ? projectRequest : request)
+  const destination = kind === 'project'
+    ? { primary: null, directProjectId: projectRequest.review.target.projectId }
+    : { primary: originalId }
   const shared = cardLinks(db, scope).entries[key]
-  expect(shared.primary).toBe(originalId)
+  expect(shared).toMatchObject(destination)
   const fresh = randomUUID()
   setNativeRef(db, first.id, fresh)
   reopen()
   const { entries } = cardLinks(db, scope)
-  expect(entries['codex:' + fresh]).toMatchObject({ primary: originalId, source: 'launch', startedAt: NOW + 1 })
+  expect(entries['codex:' + fresh]).toMatchObject({ ...destination, source: 'launch', startedAt: NOW + 1 })
   expect(entries[key]).toMatchObject({ primary: secondId, source: 'launch', startedAt: NOW + 2 })
   expect(entries[key].revision).toBeGreaterThan(shared.revision)
   expect(() => saveCardLinks(db, scope, edit(key, { expectedRevision: shared.revision, expectedLaunchRunId: second.id }))).toThrow(/changed/)

@@ -9,6 +9,7 @@ import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import { SITE_GROUP_MAX, SITE_KEY_MAX } from '../../src/shared/siteGroups'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
+import type { Catalog, Read } from '../../src/shared/linear'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { type AgentActionResult, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { deferred } from '../deferred'
@@ -87,8 +88,8 @@ describe('registerIpc before the launch check finishes', () => {
     'orbit:todos:list',
   ]
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  const supervisor = (claude = new FakeAdapter('claude')) =>
-    new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  const supervisor = (claude = new FakeAdapter('claude'), codex = new FakeAdapter('codex')) =>
+    new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   /** A call as the renderer makes it: a handler that throws at once rejects, like one that fails later. */
   const call = (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args))
   /** What a call has come to so far: 'pending' until it settles. */
@@ -107,18 +108,23 @@ describe('registerIpc before the launch check finishes', () => {
 
   it('Linear reads wait for readiness and reject malformed or extra arguments before any reader runs', async () => {
     const ready = deferred()
-    const linear = { catalog: vi.fn(), verify: vi.fn(), resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn() }
+    const linear = { catalog: vi.fn(), verify: vi.fn(), resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(),
+      preview: vi.fn(), start: vi.fn(), projectPreview: vi.fn(), startProject: vi.fn() }
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: ready.promise, linear })
     expect([...handlers.keys()].filter(k => k.startsWith('orbit:linear:')).sort()).toEqual([
       'orbit:linear:catalog', 'orbit:linear:issueProjects', 'orbit:linear:issues', 'orbit:linear:links', 'orbit:linear:lookup',
-      'orbit:linear:preview', 'orbit:linear:resolve', 'orbit:linear:saveLinks', 'orbit:linear:start',
+      'orbit:linear:preview', 'orbit:linear:projectPreview', 'orbit:linear:resolve', 'orbit:linear:saveLinks', 'orbit:linear:start', 'orbit:linear:startProject',
     ])
     const catalog = call('orbit:linear:catalog')
+    const projectPreview = call('orbit:linear:projectPreview', project)
     await Promise.resolve()
     expect(linear.catalog).not.toHaveBeenCalled()
+    expect(linear.projectPreview).not.toHaveBeenCalled()
     ready.resolve()
     await catalog
+    await projectPreview
     expect(linear.catalog).toHaveBeenCalledTimes(1)
+    expect(linear.projectPreview).toHaveBeenCalledWith(project)
     await expect(call('orbit:linear:catalog', 'write')).rejects.toThrow(/Invalid/)
     for (const args of [[project], [null], [scope, {}]]) await expect(call('orbit:linear:links', ...args)).rejects.toThrow(/Invalid/)
     for (const args of [[project, ['ENG-10']], [scope, ['10']], [scope, ['P-1']], [scope, ['ENG-1 NOTE']], [scope, []],
@@ -170,6 +176,7 @@ describe('registerIpc before the launch check finishes', () => {
     const resume = deferred()
     const linear = {
       catalog: vi.fn(), resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn(),
+      projectPreview: vi.fn(), startProject: vi.fn(),
       verify: async () => {
         verifying.resolve()
         await resume.promise
@@ -194,6 +201,71 @@ describe('registerIpc before the launch check finishes', () => {
     expect(await call('orbit:linear:links', scope)).toMatchObject({ value: { book: { entries: { [cardKey]: { primary: target.issueId } } } } })
   })
 
+  it('verifies manual project targets against a fresh same-account catalog and rejects stale edits atomically', async () => {
+    const projects = [{ id: project.projectId, key: 'P-1', name: 'Current project' }]
+    const fresh: Read<Catalog> = { kind: 'ok', value: { scope, workspaceSlug: 'example', projects } }
+    const linear = {
+      catalog: vi.fn<() => Promise<Read<Catalog>>>().mockResolvedValue(fresh),
+      verify: vi.fn(async () => ({ kind: 'ok' as const, value: { scope, workspaceSlug: 'example' } })),
+      resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn(),
+      projectPreview: vi.fn(), startProject: vi.fn(),
+    }
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, linear })
+    const cardKey = 'run:' + boardRun(db).id
+    const edit = {
+      cardKey, expectedRevision: 0, primary: null, directProjectId: project.projectId,
+      related: [target.issueId], source: 'manual',
+    }
+    const save = (...edits: typeof edit[]) => call('orbit:linear:saveLinks', scope, edits)
+    for (const invalid of [
+      { directProjectId: 'P-1' }, { directProjectId: undefined }, { directProjectId: null }, { primary: target.issueId },
+      { directProjectId: project.projectId.toUpperCase(), related: [project.projectId] }, { candidate: { key: 'ENG-10', scoped: false } },
+      { source: 'title', candidate: { key: 'ENG-10', scoped: false } }, { related: [target.issueId, target.issueId] }, { extra: true },
+    ]) {
+      await expect(call('orbit:linear:saveLinks', scope, [{ ...edit, ...invalid }])).rejects.toThrow(/Invalid/)
+    }
+    expect(linear.catalog).not.toHaveBeenCalled()
+    expect(linear.verify).not.toHaveBeenCalled()
+    linear.catalog.mockResolvedValueOnce({ kind: 'ok', value: { scope, projects: [] } })
+    expect(await save(edit)).toMatchObject({
+      kind: 'projectUnavailable', projectIds: [project.projectId], message: expect.stringContaining('no longer available'),
+    })
+    for (const account of [{ ...scope, workspaceId: crypto.randomUUID() }, { ...scope, userId: crypto.randomUUID() }]) {
+      linear.catalog.mockResolvedValueOnce({ kind: 'ok', value: { scope: account, projects } })
+      expect(await save(edit)).toMatchObject({ kind: 'denied' })
+    }
+    expect(await call('orbit:linear:links', scope)).toMatchObject({ value: { book: { entries: {}, blocked: [] } } })
+    expect(await save(edit)).toMatchObject({
+      kind: 'ok', value: { entries: { [cardKey]: { primary: null, directProjectId: project.projectId, related: [target.issueId], revision: 1 } } },
+    })
+    linear.catalog.mockResolvedValueOnce({ kind: 'transient', message: 'Network interrupted' })
+    expect(await save({ ...edit, expectedRevision: 1 })).toEqual({ kind: 'transient', message: 'Network interrupted' })
+    expect(await call('orbit:linear:links', scope)).toMatchObject({
+      value: { book: { entries: { [cardKey]: { directProjectId: project.projectId, revision: 1 } } } },
+    })
+
+    const entered = deferred()
+    const pending = deferred<Read<Catalog>>()
+    linear.catalog.mockImplementationOnce(async () => {
+      entered.resolve()
+      return pending.promise
+    })
+    const secondKey = 'run:' + boardRun(db).id
+    const saving = save({ ...edit, cardKey: secondKey }, { ...edit, expectedRevision: 1 })
+    await entered.promise
+    await expect(call('orbit:linear:saveLinks', scope, [{
+      cardKey, expectedRevision: 1, primary: target.issueId, related: [], source: 'manual',
+    }])).resolves.toMatchObject({ kind: 'ok' })
+    pending.resolve(fresh)
+    expect(await saving).toMatchObject({ kind: 'transient' })
+    expect(await call('orbit:linear:links', scope)).toMatchObject({
+      value: { book: { entries: { [cardKey]: { primary: target.issueId, revision: 2 } }, blocked: [cardKey] } },
+    })
+    expect(linear.catalog).toHaveBeenCalledTimes(6)
+    expect(linear.resolve).not.toHaveBeenCalled()
+    expect(linear.start).not.toHaveBeenCalled()
+  })
+
   it('validates Linear sends before reading and accepts only a reviewed fresh session', async () => {
     const { createBrowser } = await import('../../src/main/linear/browse')
     const detail = vi.fn(async () => ({
@@ -205,7 +277,7 @@ describe('registerIpc before the launch check finishes', () => {
       description: 'Fresh description', parents: [], parentSummary: '', missing: [], links: [], blockers: [], comments: [], moreComments: false,
     }))
     const linear = createBrowser({ catalog: async () => ({ scope, projects: [] }), lookup: async () => [], issueProjects: async () => [],
-      verify: async () => ({ scope, workspaceSlug: 'example' }), resolve: vi.fn(), issues: async () => [], detail })
+      verify: async () => ({ scope, workspaceSlug: 'example' }), resolve: vi.fn(), issues: async () => [], detail, projectDetail: vi.fn() })
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, { agents: AGENTS, linear })
     const result = await linear.preview(target)
@@ -251,6 +323,65 @@ describe('registerIpc before the launch check finishes', () => {
     expect(detail).toHaveBeenCalledTimes(4)
   })
 
+  it('rejects malformed project reviews and Codex inputs before the reader or an existing receipt is reached', async () => {
+    const { createBrowser } = await import('../../src/main/linear/browse')
+    const projectDetail = vi.fn(async () => ({
+      project: { id: project.projectId, key: 'P-1', name: 'Example' },
+      url: 'https://linear.app/example/project/example/overview',
+      status: 'In Progress', description: 'Fresh brief', milestones: [], issues: [],
+    }))
+    const catalog = vi.fn(async () => { throw new Error('Project list failed') })
+    const verify = vi.fn(async () => ({ scope, workspaceSlug: 'example' }))
+    const linear = createBrowser({ catalog, lookup: vi.fn(), issueProjects: vi.fn(), verify, resolve: vi.fn(),
+      issues: vi.fn(), detail: vi.fn(), projectDetail })
+    const codex = new FakeAdapter('codex')
+    registerIpc(db, supervisor(undefined, codex), NO_JOBS, { agents: AGENTS, linear })
+    const preview = 'orbit:linear:projectPreview'
+    for (const args of [[null], [scope], [target], [{ ...project, projectId: 'P-1' }], [project, {}]]) {
+      await expect(call(preview, ...args)).rejects.toThrow(/Invalid/)
+    }
+    expect(projectDetail).not.toHaveBeenCalled()
+    const result = await call(preview, project) as Awaited<ReturnType<typeof linear.projectPreview>>
+    if (result.kind !== 'ok') throw new Error(result.message)
+    const { body, review } = result.value
+    const input = { provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, fast: false, folder: root, permissionProfile: 'auto', text: 'Inspect' }
+    const request = { requestId: '00000000-0000-4000-8000-000000000005', review, input, acceptMissing: false }
+    const channel = 'orbit:linear:startProject'
+    const { milestones: _milestones, ...withoutMilestones } = review.hashes
+    const invalid = [
+      null, {}, { ...request, body }, { ...request, requestId: 'not-uuid' }, { ...request, acceptMissing: 'true' },
+      { ...request, review: { ...review, body } },
+      ...[target, project, { ...review.target, kind: 'issue' }, { ...review.target, issueId: target.issueId },
+        { ...review.target, workspaceId: null }, { ...review.target, projectId: 'P-1' }].map(target => ({ ...request, review: { ...review, target } })),
+      ...[{}, withoutMilestones, { ...review.hashes, extra: 'a'.repeat(64) }, { ...review.hashes, project: 'not-a-hash' }].map(hashes => ({
+        ...request, review: { ...review, hashes },
+      })),
+      ...[{ provider: 'claude' }, { provider: 'gemini' }, { provider: 'dot' }, { firstMessage: body }, { context: body },
+        { command: 'compact' }, { parent: null }, { fork: false }, { extra: true }, { text: 1 }, { folder: 'relative' },
+        { permissionProfile: 'other' }, { model: 'other' }, { model: 'openrouter/auto' }, { model: 'openrouter/auto-code' },
+      ].map(fields => ({ ...request, input: { ...input, ...fields } })),
+    ]
+    for (const bad of invalid) await expect(call(channel, bad)).rejects.toThrow()
+    await expect(call(channel, request, body)).rejects.toThrow(/Invalid/)
+    const images = [{ mediaType: 'application/pdf', name: 'bad.pdf', data: 'YWJj' }]
+    expect(await call(channel, { ...request, input: { ...input, images } })).toMatchObject({
+      kind: 'ok', value: { kind: 'invalid', message: expect.stringMatching(/not a PDF/i) },
+    })
+    expect(projectDetail).toHaveBeenCalledTimes(1)
+    expect(codex.calls).toEqual([])
+    const created = await call(channel, request)
+    expect(created).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
+    for (const bad of invalid) await expect(call(channel, bad)).rejects.toThrow()
+    expect(verify).not.toHaveBeenCalled()
+    expect(catalog).not.toHaveBeenCalled()
+    expect(await call(channel, request)).toEqual(created)
+    expect(verify).toHaveBeenCalledExactlyOnceWith(scope, expect.any(AbortSignal))
+    expect(catalog).not.toHaveBeenCalled()
+    expect(projectDetail).toHaveBeenCalledTimes(2)
+    expect(codex.callsOf('start')).toMatchObject([{ firstMessage: input.text + '\n\n' + body }])
+    await linear.dispose()
+  })
+
   it('Linear browsing preserves verified scope and moves, classifies failures and drains aborted reads on quit', async () => {
     const { createBrowser } = await import('../../src/main/linear/browse')
     const { LinearAccessError } = await import('../../src/main/linear/reader')
@@ -266,6 +397,7 @@ describe('registerIpc before the launch check finishes', () => {
       lookup: vi.fn(async () => []),
       issueProjects: vi.fn(async () => []),
       issues: vi.fn(async () => []),
+      projectDetail: vi.fn(),
       detail: vi.fn(async () => ({
         issue, project: moved, description: 'First description', parents: [], parentSummary: '', missing: [],
         links: [], blockers: [], comments: [], moreComments: false,

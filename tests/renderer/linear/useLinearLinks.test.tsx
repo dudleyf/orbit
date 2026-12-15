@@ -34,6 +34,17 @@ function setup(rows: OutsideRow[] = [row], visible = true, book?: LinkBook) {
 }
 
 describe('Linear session discovery', () => {
+  it('rejects extra fields in fixture project edits just as the IPC handler does', async () => {
+    const { bridge } = setup([row], false)
+    const edit = { cardKey, expectedRevision: 0, source: 'manual' as const, primary: null, directProjectId: project.id, related: [] }
+    const extra = { ...edit, extra: true }
+    await expect(bridge.linear.saveLinks(scope, [extra])).rejects.toThrow('Invalid Linear link edits')
+    expect(await bridge.linear.links(scope)).toMatchObject({ value: { book: { entries: {}, blocked: [] } } })
+    await expect(bridge.linear.saveLinks(scope, [edit])).resolves.toMatchObject({
+      kind: 'ok', value: { entries: { [cardKey]: { primary: null, directProjectId: project.id, related: [] } } },
+    })
+  })
+
   it('checks retained titles locally, ignores foreign URLs and never sends unscoped keys', async () => {
     const rows = [
       { ...row, title: 'ENG-10 Weekly reports', firstMessage: 'See ENG-8 as an example', lastActivityAt: '2020-01-01' },
@@ -71,6 +82,31 @@ describe('Linear session discovery', () => {
     })
     expect(result.current.links.issues.get(remote.id)).toEqual(remote)
     expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('resolves the related issue while editing a direct project and clears verified project names on access loss', async () => {
+    const entries = { [cardKey]: { primary: null, directProjectId: project.id, related: [remote.id], source: 'manual' as const,
+      revision: 1, startedAt: 1 } }
+    const { result, bridge, links, resolve, saveLinks } = setup([row], false, { entries, blocked: [cardKey] })
+    const catalogRead = vi.spyOn(bridge.linear, 'catalog')
+    await settled()
+    expect(catalogRead).not.toHaveBeenCalled()
+    await act(async () => result.current.links.openLinks(row))
+    expect(links).toHaveBeenCalledExactlyOnceWith(undefined)
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [remote.id])
+    expect(result.current.links.issues.get(remote.id)).toMatchObject({ id: remote.id })
+    expect(catalogRead).not.toHaveBeenCalled()
+    await act(async () => {
+      const verified = await result.current.links.loadProjects(scope)
+      if (verified.kind === 'ok') result.current.links.rememberProjects(verified.value)
+    })
+    expect(result.current.links.projectNames.get(project.id)).toBe(project.name)
+    await act(async () => result.current.links.closeLinks())
+    expect(result.current.links.projectNames.get(project.id)).toBe(project.name)
+    expect(catalogRead).toHaveBeenCalledOnce()
+    await act(async () => result.current.links.accessLost({ kind: 'denied', message: 'Access lost' }))
+    expect(result.current.links.projectNames.size).toBe(0)
+    expect(saveLinks).not.toHaveBeenCalled()
   })
 
   it('prioritizes live families, skips blocked sessions and never borrows URL evidence for a bare key', async () => {

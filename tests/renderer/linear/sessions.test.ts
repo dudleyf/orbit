@@ -21,18 +21,52 @@ const working = { lastTurn: 'in_progress', processRunning: true } as const
 const waiting = { needsYou: true, waitingReason: 'approval' } as const
 const row = (id: string, fields: Partial<OutsideRow> = {}) =>
   outsideRow({ id, kind: 'run', lastActivityAt: at(0), ...fields })
-const linked = (id: string, fields: Partial<OutsideRow> = {}, link: Partial<Link> = {}) =>
+const linked = (id: string, fields: Partial<OutsideRow> = {}, link: Partial<Extract<Link, { issueId: string }>> = {}) =>
   row(id, { ...fields, linear: { ...scope, issueId, startedAt: now, ...link } })
 const snapshot = (rows: OutsideRow[], known: IssueMatch[], entries: LinkBook['entries'] = {}, identity = scope) => ({
   scope: identity, issues: new Map(known.map(issue => [issue.id, issue])),
   book: withLaunchLinks({ entries, blocked: Object.keys(entries) }, identity, rows),
 })
 const project = (rows: OutsideRow[], issues = [issue], entries: LinkBook['entries'] = {}, known: IssueMatch[] = issues) =>
-  issueSessions(scope, issues, rows, EMPTY_LAYOUT, now, snapshot(rows, known, entries))
+  issueSessions(scope, issues, rows, EMPTY_LAYOUT, now, snapshot(rows, known, entries), [])
 const manual = (primary: string | null, related: string[] = []): LinkEntry =>
   ({ primary, related, source: 'manual', startedAt: now - 100, revision: 1 })
 
 describe('issueSessions', () => {
+  it('a waiting child counts only at the direct project', () => {
+    const aProject = { id: issue.projectId, key: 'P-ENG-1', name: 'A' }
+    const bProject = { id: 'other', key: 'P-OPS-2', name: 'B' }
+    const remote = { ...issue, id: 'related', projectId: bProject.id }
+    const relatedId = remote.id
+    const root = row('root', working)
+    const child = row('child', { parentId: root.id, lastActivityAt: at(31) })
+    const grandchild = row('grandchild', { parentId: child.id, ...waiting })
+    const rows = [root, child, grandchild]
+    const links = snapshot(rows, [issue, remote], { [root.cardKey]: { ...manual(null, [relatedId]), directProjectId: aProject.id } })
+    const projects = [aProject, bProject]
+    const a = issueSessions(scope, [issue], rows, EMPTY_LAYOUT, now, links, projects, aProject.id)
+    const b = issueSessions(scope, [remote], rows, EMPTY_LAYOUT, now, links, projects, bProject.id)
+
+    expect(a.projectActivity).toEqual({ working: 0, waiting: 1 })
+    expect(a.workingProjects.size).toBe(0)
+    expect(b.activity.has(relatedId)).toBe(false)
+    expect(familyOpens(b.relatedByIssue.get(relatedId)![0].family).id).toBe(grandchild.id)
+    expect(b.relatedByIssue.get(relatedId)![0].primaryKey).toBe(aProject.key)
+    expect(a.activity.size).toBe(0)
+    expect(a.projectCards.live.map(family => family.row.id)).toEqual([root.id])
+    expect(b.projectCards.live).toEqual([])
+    expect(b.projectActivity).toEqual({ working: 0, waiting: 0 })
+
+    const unavailable = issueSessions(scope, [remote], rows, EMPTY_LAYOUT, now, links, [bProject], aProject.id)
+    expect(unavailable.projectCards.live).toEqual([])
+    expect(unavailable.relatedByIssue.get(relatedId)![0].primaryKey).toBeNull()
+    for (const foreign of [{ ...scope, userId: 'elsewhere' }, { ...scope, workspaceId: 'elsewhere' }]) {
+      const hidden = issueSessions(foreign, [remote], rows, EMPTY_LAYOUT, now, links, projects, aProject.id)
+      expect(hidden.relatedByIssue.size).toBe(0)
+      expect(hidden.projectCards.live).toEqual([])
+    }
+  })
+
   it('projects a waiting family once with references in the same and a different project', () => {
     const primaryId = issue.id
     const sibling = { ...issue, id: 'sibling', key: 'ENG-2' }
@@ -79,7 +113,7 @@ describe('issueSessions', () => {
     const unlinked = project(rows, [issue], { [original.cardKey]: manual(null) })
     expect(unlinked.byIssue.size + unlinked.relatedByIssue.size + unlinked.workingIssues.size).toBe(0)
     for (const foreign of [{ ...scope, userId: 'other' }, { ...scope, workspaceId: 'other' }]) {
-      const hidden = issueSessions(foreign, [issue, moved], rows, EMPTY_LAYOUT, now, snapshot(rows, [issue, moved], changed))
+      const hidden = issueSessions(foreign, [issue, moved], rows, EMPTY_LAYOUT, now, snapshot(rows, [issue, moved], changed), [])
       expect(hidden.byIssue.size + hidden.relatedByIssue.size + hidden.workingIssues.size).toBe(0)
     }
     expect(original.linear?.issueId).toBe(issueId)
@@ -140,7 +174,7 @@ describe('issueSessions', () => {
     expect(view.byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual([mine.id])
     expect(view.activity).toEqual(new Map([[issueId, { working: 1, waiting: 0 }]]))
     const identity = { ...scope, workspaceId: 'elsewhere' }
-    const other = issueSessions(identity, [issue], rows, EMPTY_LAYOUT, now, snapshot(rows, [issue], {}, identity))
+    const other = issueSessions(identity, [issue], rows, EMPTY_LAYOUT, now, snapshot(rows, [issue], {}, identity), [])
     expect(other.byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual(['other-workspace'])
   })
 
@@ -160,7 +194,7 @@ describe('issueSessions', () => {
       groups: [{ id: 'g', label: 'Pinned' }], groupOf: { [pinned.cardKey]: 'g' }, pinned: [done.cardKey, 'group:g'],
     }
     const rows = [child, pinned, previous, done]
-    const view = issueSessions(scope, [issue], rows, layout, now, snapshot(rows, [issue]))
+    const view = issueSessions(scope, [issue], rows, layout, now, snapshot(rows, [issue]), [])
     const cards = view.byIssue.get(issueId)!
     expect(cards.earlier.map(r => r.id)).toEqual([done.id, previous.id])
     expect(cards.idle.map(f => f.row.id)).toEqual([pinned.id])
@@ -185,7 +219,7 @@ describe('issueSessions', () => {
       jobs: [{ id: 'job', kind: 'loop', name: 'Check', startedAt: at(31), activity: null, until: at(-1) }],
     })
     expect(project([loop]).activity.get(issueId)).toEqual({ working: 1, waiting: 0 })
-    const expired = issueSessions(scope, [issue], [loop], EMPTY_LAYOUT, now + RECENT_MS, snapshot([loop], [issue]))
+    const expired = issueSessions(scope, [issue], [loop], EMPTY_LAYOUT, now + RECENT_MS, snapshot([loop], [issue]), [])
     expect(expired.byIssue.get(issueId)!.earlier).toEqual([loop])
   })
 

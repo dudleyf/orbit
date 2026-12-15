@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isRecord, isUuid } from '../../shared/guards'
-import type { Catalog, Issue, IssueMatch, Launch, Preview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
+import type { Catalog, Issue, IssueMatch, Launch, Preview, ProjectLaunch, ProjectReview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
+import type { TreeView } from '../../shared/linearTree'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import { draftFor, useDrafts, type Draft } from '../composer/drafts'
 import { keep } from '../state/useOrbit'
-import type { TreeView } from './tree'
+import { useSettingsChoice } from '../state/useSettingsChoice'
 import { useLinearLinks } from './useLinearLinks'
 import { read } from './linkDiscovery'
 
 type Failure = Exclude<Read<never>, { kind: 'ok' }>
 type Anchor = { top: number; issueId?: string; offset?: number }
-type IssueDraft = { key: string; target: Target; message: Draft & { reviewed?: Review['hashes'] } }
-type Uncertain = { request: Launch; files: Draft['files'] }
+export type IssueDraft = { kind: 'issue'; key: string; target: Target; message: Draft & { reviewed?: Review['hashes'] } }
+export type ProjectDraft = { kind: 'project'; key: string; target: Selection; message: Draft & { projectReview?: ProjectReview } }
+type LinearDraft = IssueDraft | ProjectDraft
+type Uncertain = { files: Draft['files'] } & ({ kind: 'issue'; request: Launch } | { kind: 'project'; request: ProjectLaunch })
 type Snapshot = {
-  draft: IssueDraft | null
+  draft: LinearDraft | null
   catalog: Catalog | null
   selection: Selection | null
   issues: Issue[]
-  view: TreeView & { expandedHistory: Set<string> }
+  view: TreeView & { expandedHistory: Set<string>; projectSessionsOpen: boolean }
   loading: boolean
   error: Failure | null
   updatedAt: string | null
@@ -35,6 +38,8 @@ export interface LinearState extends Snapshot {
   refresh(): void
   inspect(target: Target): void
   openDraft(target: Target): void
+  openProjectDraft(): void
+  projectDraftButton: RefObject<HTMLButtonElement>
   closeDraft(): void
   accessLost(error: Failure): void
   uncertain?: Uncertain
@@ -43,7 +48,8 @@ export interface LinearState extends Snapshot {
   search(query: string): void
   showAll(): void
   fold(id: string, expanded: boolean, onPath?: boolean): void
-  showHistory(issueId: string, open: boolean): void
+  showHistory(destinationId: string, open: boolean): void
+  foldProjectSessions(): void
   reveal(ids: Set<string>): void
   restoreScroll(): void
   scroller: RefObject<HTMLDivElement>
@@ -69,12 +75,13 @@ function stored(raw: string | null): Record<string, unknown> {
 }
 
 function preferences(raw: string | null): Snapshot['view'] {
-  const { all, folds } = stored(raw)
+  const { all, folds, projectSessionsOpen } = stored(raw)
   const valid: Record<string, boolean> = {}
   if (isRecord(folds)) {
     for (const [id, open] of Object.entries(folds)) if (isUuid(id) && typeof open === 'boolean') valid[id] = open
   }
-  return { all: all === true, folds: valid, revealed: new Set(), expandedHistory: new Set(), query: '' }
+  return { all: all === true, folds: valid, revealed: new Set(), expandedHistory: new Set(), query: '',
+    projectSessionsOpen: projectSessionsOpen !== false }
 }
 
 function anchor(raw: string | null): Anchor {
@@ -86,8 +93,8 @@ function anchor(raw: string | null): Anchor {
 /** The scroller is the rows' offset parent. Find the top visible row without measuring the whole project. */
 function position(el: HTMLDivElement): Anchor {
   const top = el.scrollTop
-  const rows = el.firstElementChild?.children
-  if (!rows?.length) return { top }
+  const rows = el.querySelector('[data-issue-rows]')?.children
+  if (!rows?.length || top < (rows[0] as HTMLElement).offsetTop) return { top }
   let low = 0
   let high = rows.length
   while (low + 1 < high) {
@@ -111,6 +118,16 @@ export async function readPreview(bridge: OrbitBridge, at: Target): Promise<Read
   return result
 }
 
+export function useLinearFolder(bridge: OrbitBridge) {
+  // The recent list is capped. A saved root may still exist even when it isn't on the list.
+  const readDefault = useCallback(async (settings: OrbitBridge['settings']) => {
+    const folder = await settings.get('linear.folder')
+    return folder?.startsWith('/') && !(await bridge.sessions.goneFolders([folder])).length ? folder : null
+  }, [bridge])
+  const root = useSettingsChoice(bridge.settings, null, readDefault)
+  return { ...root, useAsDefault: (folder: string) => root.write(folder, [['linear.folder', folder]]) }
+}
+
 const noRows: OutsideRow[] = []
 
 export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingThread = false, rows: OutsideRow[] = noRows): LinearState {
@@ -128,6 +145,7 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
   // Each opening gets a distinct request, even if the same issue is closed and immediately reopened.
   const inspection = useRef<{ issue: Issue } | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const projectDraftButton = useRef<HTMLButtonElement>(null)
   const scroll = useRef<Anchor>({ top: 0 })
   const searchScroll = useRef<Anchor>({ top: 0 })
   // A successful read of the scroll position cannot clear a failed write of the project selection.
@@ -306,27 +324,28 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     set(old => old.inspection?.issueId === issueId ? { ...old, inspection: { issueId, result } } : old)
   }
 
-  function showDraft(draft: IssueDraft | null) {
+  function showDraft(draft: LinearDraft | null) {
     // Supersede only a pending follow, leaving ordinary refreshes and their access checks intact.
     const cancelFollow = following.current === generation.current
     if (cancelFollow) generation.current++
     set(old => ({ ...old, draft, loading: old.loading && !cancelFollow }))
   }
 
-  function change(all: boolean, folds: TreeView['folds'], dismissJump = false) {
-    if (key) save(key + '.view', JSON.stringify({ all, folds }))
-    set(old => ({ ...old, view: { ...old.view, all, folds, jump: dismissJump ? undefined : old.view.jump } }))
+  function change(preferences: Partial<Pick<Snapshot['view'], 'all' | 'folds' | 'projectSessionsOpen'>>, dismissJump = false) {
+    const { all, folds, projectSessionsOpen } = { ...view, ...preferences }
+    if (key) save(key + '.view', JSON.stringify({ all, folds, projectSessionsOpen: projectSessionsOpen ? undefined : false }))
+    set(old => ({ ...old, view: { ...old.view, ...preferences, jump: dismissJump ? undefined : old.view.jump } }))
   }
 
   const reveal = useCallback((revealed: Set<string>) => {
     if (revealed.size > view.revealed.size) set(old => old.view === view ? { ...old, view: { ...view, revealed } } : old)
   }, [view])
 
-  const showHistory = useCallback((issueId: string, open: boolean) => set(old => {
-    if (old.view.expandedHistory.has(issueId) === open) return old
+  const showHistory = useCallback((destinationId: string, open: boolean) => set(old => {
+    if (old.view.expandedHistory.has(destinationId) === open) return old
     const expandedHistory = new Set(old.view.expandedHistory)
-    if (open) expandedHistory.add(issueId)
-    else expandedHistory.delete(issueId)
+    if (open) expandedHistory.add(destinationId)
+    else expandedHistory.delete(destinationId)
     return { ...old, view: { ...old.view, expandedHistory } }
   }), [])
 
@@ -335,7 +354,7 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
   const mine = filter?.account === account && filter.mine
   const working = filter?.account === account && filter.working
   return {
-    ...state, links, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, issueProjects, mine, working,
+    ...state, links, scroller, projectDraftButton, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, issueProjects, mine, working,
     toggleFilter: name => {
       if (!account || filter?.account !== account) return
       setFilter({ ...filter, [name]: !filter[name] })
@@ -344,9 +363,14 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     openDraft: target => {
       if (!selection || accountKey(selection) !== accountKey(target)) return
       const key = accountKey(target) + '.' + target.issueId
-      const draft = { key, target, message: draftFor(drafts, key) }
+      const draft: IssueDraft = { kind: 'issue', key, target, message: draftFor(drafts, key) }
       if (selection.projectId !== target.projectId) void load({ projectId: target.projectId, follow: draft })
       else showDraft(draft)
+    },
+    openProjectDraft: () => {
+      if (!selection) return
+      const key = projectKey(selection) + '.project-draft'
+      showDraft({ kind: 'project', key, target: { ...selection }, message: draftFor(drafts, key) })
     },
     closeDraft: () => showDraft(null),
     uncertain: state.draft ? uncertain[state.draft.key] : undefined,
@@ -368,8 +392,9 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
       if (query.trim() !== view.query.trim()) searchScroll.current = { top: 0 }
       set(old => ({ ...old, view: { ...old.view, query } }))
     },
-    showAll: () => change(!view.all, view.folds),
-    fold: (id, expanded, onPath) => change(view.all, { ...view.folds, [id]: expanded }, onPath),
+    showAll: () => change({ all: !view.all }),
+    fold: (id, expanded, onPath) => change({ folds: { ...view.folds, [id]: expanded } }, onPath),
+    foldProjectSessions: () => change({ projectSessionsOpen: !view.projectSessionsOpen }),
     showHistory,
   }
 }

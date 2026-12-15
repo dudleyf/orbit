@@ -11,24 +11,31 @@ vi.mock('@xterm/xterm', () => ({ Terminal: class {} }))
 const now = Date.parse('2026-12-14T12:00:00Z')
 const loose = { id: crypto.randomUUID(), key: 'OPS-10', title: 'Publish notes', projectId: null }
 const field = () => screen.getByRole('combobox', { name: 'Linear issue' })
+const projectField = () => screen.getByRole('combobox', { name: 'Linear project' })
 const dialog = () => within(screen.getByRole('dialog'))
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const click = (name: string | RegExp) => act(async () => { fireEvent.click(button(name)) })
 const press = (key: string) => fireEvent.keyDown(field(), { key })
 const settle = () => act(async () => vi.advanceTimersByTimeAsync(350))
 const type = (value: string) => fireEvent.change(field(), { target: { value } })
+const projectType = (value: string) => fireEvent.change(projectField(), { target: { value } })
+const chooseProject = (name: RegExp) => act(async () => { fireEvent.click(dialog().getByRole('option', { name })) })
 const linearTab = () => act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'Linear' })) })
+
+const otherProject = { id: crypto.randomUUID(), key: 'P-2', name: 'Other team project', mine: false }
 
 async function setup(title = 'Compare ENG-10 and ENG-12') {
   vi.useFakeTimers({ now })
   const linear = sampleSeed(now).linear!
   linear.projectless = [loose]
   const { scope, projects } = linear.catalog
+  projects.push(otherProject)
   const row = outsideRow({ id: 'root', title, provider: 'codex', firstMessage: 'Private prompt' })
   const bridge = createFixtureBridge({
     linear, outside: [row], settings: {
       'agent.preferred': 'claude', 'ui.selected': 'board',
       [`linear.${scope.workspaceId}.${scope.userId}.project`]: projects[0].id,
+      [`linear.${scope.workspaceId}.${scope.userId}.mine`]: 'false',
     },
   })
   const lookup = vi.spyOn(bridge.linear, 'lookup')
@@ -36,29 +43,295 @@ async function setup(title = 'Compare ENG-10 and ENG-12') {
   const save = vi.spyOn(bridge.linear, 'saveLinks')
   render(<App bridge={bridge} />)
   await act(async () => {})
-  return { bridge, scope, row, lookup, links, save, issues: linear.issues }
+  return { bridge, scope, row, lookup, links, save, issues: linear.issues, project: projects[0], catalog: linear.catalog }
 }
 
 afterEach(() => vi.useRealTimers())
 
 describe('Linear link editor', () => {
+  it('finds a project by ENG-10 without linking ENG-10 or starting work', async () => {
+    const { bridge, lookup, save, scope, project } = await setup()
+    const start = vi.spyOn(bridge.sessions, 'start')
+    const reply = vi.spyOn(bridge.sessions, 'reply')
+    const catalog = vi.spyOn(bridge.linear, 'catalog')
+    await click(/Link to Linear/)
+    expect(catalog).not.toHaveBeenCalled()
+    await click('Project')
+    expect(projectField()).toHaveFocus()
+    projectType('ENG-10')
+    await settle()
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(scope, 'ENG-10')
+    await chooseProject(/ENG-10/)
+    expect(dialog().getByText('No Linear destination')).toBeVisible()
+    expect(dialog().getByText(project.name)).toBeVisible()
+    expect(dialog().getByText('Current destination')).toBeVisible()
+    expect(dialog().getByText('New destination')).toBeVisible()
+    expect(dialog().queryByText(/No matches in My projects/)).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+    await click('Save')
+    expect(save.mock.calls.at(-1)![1][0]).toMatchObject({
+      directProjectId: project.id, primary: null, related: [], source: 'manual',
+    })
+    expect(start).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+    await click(/Manage Linear links/)
+    expect(dialog().getByText(project.name)).toBeVisible()
+    expect(dialog().queryByText(/No matches in My projects/)).toBeNull()
+  })
+
+  it('rejects a project catalog from another account and clears the staged project on access loss', async () => {
+    const { bridge, lookup, save, scope, catalog, project } = await setup('Review')
+    const catalogRead = vi.spyOn(bridge.linear, 'catalog')
+    catalogRead.mockResolvedValueOnce({
+      kind: 'ok', value: { ...catalog, scope: { ...scope, userId: crypto.randomUUID() },
+        projects: [{ ...project, name: 'Other account project' }] },
+    })
+    await click(/Link to Linear/)
+    expect(dialog().getByRole('alert')).toHaveTextContent('The Linear account changed.')
+    expect(screen.queryByText('Other account project')).toBeNull()
+    await click('Retry')
+    await chooseProject(new RegExp(project.name))
+    lookup.mockResolvedValueOnce({ kind: 'denied', message: 'Linear access lost' })
+    projectType('ENG-12')
+    await settle()
+    expect(dialog().getByRole('alert')).toHaveTextContent('Linear access lost')
+    expect(screen.queryByText(project.name)).toBeNull()
+    await click('Retry')
+    expect(button('Save')).toBeDisabled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('drops late project lookups on tab changes and shows projectless matches without staging an issue', async () => {
+    const { lookup, issues, save } = await setup('Research')
+    await click(/Link to Linear/)
+    expect(button('Project')).toHaveAttribute('aria-pressed', 'true')
+    const late = deferred<Read<IssueMatch[]>>()
+    lookup.mockReturnValueOnce(late.promise)
+    projectType('ENG-10')
+    fireEvent.keyDown(projectField(), { key: 'Enter' })
+    await settle()
+    await click('Issue')
+    await act(async () => late.resolve({ kind: 'ok', value: [issues.find(issue => issue.key === 'ENG-10')!] }))
+    expect(field()).toHaveValue('')
+    expect(button('Save')).toBeDisabled()
+    await click('Project')
+    projectType('OPS-10')
+    await settle()
+    expect(dialog().getByText('No project assigned to OPS-10.')).toBeVisible()
+    expect(dialog().queryByRole('option')).toBeNull()
+    expect(button('Save')).toBeDisabled()
+    const afterClose = deferred<Read<IssueMatch[]>>()
+    lookup.mockReturnValueOnce(afterClose.promise)
+    projectType('ENG-10')
+    await settle()
+    await click('Cancel')
+    await act(async () => afterClose.resolve({ kind: 'denied', message: 'Old request' }))
+    await click(/Link to Linear/)
+    expect(dialog().queryByRole('alert')).toBeNull()
+    expect(projectField()).toHaveValue('')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('does not turn a deferred issue-number lookup into a name-only project selection', async () => {
+    const { bridge, catalog, lookup, scope } = await setup('Research')
+    vi.spyOn(bridge.linear, 'catalog').mockResolvedValueOnce({
+      kind: 'ok', value: { ...catalog, projects: [...catalog.projects, { ...otherProject, name: 'Phase 10', mine: true }] },
+    })
+    lookup.mockResolvedValueOnce({ kind: 'ok', value: [loose] })
+    await click(/Link to Linear/)
+    projectType('10')
+    fireEvent.keyDown(projectField(), { key: 'Enter' })
+    await settle()
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(scope, '10')
+    expect(dialog().getByRole('option', { name: 'Phase 10' })).toBeVisible()
+    expect(button('Save')).toBeDisabled()
+  })
+
+  it('cancels deferred Enter when clearing a staged project', async () => {
+    const { bridge, scope, lookup, issues, save } = await setup('Research')
+    const catalogRead = vi.spyOn(bridge.linear, 'catalog')
+    await click(/Link to Linear/)
+    fireEvent.click(dialog().getByRole('checkbox', { name: 'My projects' }))
+    await chooseProject(/Other team project/)
+    expect(button('Save')).toBeEnabled()
+    const pending = deferred<Read<IssueMatch[]>>()
+    lookup.mockReturnValueOnce(pending.promise)
+    projectType('ENG-10')
+    fireEvent.keyDown(projectField(), { key: 'Enter' })
+    await settle()
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(scope, 'ENG-10')
+    await click('Clear')
+    expect(button('Save')).toBeDisabled()
+    await act(async () => pending.resolve({ kind: 'ok', value: [issues.find(issue => issue.key === 'ENG-10')!] }))
+    expect(button('Save')).toBeDisabled()
+    expect(projectField()).toHaveValue('')
+    expect(projectField()).toHaveFocus()
+    expect(dialog().queryByText('New destination')).toBeNull()
+    expect(catalogRead).toHaveBeenCalledOnce()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('uses a local My projects filter and moves between destinations without changing monitor preferences', async () => {
+    const { bridge, save, row, scope, project, issues } = await setup()
+    const settings = vi.spyOn(bridge.settings, 'set')
+    const former = issues.find(issue => issue.key === 'ENG-10')!
+    const next = issues.find(issue => issue.key === 'ENG-12')!
+    const preference = `linear.${scope.workspaceId}.${scope.userId}`
+    await click(/Link to Linear/)
+    press('Enter')
+    await settle()
+    await click('Save')
+    await click(/Manage Linear links/)
+    expect(button('Issue')).toHaveAttribute('aria-pressed', 'true')
+    await click('Project')
+    const myProjects = dialog().getByRole('checkbox', { name: 'My projects' })
+    expect(myProjects).toBeChecked()
+    projectType(otherProject.name)
+    expect(dialog().queryByRole('option')).toBeNull()
+    fireEvent.click(myProjects)
+    expect(myProjects).not.toBeChecked()
+    await chooseProject(/Other team project/)
+    expect(dialog().getByText('Current destination').nextElementSibling).toHaveTextContent('ENG-10')
+    expect(dialog().getByText('New destination').nextElementSibling).toHaveTextContent(otherProject.name)
+    expect(button('Remove ENG-10')).toBeVisible()
+    await click('Save')
+    expect(save.mock.calls.at(-1)![1][0]).toMatchObject({
+      primary: null, directProjectId: otherProject.id, related: [former.id], expectedRevision: 1,
+    })
+    const card = screen.getByRole('listitem', { name: row.title! })
+    expect(card).toHaveTextContent(otherProject.name)
+
+    const resolve = vi.spyOn(bridge.linear, 'resolve')
+    await click(/Manage Linear links/)
+    expect(button('Project')).toHaveAttribute('aria-pressed', 'true')
+    expect(dialog().getByRole('checkbox', { name: 'My projects' })).toBeChecked()
+    expect(resolve).toHaveBeenCalledWith(scope, [former.id])
+    await chooseProject(new RegExp(project.name))
+    expect(dialog().getByText('Current destination').nextElementSibling).toHaveTextContent(otherProject.name)
+    await click('Cancel')
+    expect(card).toHaveTextContent(otherProject.name)
+    expect(save).toHaveBeenCalledTimes(2)
+
+    await click(/Manage Linear links/)
+    await chooseProject(new RegExp(project.name))
+    await click('Remove ENG-10')
+    await click('Save')
+    expect(save.mock.calls.at(-1)![1][0]).toMatchObject({
+      primary: null, directProjectId: project.id, related: [], expectedRevision: 2,
+    })
+    expect(card).toHaveTextContent(project.name)
+    expect(card).not.toHaveTextContent(otherProject.name)
+
+    await click(/Manage Linear links/)
+    await click('Issue')
+    type(next.key)
+    await settle()
+    press('Enter')
+    await click('Save')
+    const issueEdit = save.mock.calls.at(-1)![1][0]
+    expect(issueEdit).toMatchObject({ primary: next.id, related: [], expectedRevision: 3 })
+    expect(issueEdit).not.toHaveProperty('directProjectId')
+    expect(card).not.toHaveTextContent(project.name)
+    expect(settings.mock.calls.filter(([key]) => key.startsWith(preference))).toEqual([])
+    expect(await bridge.settings.get(preference + '.mine')).toBe('false')
+    expect(await bridge.settings.get(preference + '.project')).toBe(project.id)
+  })
+
+  it('keeps a staged project on an interrupted save and unlinks explicitly after retry', async () => {
+    const { bridge, save, row, scope, project } = await setup('Plan')
+    await click(/Link to Linear/)
+    await chooseProject(new RegExp(project.name))
+    const interrupted = deferred<Read<never>>()
+    save.mockReturnValueOnce(interrupted.promise)
+    await click('Save')
+    expect(button('Cancel')).toBeDisabled()
+    expect(button('Saving…')).toBeDisabled()
+    await act(async () => interrupted.resolve({ kind: 'transient', message: 'Save interrupted' }))
+    expect(dialog().getByRole('alert')).toHaveTextContent('Save interrupted')
+    expect(dialog().getByText('New destination').nextElementSibling).toHaveTextContent(project.name)
+    await click('Save')
+    await click(/Manage Linear links/)
+    await click('Unlink')
+    expect(button('Save')).toHaveFocus()
+    await click('Save')
+    expect(save.mock.calls.at(-1)![1][0]).toMatchObject({ primary: null, related: [], expectedRevision: 1 })
+    expect(save.mock.calls.at(-1)![1][0]).not.toHaveProperty('directProjectId')
+    expect(await bridge.linear.links(scope)).toMatchObject({
+      value: { book: { entries: { [row.cardKey]: { primary: null, related: [] } }, blocked: [row.cardKey] } },
+    })
+  })
+
+  it('clears confirmed unavailable project details and staging while preserving saved links', async () => {
+    const { bridge, save, row, scope, project } = await setup('Plan')
+    const linked = outsideRow({ id: 'existing', title: 'Existing project session',
+      linear: { ...scope, runId: crypto.randomUUID(), directProjectId: project.id, startedAt: now } })
+    await act(async () => bridge.addOutside(linked))
+    const card = screen.getByRole('listitem', { name: linked.title! })
+    await click(/Link to Linear for Plan/)
+    expect(card).toHaveTextContent(project.name)
+    await chooseProject(new RegExp(project.name))
+    save.mockResolvedValueOnce({
+      kind: 'projectUnavailable', projectIds: [project.id], message: 'The Linear project is no longer available. Choose another destination.',
+    })
+    await click('Save')
+    expect(dialog().getByRole('alert')).toHaveTextContent('The Linear project is no longer available.')
+    expect(dialog().queryByRole('option', { name: project.name })).toBeNull()
+    expect(dialog().queryByText('New destination')).toBeNull()
+    expect(dialog().queryByText(project.name)).toBeNull()
+    expect(button('Save')).toBeDisabled()
+    expect(card).not.toHaveTextContent(project.name)
+    await click('Cancel')
+    expect(within(card).getByRole('button', { name: /Manage Linear links/ })).toBeVisible()
+    const book = await bridge.linear.links(scope)
+    expect(book).toMatchObject({ kind: 'ok', value: { book: { entries: { [linked.cardKey]: { directProjectId: project.id } } } } })
+    if (book.kind === 'ok') expect(book.value.book.entries[row.cardKey]).toBeUndefined()
+  })
+
+  it('discards staging when a fresh catalog confirms the project is missing', async () => {
+    const { bridge, catalog, project } = await setup('Plan')
+    const catalogRead = vi.spyOn(bridge.linear, 'catalog')
+    await click(/Link to Linear for Plan/)
+    await chooseProject(new RegExp(project.name))
+    await click('Issue')
+    catalogRead.mockResolvedValueOnce({ kind: 'ok', value: { ...catalog, projects: [] } })
+    await click('Project')
+    expect(dialog().queryByText(project.name)).toBeNull()
+    expect(dialog().queryByText('New destination')).toBeNull()
+    expect(button('Save')).toBeDisabled()
+  })
+
+  it('returns focus to Project sessions after unlinking a direct project card in Linear', async () => {
+    const { bridge, scope, project } = await setup('Plan')
+    await act(async () => bridge.addOutside(outsideRow({ id: 'direct', title: 'Direct project session',
+      linear: { ...scope, runId: crypto.randomUUID(), directProjectId: project.id, startedAt: now } })))
+    await linearTab()
+    const opener = button(/Manage Linear links for Direct project session/)
+    act(() => opener.focus())
+    await click(/Manage Linear links for Direct project session/)
+    await click('Unlink')
+    await click('Save')
+    await settle()
+    expect(opener.isConnected).toBe(false)
+    expect(button('Project sessions')).toHaveFocus()
+  })
+
   it('offers no link button for a child whose parent left the board', async () => {
     const { bridge } = await setup()
     await act(async () => bridge.addOutside(outsideRow({ id: 'child', title: 'ENG-10 child', hasParent: true })))
     const child = within(screen.getByRole('listitem', { name: 'ENG-10 child' }))
-    expect(child.queryByRole('button', { name: /Link to Linear issue/ })).toBeNull()
+    expect(child.queryByRole('button', { name: /Link to Linear/ })).toBeNull()
   })
 
   it('returns focus to the same Home card when its column changes while editing', async () => {
     const { bridge, row } = await setup()
-    const trigger = button(/Link to Linear issue for Compare/)
-    await click(/Link to Linear issue for Compare/)
+    const trigger = button(/Link to Linear for Compare/)
+    await click(/Link to Linear for Compare/)
     await act(async () => { await bridge.outside.setDone(row.id, true) })
     await settle()
     expect(trigger.isConnected).toBe(false)
     press('Escape')
     await settle()
-    expect(button(/Link to Linear issue for Compare/)).toHaveFocus()
+    expect(button(/Link to Linear for Compare/)).toHaveFocus()
   })
 
   it('includes the original run when unlinking a launch from its native Home card', async () => {
@@ -66,7 +339,7 @@ describe('Linear link editor', () => {
     const runId = crypto.randomUUID()
     const linear = { ...scope, runId, issueId: issues[0].id, startedAt: now }
     await act(async () => bridge.addOutside(outsideRow({ id: 'native', title: 'Launch', linear })))
-    await click(/Link to Linear issue for Launch/)
+    await click(/Link to Linear for Launch/)
     expect(dialog().getByText('Selected at launch')).toBeVisible()
     await click('Unlink')
     await click('Save')
@@ -78,13 +351,13 @@ describe('Linear link editor', () => {
 
   it('links from Home with suggested keys, stages roles and saves one edit without dragging or opening a session', async () => {
     const { bridge, row, scope, lookup, links, save, issues } = await setup()
-    const trigger = button(/Link to Linear issue for Compare/)
+    const trigger = button(/Link to Linear for Compare/)
     const setData = vi.fn()
     expect(fireEvent.mouseDown(trigger)).toBe(false)
     expect(fireEvent.dragStart(trigger, { dataTransfer: { setData } })).toBe(false)
     expect(setData).not.toHaveBeenCalled()
     expect(links).not.toHaveBeenCalled()
-    await click(/Link to Linear issue for Compare/)
+    await click(/Link to Linear for Compare/)
     expect(links).toHaveBeenCalledOnce()
     expect(field()).toHaveFocus()
     expect(lookup).not.toHaveBeenCalled()
@@ -116,7 +389,8 @@ describe('Linear link editor', () => {
 
   it('ignores stale responses, arbitrary text and foreign URLs, and shows a projectless primary on Home', async () => {
     const { scope, lookup, save } = await setup('Unassigned work')
-    await click(/Link to Linear issue/)
+    await click(/Link to Linear/)
+    await click('Issue')
     type('private text and ENG-11')
     await settle()
     type('https://linear.app/elsewhere/issue/ENG-10')
@@ -145,9 +419,10 @@ describe('Linear link editor', () => {
   it('offers keyboard selection across teams, retry on failure and Escape to discard the draft', async () => {
     const { links, lookup, save } = await setup('Prepare notes')
     links.mockResolvedValueOnce({ kind: 'transient', message: 'Cannot load links' })
-    await click(/Link to Linear issue/)
+    await click(/Link to Linear/)
     expect(dialog().getByRole('alert')).toHaveTextContent('Cannot load links')
     await click('Retry')
+    await click('Issue')
     lookup.mockResolvedValueOnce({ kind: 'transient', message: 'Lookup failed' })
     type('#10')
     await settle()
@@ -161,13 +436,14 @@ describe('Linear link editor', () => {
     press('Escape')
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(button(/Link to Linear issue/)).toHaveFocus()
+    expect(button(/Link to Linear/)).toHaveFocus()
     expect(save).not.toHaveBeenCalled()
   })
 
   it('keeps a Home badge out of another card’s suggestions while rechecking access', async () => {
     const { bridge, scope, lookup, save, issues } = await setup('First card')
-    await click(/Link to Linear issue for First card/)
+    await click(/Link to Linear for First card/)
+    await click('Issue')
     type(loose.key)
     press('Enter')
     await settle()
@@ -178,7 +454,7 @@ describe('Linear link editor', () => {
     const pending = deferred<Read<IssueMatch[]>>()
     const resolve = vi.spyOn(bridge.linear, 'resolve').mockReturnValueOnce(pending.promise)
     lookup.mockClear().mockResolvedValueOnce({ kind: 'ok', value: [] })
-    await click(/Link to Linear issue for OPS-10 suggestion/)
+    await click(/Link to Linear for OPS-10 suggestion/)
     expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [loose.id])
     expect(first).toHaveTextContent('OPS-10 · No project')
     expect(dialog().getByRole('option', { name: /OPS-10/ })).not.toHaveTextContent(loose.title)
@@ -232,16 +508,18 @@ describe('Linear link editor', () => {
     await click('Save')
     const unlinkEdit = save.mock.calls.at(-1)![1][0]
     expect(unlinkEdit).toMatchObject({ cardKey: row.cardKey, primary: null, related: [], expectedRevision: 4 })
-    await click(/Link to Linear issue/)
-    expect(dialog().queryByRole('option')).toBeNull()
+    await click(/Link to Linear/)
+    await click('Issue')
+    expect(dialog().queryByRole('listbox', { name: 'Suggested issues' })).toBeNull()
     await click('Cancel')
     await linearTab()
     expect(save).toHaveBeenCalledTimes(5)
   })
 
   it('discards a Home draft and its issue details on access loss before a different account is verified', async () => {
-    const { links, lookup, save, scope } = await setup('Private work')
-    await click(/Link to Linear issue/)
+    const { bridge, catalog, links, lookup, save, scope } = await setup('Private work')
+    await click(/Link to Linear/)
+    await click('Issue')
     type('OPS-10')
     press('Enter')
     await settle()
@@ -251,18 +529,19 @@ describe('Linear link editor', () => {
     await settle()
     expect(dialog().getByRole('alert')).toHaveTextContent('Account changed')
     expect(screen.queryByText(loose.title)).toBeNull()
-    links.mockResolvedValueOnce({ kind: 'ok', value: {
-      scope: { ...scope, userId: crypto.randomUUID() }, workspaceSlug: 'example', book: { entries: {}, blocked: [] },
-    } })
+    const next = { ...scope, userId: crypto.randomUUID() }
+    links.mockResolvedValueOnce({ kind: 'ok', value: { scope: next, workspaceSlug: 'example', book: { entries: {}, blocked: [] } } })
+    vi.spyOn(bridge.linear, 'catalog').mockResolvedValueOnce({ kind: 'ok', value: { ...catalog, scope: next, projects: [] } })
     await click('Retry')
-    expect(field()).toHaveValue('')
+    expect(projectField()).toHaveValue('')
     expect(button('Save')).toBeDisabled()
     expect(save).not.toHaveBeenCalled()
   })
 
   it('ignores a pending selection after clearing the draft and keeps a failed save editable', async () => {
     const { lookup, save, issues } = await setup('Review')
-    await click(/Link to Linear issue/)
+    await click(/Link to Linear/)
+    await click('Issue')
     type('ENG-10')
     press('Enter')
     await settle()

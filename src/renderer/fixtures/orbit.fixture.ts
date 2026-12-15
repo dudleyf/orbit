@@ -5,7 +5,7 @@
 import { checkGroupLabel, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
-import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, modelRoute, SPEED_WAITS } from '../../shared/models'
+import { assertEffort, choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, modelRoute, SPEED_WAITS } from '../../shared/models'
 import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
 import { CONTEXT_OPENER, sessionContextOf } from '../../shared/orbitContext'
@@ -14,7 +14,7 @@ import { sessionLink } from '../../shared/orbitLinks'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
-import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
+import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, SCRATCH, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
@@ -72,10 +72,15 @@ import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
-import { compare, launchMessage, matchesNumber, type Catalog, type Detail, type Issue, type IssueMatch, type Link, type Preview, type Read, type Selection, type Target } from '../../shared/linear'
-import { candidateMatches, isLinkRoot, linkCandidates, versionMatches, type LinkBook } from '../../shared/linearLinks'
+import {
+  compare, compareProject, isProjectLaunch, isProjectTarget, launchMessage, linearContextBody, matchesNumber, projectSections,
+  sameLaunchTarget, LINEAR_CONTEXT_TOO_LARGE, MAX_LINEAR_CONTEXT_BYTES,
+  type Catalog, type Detail, type Issue, type IssueMatch, type Link, type Preview, type ProjectDetail, type ProjectPreview,
+  type ProjectReview, type Read, type Selection, type Target,
+} from '../../shared/linear'
+import { candidateMatches, isLinkRoot, linkCandidates, validLinkEdits, versionMatches, type LinkBook } from '../../shared/linearLinks'
 import { withLaunchLinks } from '../linear/linkDiscovery'
-import { isCliProvider } from '../../shared/types'
+import { isCliProvider, isPermissionProfile } from '../../shared/types'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import { isSiteKey, SITE_GROUP_MAX } from '../../shared/siteGroups'
@@ -257,7 +262,7 @@ export interface FixtureSeed {
   standing?: StandingList
   /** Published sites and unreadable sources, in main's order (newest updated first), as sites.list returns them; absent: none. */
   sites?: SiteList
-  linear?: { catalog: Catalog; issues: Issue[]; details: Detail[]; projectless?: IssueMatch[] }
+  linear?: { catalog: Catalog; issues: Issue[]; details: Detail[]; projectDetails?: Omit<ProjectDetail, 'issues'>[]; projectless?: IssueMatch[] }
   /** Chad's groups of sites, as sites.layout returns them; absent: none. */
   siteLayout?: SiteLayout
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
@@ -356,8 +361,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     at.userId === linear.catalog.scope.userId && linear.catalog.projects.some(project => project.id === at.projectId)
   const linearRuns = new Map<string, { link: Link; instruction: string }>()
   const receipts = new Map<string, string>()
-  // The fixture's issues never change. Give each a synthetic revision for as long as this seed is loaded.
-  const revisions = new Map(linear?.details.map(d => [d.issue.id, crypto.randomUUID().replaceAll('-', '').repeat(2)]))
+  // The fixture's reference data never changes. Give each item a revision for as long as this seed is loaded.
+  const revisions = new Map([
+    ...(linear?.details.map(d => d.issue.id) ?? []), ...(linear?.projectDetails?.map(d => d.project.id) ?? []),
+  ].map(id => [id, crypto.randomUUID().replaceAll('-', '').repeat(2)]))
   function linearPreview(at: Target): Read<Preview> {
     if (!linear) return disconnected
     const detail = linear.details.find(item => item.issue.id === at.issueId)
@@ -369,6 +376,25 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     ].join('\n')
     const hashes = { issue: revisions.get(at.issueId)! }
     return { kind: 'ok', value: clone({ review: { target, hashes }, body, missing: detail.missing, detail }) }
+  }
+  function fixtureProjectPreview(at: Selection): Read<ProjectPreview> {
+    if (!linear) return disconnected
+    const detail = linear.projectDetails?.find(item => item.project.id === at.projectId)
+    if (!detail || !canRead(at)) return denied
+    const issues = linear.issues.filter(issue => issue.projectId === at.projectId)
+    const { target, sections, missing } = projectSections(at, { ...detail, issues })
+    const body = linearContextBody(sections)
+    if (new TextEncoder().encode(body).length > MAX_LINEAR_CONTEXT_BYTES) {
+      return { kind: 'transient', message: LINEAR_CONTEXT_TOO_LARGE, projectUrl: detail.url }
+    }
+    const hashes = Object.fromEntries(Object.keys(sections).map(name => [name, revisions.get(at.projectId)!]))
+    return { kind: 'ok', value: { review: { target, hashes }, body, missing } }
+  }
+  function launchReceipt(requestId: string, target: Target | ProjectReview['target']) {
+    const prior = receipts.get(requestId)
+    if (!prior) return null
+    const receipt = linearRuns.get(prior)?.link
+    return receipt && sameLaunchTarget(receipt, target) ? { kind: 'ok', value: { kind: 'created', runId: prior } } as const : denied
   }
   const sites: SiteList = clone(seed.sites ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   /** When ChatGPT Sites was last fetched, as main keeps it: never, until the first refresh. */
@@ -945,7 +971,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const startBoardRun = (
     input: AgentChoice & { folder: string; extraFolders?: string[]; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string },
     history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string,
-    launch?: { requestId: string; target: Target; body: string },
+    launch?: { requestId: string; target: Target | ProjectReview['target']; body: string },
   ) => {
     const now = new Date().toISOString()
     const r: Run = {
@@ -979,8 +1005,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     if (parent) runParents.set(r.id, parent)
     if (history.length > 0) runHistory.set(r.id, history)
     if (launch) {
-      const { workspaceId, userId, issueId } = launch.target
-      const link = { workspaceId, userId, issueId, runId: r.id, startedAt: Date.parse(now) }
+      const { target } = launch
+      const { workspaceId, userId } = target
+      const item = isProjectTarget(target) ? { directProjectId: target.projectId } : { issueId: target.issueId }
+      const link = { workspaceId, userId, ...item, runId: r.id, startedAt: Date.parse(now) }
       linearRuns.set(r.id, { link, instruction: input.text })
       receipts.set(launch.requestId, r.id)
     }
@@ -1742,8 +1770,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return { kind: 'ok', value: matches(issue => ids.includes(issue.key) || ids.includes(issue.id)) }
       },
       saveLinks: async (scope, edits) => {
+        if (!validLinkEdits(edits)) throw new Error('Invalid Linear link edits')
         if (!linear) return disconnected
         if (!sameAccount(scope)) return denied
+        const available = new Set(linear.catalog.projects.map(project => project.id.toLowerCase()))
+        const targets = edits.flatMap(edit => edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
+        const projectIds = [...new Set(targets.filter(id => !available.has(id)))]
+        if (projectIds.length) {
+          return { kind: 'projectUnavailable', projectIds, message: 'The Linear project is no longer available. Choose another destination.' }
+        }
         const book = clone(linearBook())
         const blocked = new Set(book.blocked)
         const rows = oneRowPerCard([...outside, ...runs.map(runRow)])
@@ -1753,14 +1788,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           if (candidateConflicts.length) return { kind: 'transient', candidateConflicts, message: 'The session changed. Try again.' }
         }
         for (const edit of edits) {
-          const { cardKey, expectedRevision, primary, related, source } = edit
+          const { cardKey, expectedRevision, source } = edit
+          const primary = edit.primary?.toLowerCase() ?? null
+          const directProjectId = edit.directProjectId?.toLowerCase()
+          const related = edit.related.map(id => id.toLowerCase())
           const old = book.entries[cardKey]
           const row = rows.find(item => item.cardKey === cardKey && isLinkRoot(item))
-          if (!row || !versionMatches(old, edit) || (source !== 'manual' && blocked.has(cardKey)) ||
-            (!primary && related.length) || new Set([primary, ...related]).size !== related.length + 1) {
+          if (!row || !versionMatches(old, edit) || (source !== 'manual' && blocked.has(cardKey))) {
             return { kind: 'transient', message: 'The Linear links changed. Refresh and try again.' }
           }
-          book.entries[cardKey] = { primary, related, source, startedAt: old?.startedAt ?? Date.parse(row.lastActivityAt), revision: expectedRevision + 1 }
+          book.entries[cardKey] = {
+            primary, related, source, startedAt: old?.startedAt ?? Date.parse(row.lastActivityAt), revision: expectedRevision + 1,
+            ...(directProjectId ? { directProjectId } : {}),
+          }
           blocked.add(cardKey)
         }
         book.blocked = [...blocked]
@@ -1784,6 +1824,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return { kind: 'ok', value: clone(linear.issues.filter(issue => issue.projectId === at.projectId)) }
       },
       preview: async at => linearPreview(at),
+      projectPreview: async at => fixtureProjectPreview(at),
       start: async ({ requestId, review, input, acceptMissing }) => {
         if (!linear) return disconnected
         const message = launchMessage(input.text, input.images)
@@ -1791,17 +1832,39 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         requestId = requestId.toLowerCase()
         const { target } = review
         if (!canRead(target)) return denied
-        const prior = receipts.get(requestId)
-        if (prior) {
-          if (linearRuns.get(prior)?.link.issueId !== target.issueId) return denied
-          return { kind: 'ok', value: { kind: 'created', runId: prior } }
-        }
+        const prior = launchReceipt(requestId, target)
+        if (prior) return prior
         const fresh = linearPreview(target)
         if (fresh.kind !== 'ok') return fresh
         const decision = compare(review, fresh.value, acceptMissing)
         if (decision.kind !== 'ready') return { kind: 'ok', value: decision }
         if (!isCliProvider(input.provider) || input.parent || input.command || !input.folder.startsWith('/')) throw new Error('Invalid Linear session')
         const run = startBoardRun({ ...input, images: saveAttachments(message.images) }, [], 'orbit', undefined, { requestId, target, body: fresh.value.body })
+        return { kind: 'ok', value: { kind: 'created', runId: run.id } }
+      },
+      startProject: async request => {
+        if (!isProjectLaunch(request)) throw new Error('Invalid Linear project launch')
+        const { review, input, acceptMissing } = request
+        const model = findModel(input.model, 'codex')
+        if (!model) throw new Error('Unknown Codex model ' + input.model)
+        assertEffort(model.id, input.effort, 'codex')
+        if (typeof input.fast !== 'boolean') throw new Error('Invalid fast mode')
+        if (!isPermissionProfile(input.permissionProfile)) throw new Error('Invalid permission profile')
+        if (typeof input.folder !== 'string' || (input.folder !== SCRATCH && !input.folder.startsWith('/'))) throw new Error('Invalid Linear folder')
+        if (!linear) return disconnected
+        const requestId = request.requestId.toLowerCase()
+        const message = launchMessage(input.text, input.images)
+        if ('kind' in message) return message
+        if (!sameAccount(review.target)) return denied
+        const prior = launchReceipt(requestId, review.target)
+        if (prior) return prior
+        const fresh = fixtureProjectPreview(review.target)
+        if (fresh.kind !== 'ok') return fresh
+        const decision = compareProject(review, fresh.value, acceptMissing)
+        if (decision.kind !== 'ready') return { kind: 'ok', value: decision }
+        const run = startBoardRun({ ...input, model: model.id, images: saveAttachments(message.images) }, [], 'orbit', undefined, {
+          requestId, target: review.target, body: fresh.value.body,
+        })
         return { kind: 'ok', value: { kind: 'created', runId: run.id } }
       },
     },
@@ -2983,7 +3046,12 @@ function sampleLinear(now: number): FixtureSeed['linear'] {
     comments: issue.key === 'ENG-10' ? [{ author: 'Avery', createdAt: new Date(now - 3_600_000).toISOString(), body: 'Start with the weekly report.' }] : [],
     missing: [], blockers: [], moreComments: false,
   }))
-  return { catalog: { scope, workspaceSlug: 'example', projects: [{ ...project, mine: true }] }, issues, details }
+  const projectDetails = [{
+    project, url: 'https://linear.app/example/project/reporting-infrastructure/overview', status: 'In Progress',
+    description: 'Consolidate the queries that power weekly reports and migrate their callers.',
+    milestones: [{ name: 'Migrate the weekly reports', targetDate: null, progress: 'In Progress' }],
+  }]
+  return { catalog: { scope, workspaceSlug: 'example', projects: [{ ...project, mine: true }] }, issues, details, projectDetails }
 }
 
 /** The two agents on ENG-10 in the fixture preview, with a previous conversation to reopen. */

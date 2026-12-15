@@ -30,6 +30,42 @@ describe('Board', () => {
     render(<BoardOf />)
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Previous work', 'Recent · Idle', 'Working', 'Needs you'])
   })
+
+  it.each([false, true])('shows the verified project on Home without background reads (grouped: %s)', async (grouped) => {
+    const seed = sampleSeed()
+    const project = seed.linear!.catalog.projects[0]
+    const root = outsideRow({ id: 'project-root', title: 'Reporting work', provider: 'claude' })
+    const child = outsideRow({ id: 'project-child', title: 'Reporting child', parentId: root.id, hasParent: true })
+    const board = grouped ? { ...EMPTY_LAYOUT, groups: [{ id: 'reporting', label: 'Reporting' }], groupOf: { [root.cardKey]: 'reporting' } } : EMPTY_LAYOUT
+    const bridge = createFixtureBridge({ ...seed, board, outside: [root, child] })
+    const catalog = vi.spyOn(bridge.linear, 'catalog')
+    const links = vi.spyOn(bridge.linear, 'links')
+    const resolve = vi.spyOn(bridge.linear, 'resolve')
+    const lookup = vi.spyOn(bridge.linear, 'lookup')
+    const start = vi.spyOn(bridge.sessions, 'start')
+    const reply = vi.spyOn(bridge.sessions, 'reply')
+    render(<App bridge={bridge} />)
+    const members = grouped ? within(await screen.findByRole('list', { name: 'Sessions in Reporting' })) : screen
+    const card = await members.findByRole('listitem', { name: 'Reporting work' })
+    expect(card).not.toHaveTextContent(project.name)
+    expect(catalog).not.toHaveBeenCalled()
+    expect(links).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+    fireEvent.click(within(card).getByRole('button', { name: 'Link to Linear for Reporting work' }))
+    const editor = within(await screen.findByRole('dialog'))
+    fireEvent.click(await editor.findByRole('option', { name: project.name }))
+    fireEvent.click(editor.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(card).toHaveTextContent(project.name))
+    expect(await screen.findAllByRole('listitem', { name: 'Reporting work' })).toEqual([card])
+    expect(within(card).getByRole('button', { name: 'Manage Linear links for Reporting work' })).toHaveFocus()
+    expect(catalog).toHaveBeenCalledOnce()
+    expect(links).toHaveBeenCalledOnce()
+    expect(resolve).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+  })
 })
 
 /** A group member's own row: what drags it (its list item also holds its unfolded side sessions). */

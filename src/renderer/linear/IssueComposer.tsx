@@ -1,5 +1,5 @@
 import { Button, Text } from '@orbit/design-system'
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX } from 'react'
 import { compare, type Launch, type Preview, type Target } from '../../shared/linear'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HELD } from '../composer/ComposerShell'
@@ -8,15 +8,15 @@ import { PERMISSION_LABEL } from '../composer/PermissionPicker'
 import { recordSent } from '../composer/promptHistory'
 import { PROVIDER_LABEL } from '../composer/send'
 import { SessionComposer } from '../composer/SessionComposer'
-import { useSettingsChoice } from '../state/useSettingsChoice'
-import { readPreview, type LinearState } from './useLinearProject'
+import { readPreview, useLinearFolder, type IssueDraft, type LinearState } from './useLinearProject'
 import styles from './LinearView.module.css'
 
 type Context = { preview?: Preview; moved?: Target; changed?: string[]; error?: string }
 
-export function IssueComposer({ bridge, state }: { bridge: OrbitBridge; state: LinearState }): JSX.Element {
-  const { target, message } = state.draft!
-  const { accessLost, uncertain } = state
+export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; state: LinearState; draft: IssueDraft }): JSX.Element {
+  const { target, message } = draft
+  const { accessLost } = state
+  const uncertain = state.uncertain?.kind === 'issue' ? state.uncertain : undefined
   const sending = useDraftValue(message, 'sending')
   const dock = useRef<HTMLDivElement>(null)
   const [context, setContext] = useState<Context>({})
@@ -28,12 +28,7 @@ export function IssueComposer({ bridge, state }: { bridge: OrbitBridge; state: L
   const issue = preview?.detail.issue ?? row
   const partial = !!preview?.missing.length
 
-  // The recent list is capped. A saved root may still exist even when it isn't on the list.
-  const readDefault = useCallback(async (settings: OrbitBridge['settings']) => {
-    const folder = await settings.get('linear.folder')
-    return folder?.startsWith('/') && !(await bridge.sessions.goneFolders([folder])).length ? folder : null
-  }, [bridge])
-  const root = useSettingsChoice(bridge.settings, null, readDefault)
+  const root = useLinearFolder(bridge)
 
   useEffect(() => {
     dock.current?.querySelector('textarea')?.focus()
@@ -74,7 +69,7 @@ export function IssueComposer({ bridge, state }: { bridge: OrbitBridge; state: L
       result = await bridge.linear.start(request)
     } catch {
       // IPC may have lost a committed receipt. Never substitute a new prompt or a new UUID for that send.
-      if (!uncertain) state.remember({ request, files: message.files.slice(0, request.input.images?.length ?? 0) })
+      if (!uncertain) state.remember({ kind: 'issue', request, files: message.files.slice(0, request.input.images?.length ?? 0) })
       return HELD
     }
     if (result.kind !== 'ok') {
@@ -163,9 +158,10 @@ export function IssueComposer({ bridge, state }: { bridge: OrbitBridge; state: L
         blocked={blocked}
         mode={{
           kind: 'start', folders, chooseFolder, checkFolder, settings: bridge.settings,
-          issue: {
+          linear: {
+            kind: 'issue',
             heading, defaultFolder: root.value,
-            useAsDefault: folder => root.write(folder, [['linear.folder', folder]]),
+            useAsDefault: root.useAsDefault,
             preview,
           },
           onStart: async input => preview && !uncertain

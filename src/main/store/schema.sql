@@ -220,7 +220,9 @@ CREATE TABLE IF NOT EXISTS linear_session_links (
   request_id TEXT NOT NULL COLLATE NOCASE UNIQUE,
   workspace_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
-  issue_id TEXT NOT NULL
+  issue_id TEXT,
+  project_id TEXT,
+  CHECK ((issue_id IS NULL) <> (project_id IS NULL))
 );
 
 -- Editable links follow the session card. The original run receipt above stays intact for retries.
@@ -229,13 +231,15 @@ CREATE TABLE IF NOT EXISTS linear_card_links (
   workspace_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   primary_id TEXT,
+  project_id TEXT,
   related_ids TEXT NOT NULL CHECK (json_type(related_ids) = 'array'),
   source TEXT NOT NULL CHECK (source IN ('manual', 'title', 'message', 'worktree', 'branch')),
   started_at INTEGER NOT NULL,
   revision INTEGER NOT NULL CHECK (revision > 0),
   PRIMARY KEY (card_key, workspace_id, user_id),
+  CHECK (primary_id IS NULL OR project_id IS NULL),
   CHECK (source = 'manual' OR primary_id IS NOT NULL),
-  CHECK ((source = 'manual' AND primary_id IS NOT NULL) OR json_array_length(related_ids) = 0)
+  CHECK ((source = 'manual' AND (primary_id IS NOT NULL OR project_id IS NOT NULL)) OR json_array_length(related_ids) = 0)
 );
 
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and

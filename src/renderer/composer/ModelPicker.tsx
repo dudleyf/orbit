@@ -64,6 +64,7 @@ export function ModelPicker({
   openRequest,
   offerOneConversation = false,
   offerFast = true,
+  onlyProvider,
   look = PROMPT_BOX_LOOK,
 }: {
   choice: AgentChoice
@@ -84,6 +85,8 @@ export function ModelPicker({
    * shift's model), so Fast is never offered only to be dropped.
    */
   offerFast?: boolean
+  /** Limit the picker to this provider's native models. */
+  onlyProvider?: Provider
   /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
   look?: DropdownLook
 }) {
@@ -121,6 +124,7 @@ export function ModelPicker({
   }
   const rowAvailability = (row: string): Availability => {
     const model = findModel(row)
+    if (onlyProvider && (model?.provider !== onlyProvider || model.route)) return { listed: false }
     if (model?.route) return routedAvailability(row)
     return model === undefined ? { listed: true } : availability(model.provider)
   }
@@ -146,7 +150,8 @@ export function ModelPicker({
   const fastBlocked = fastUnavailable(choice.model, claudeVersion, choice.provider)
   // Fast shows on a model that offers it, and greyed on one this Claude Code is too old for (fastUnavailable), where
   // speed is offered at all.
-  const rows = [...top, MORE, ...(moreOpen ? rest : []), ...(offerFast && (supportsFast(value) || fastBlocked) ? [FAST] : [])]
+  const rows = [...top, ...(rest.length || !onlyProvider ? [MORE] : []), ...(moreOpen ? rest : []),
+    ...(offerFast && (supportsFast(value) || fastBlocked) ? [FAST] : [])]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()

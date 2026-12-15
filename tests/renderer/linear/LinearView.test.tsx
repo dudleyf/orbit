@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LinearView } from '../../../src/renderer/linear/LinearView'
+import { issueSessions } from '../../../src/renderer/linear/sessions'
 import { useLinearProject } from '../../../src/renderer/linear/useLinearProject'
 import { createFixtureBridge, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
 import { OpenExternal } from '../../../src/renderer/openExternal'
+import { EMPTY_LAYOUT } from '../../../src/shared/board'
 import type { Catalog, Issue, Preview, Read, Scope } from '../../../src/shared/linear'
 import type { OrbitBridge, OutsideRow } from '../../../src/shared/types'
 import { outsideRow } from '../helpers'
@@ -22,11 +24,14 @@ const rowA = issue(a, 10)
 const rowB = issue(b, 20)
 const bridgeFor = (issues: Issue[] = [rowA, rowB]) => createFixtureBridge({ linear: { catalog: catalog(), issues, details: [] } })
 
-function Page({ bridge, visible = true, working = [], rows }: { bridge: OrbitBridge; visible?: boolean; working?: string[]; rows?: OutsideRow[] }) {
+function Page({ bridge, visible = true, working, rows }: { bridge: OrbitBridge; visible?: boolean; working?: string[]; rows?: OutsideRow[] }) {
   const state = useLinearProject(bridge, visible, false, rows)
+  const now = Date.now()
+  const sessions = issueSessions(state.catalog?.scope, state.issues, rows ?? [], EMPTY_LAYOUT, now, state.links,
+    state.catalog?.projects ?? [], state.selection?.projectId)
   return visible ? <OpenExternal.Provider value={bridge.openExternal}><LinearView state={state}
-    sessions={{ activity: new Map(), byIssue: new Map(), relatedByIssue: new Map(), workingIssues: new Set(working) }}
-    now={Date.now()} onView={() => {}} /></OpenExternal.Provider> : null
+    sessions={working ? { ...sessions, workingIssues: new Set(working) } : sessions}
+    now={now} onView={() => {}} /></OpenExternal.Provider> : null
 }
 
 const project = () => screen.getByRole('combobox', { name: 'Project' })
@@ -53,6 +58,46 @@ describe('Project picker', () => {
     act(() => project().focus())
   }
   const settle = () => act(async () => vi.advanceTimersByTimeAsync(350))
+
+  it('filters direct work before project selection and follows a move to another project', async () => {
+    const bridge = bridgeFor([rowA])
+    const block = { lastTurn: 'in_progress', processRunning: true } as const
+    const worker = outsideRow({ id: 'worker', title: 'Direct worker', ...block })
+    const issueWorker = outsideRow({ id: 'issue-worker', linear: { ...scope, issueId: rowA.id, startedAt: Date.now() }, ...block })
+    const rows = [worker]
+    bridge.addOutside(worker)
+    const issueProjects = vi.spyOn(bridge.linear, 'issueProjects')
+    const move = async (projectId: string, expectedRevision: number) => act(async () => {
+      const saved = await bridge.linear.saveLinks(scope, [{
+        cardKey: worker.cardKey, primary: null, directProjectId: projectId, related: [], source: 'manual', expectedRevision,
+      }])
+      expect(saved.kind).toBe('ok')
+    })
+    await move(a.id, 0)
+    const view = render(<Page bridge={bridge} rows={rows} />)
+    await screen.findByText('Choose a project to see its issues.')
+    await act(async () => { fireEvent.click(working()) })
+    expect(screen.getByRole('option', { name: 'A' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'B' })).toBeNull()
+    await act(async () => { fireEvent.click(mine()) })
+    expect(screen.getByRole('option', { name: 'A' })).toBeVisible()
+    await move(b.id, 1)
+    expect(screen.queryByRole('option')).toBeNull()
+    await act(async () => { fireEvent.click(mine()) })
+    expect(screen.getByRole('option', { name: 'B' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'A' })).toBeNull()
+    expect(issueProjects).not.toHaveBeenCalled()
+    await act(async () => { view.rerender(<Page bridge={bridge} rows={[...rows, issueWorker]} />) })
+    expect(screen.getByRole('option', { name: 'A' })).toBeVisible()
+    expect(screen.getByRole('option', { name: 'B' })).toBeVisible()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: 'B' })) })
+    expect(screen.getByRole('region', { name: 'Project sessions' })).toBeVisible()
+    expect(screen.getByText('No issues in this project.')).toBeVisible()
+    expect(screen.getByText('1 working · 0 needs you · 0 of 0 issues done')).toBeVisible()
+    await choose('A')
+    expect(screen.getByText('1 working · 0 needs you · 0 of 1 issue done')).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Project sessions' })).not.toHaveTextContent('Direct worker')
+  })
 
   it('filters projects and issue matches by live work, combines filters and leaves the open project alone', async () => {
     const bridge = bridgeFor()
@@ -483,7 +528,10 @@ describe('Linear project', () => {
   it('persists folds, show all and scroll separately for each project, with search temporary', async () => {
     const bridge = bridgeFor([rowA, rowB, { ...issue(a, 11), title: 'Child', parent: rowA.key }, { ...issue(a, 12), title: 'Orphan', parent: 'ENG-90' }])
     const page = render(<Page bridge={bridge} />)
+    const projectSessions = () => screen.getByRole('button', { name: 'Project sessions' })
     await choose(a.name)
+    await click('Project sessions')
+    expect(projectSessions()).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByText(/Parent.*ENG-90/)).toBeVisible()
     search('eng-11')
     expect(screen.getByText('Child')).toBeVisible()
@@ -500,8 +548,10 @@ describe('Linear project', () => {
     expect(rows.scrollTop).toBe(72)
     expect(screen.getByText('Child')).toBeVisible()
     await choose(b.name)
+    expect(projectSessions()).toHaveAttribute('aria-expanded', 'true')
     toggle()
     await choose(a.name)
+    expect(projectSessions()).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByRole('checkbox', { name: 'Show all issues' })).not.toBeChecked()
     expect(screen.getByText('Child')).toBeVisible()
     await click('Collapse ENG-10')
@@ -513,10 +563,12 @@ describe('Linear project', () => {
     page.unmount()
     render(<Page bridge={bridge} />)
     await screen.findByText('Only in A')
+    expect(projectSessions()).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('Child')).toBeNull()
     expect(screen.getByRole('searchbox')).toHaveValue('')
     expect(screen.getByRole('region', { name: 'Project issues' }).scrollTop).toBe(72)
     await choose(b.name)
+    expect(projectSessions()).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('checkbox', { name: 'Show all issues' })).toBeChecked()
   })
 })

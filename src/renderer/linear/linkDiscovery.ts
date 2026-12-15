@@ -34,8 +34,8 @@ export function discovery(book: LinkBook, candidates: Map<string, Candidates>, p
     if (!issues.has(id) && !resolved.has(id)) ids.add(id)
   }
   const current = editing && book.entries[editing]
-  if (current && current.primary) {
-    need(current.primary)
+  if (current) {
+    if (current.primary) need(current.primary)
     for (const id of current.related) need(id)
   }
   if (editing && homeLabels?.size) {
@@ -59,7 +59,7 @@ export function discovery(book: LinkBook, candidates: Map<string, Candidates>, p
 }
 
 /** A rejected IPC call is not evidence of lost access. */
-export async function read<T>(request: Promise<Read<T>>): Promise<Read<T>> {
+export async function read<T, Failure = never>(request: Promise<Read<T, Failure>>): Promise<Read<T, Failure>> {
   try {
     return await request
   } catch {

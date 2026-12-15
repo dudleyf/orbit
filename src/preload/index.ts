@@ -166,7 +166,9 @@ const orbit: OrbitBridge = {
     issueProjects: (scope, issueIds) => ipcRenderer.invoke('orbit:linear:issueProjects', scope, issueIds),
     issues: (at) => ipcRenderer.invoke('orbit:linear:issues', at),
     preview: (at) => ipcRenderer.invoke('orbit:linear:preview', at),
+    projectPreview: (at) => ipcRenderer.invoke('orbit:linear:projectPreview', at),
     start: (request) => ipcRenderer.invoke('orbit:linear:start', request),
+    startProject: (request) => ipcRenderer.invoke('orbit:linear:startProject', request),
   },
   sites: {
     list: () => ipcRenderer.invoke('orbit:sites:list'),

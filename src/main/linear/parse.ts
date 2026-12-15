@@ -1,6 +1,6 @@
 /** Linear's connector returns JSON in a text block, or an MCP structured result. Keep only the fields Orbit uses. */
 import { isRecord, isUuid, trimmedText } from '../../shared/guards'
-import { matchesNumber, type Detail, type Issue, type IssueMatch, type Project } from '../../shared/linear'
+import { matchesNumber, type Detail, type Issue, type IssueMatch, type Project, type ProjectDetail } from '../../shared/linear'
 import { isTicketId, isTicketStateType } from '../../shared/tickets'
 import { httpUrl, isEvidenceUrl } from '../../shared/urls'
 import { parseJsonObject } from '../jsonl'
@@ -81,6 +81,31 @@ export function project(row: unknown): Project {
   return { id: row.uuid.toLowerCase(), key: row.id, name }
 }
 
+export function projectBrief(data: Row, projectId: string, workspaceSlug: string | null): Omit<ProjectDetail, 'issues' | 'milestones'> {
+  const item = project(data)
+  if (item.id !== projectId) throw new Error('Linear returned a different project.')
+  const status = isRecord(data.status) && trimmedText(data.status.name)
+  if (!status) throw new Error('Linear did not return the project status.')
+  const url = typeof data.url === 'string' && isEvidenceUrl(data.url) ? httpUrl(data.url) : null
+  const path = url && /^\/([^/]+)\/project\/[^/]+(?:\/|$)/.exec(url.pathname)
+  if (url?.host !== 'linear.app' || !path || (workspaceSlug && path[1] !== workspaceSlug)) {
+    throw new Error('Linear did not return a verified project URL.')
+  }
+  return { project: item, url: url.href, description: description(data, 'project'), status }
+}
+
+export function milestones(data: Row): ProjectDetail['milestones'] {
+  if (!Array.isArray(data.milestones)) return null
+  const milestones: NonNullable<ProjectDetail['milestones']> = []
+  for (const row of data.milestones) {
+    if (!isRecord(row)) return null
+    const name = trimmedText(row.name)
+    if (!name) return null
+    milestones.push({ name, targetDate: trimmedText(row.targetDate), progress: trimmedText(row.progress) })
+  }
+  return milestones
+}
+
 /** Keep names and emails of other project members out of the renderer. */
 export function catalogProject(row: unknown, userId: string): Project {
   const item = project(row)
@@ -131,10 +156,10 @@ export function issue(row: unknown): Issue {
   }
 }
 
-/** An explicit null is an empty description. An omitted field is not evidence that the issue is empty. */
-export function description(data: Row): string {
+/** An explicit null verifies an empty description. Require the field on every read. */
+export function description(data: Row, kind: 'issue' | 'project' = 'issue'): string {
   if (data.description === null) return ''
-  if (typeof data.description !== 'string') throw new Error('Linear did not return the issue description.')
+  if (typeof data.description !== 'string') throw new Error(`Linear did not return the ${kind} description.`)
   return data.description
 }
 

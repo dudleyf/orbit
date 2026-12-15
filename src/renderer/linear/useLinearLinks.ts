@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Catalog, Issue, IssueMatch, LinkSnapshot, Read, Scope } from '../../shared/linear'
+import type { Catalog, Issue, IssueMatch, LinkSave, LinkSnapshot, Read, Scope } from '../../shared/linear'
 import { candidateMatches, isLinkRoot, linkCandidates, type Candidates, type LinkBook, type LinkEdit } from '../../shared/linearLinks'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import { discovery, read, resolver, withLaunchLinks, type Resolved } from './linkDiscovery'
@@ -19,13 +19,15 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
   accessLost: (error: Failure) => void) {
   const { catalog } = project
   const [snapshot, setSnapshot] = useState<(LinkSnapshot & { catalog: Catalog | null }) | null>(null)
+  const [verifiedProjects, setVerifiedProjects] = useState<Catalog | null>(null)
   const [editing, setEditing] = useState<OutsideRow | null>(null)
   const [checkingHome, setCheckingHome] = useState(false)
   const [error, setError] = useState<Failure | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const writing = useRef<Promise<Read<LinkBook>>>()
+  const writing = useRef<Promise<LinkSave>>()
   const generation = useRef(0)
+  const projectRead = useRef(0)
   const dormant = useRef<Catalog | null>(null)
   const currentScope = useRef<Scope>()
   const scope = snapshot?.scope
@@ -37,6 +39,7 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
     setError(failure)
     if (failure.kind !== 'transient') {
       setSnapshot(null)
+      setVerifiedProjects(null)
       setMatches(undefined)
       accessLost(failure)
     }
@@ -52,6 +55,7 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
     if (result.kind !== 'ok') return fail(result)
     if (at && !sameAccount(at, result.value.scope)) return fail({ kind: 'denied', message: 'The Linear account changed.' })
     setCheckingHome(false)
+    setVerifiedProjects(previous => previous && sameAccount(previous.scope, result.value.scope) ? previous : null)
     setSnapshot({ ...result.value, scope: { ...result.value.scope }, catalog: visible ? catalog : null })
   }, [bridge, fail, visible, catalog])
 
@@ -64,8 +68,10 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
     if (homeEditor) {
       void refresh()
     } else if (visible && (!catalog || catalog !== dormant.current)) {
-      if (!catalog) setSnapshot(null)
-      else if (!catalog.book) {
+      setVerifiedProjects(catalog)
+      if (!catalog) {
+        setSnapshot(null)
+      } else if (!catalog.book) {
         setSnapshot(null)
         if (needsBook) void refresh(catalog.scope)
       } else {
@@ -91,6 +97,20 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
     currentScope.current = active ? scope : undefined
     return () => { currentScope.current = undefined }
   }, [scope, active])
+  const loadProjects = useCallback(async (at: Scope): Promise<Read<Catalog>> => {
+    const request = projectRead.current
+    const result = await read(bridge.linear.catalog())
+    if (request !== projectRead.current) return stale
+    if (result.kind === 'ok' && !sameAccount(at, result.value.scope)) {
+      return { kind: 'denied', message: 'The Linear account changed.' }
+    }
+    return result
+  }, [bridge])
+  const rememberProjects = useCallback((verified: Catalog) => {
+    if (currentScope.current && sameAccount(currentScope.current, verified.scope)) setVerifiedProjects(verified)
+  }, [])
+  const projectCatalog = scope && verifiedProjects && sameAccount(scope, verifiedProjects.scope) ? verifiedProjects : null
+  const projectNames = useMemo(() => new Map(projectCatalog?.projects.map(({ id, name }) => [id, name])), [projectCatalog])
   const candidates = useMemo(() => active ? linkCandidates(rows, workspaceSlug) : new Map<string, Candidates>(),
     [rows, active, workspaceSlug])
   const currentCandidates = useRef(candidates)
@@ -121,7 +141,7 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
   const plan = useMemo(() => discovery(book, candidates, loaded, resolved, visible, editing?.cardKey, conflicts, labels),
     [book, candidates, loaded, resolved, visible, editing, conflicts, labels])
 
-  const write = useCallback(async (edits: LinkEdit[]): Promise<Read<LinkBook>> => {
+  const write = useCallback(async (edits: LinkEdit[]): Promise<LinkSave> => {
     if (!snapshot || currentScope.current !== snapshot.scope || writing.current) return stale
     const request = ++generation.current
     setSaving(true)
@@ -131,6 +151,14 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
     writing.current = undefined
     setSaving(false)
     if (request !== generation.current) return stale
+    if (result.kind === 'projectUnavailable') {
+      projectRead.current++
+      const missing = new Set(result.projectIds)
+      setVerifiedProjects(previous => previous && {
+        ...previous, projects: previous.projects.filter(project => !missing.has(project.id.toLowerCase())),
+      })
+      return result
+    }
     if (result.kind === 'transient' && result.candidateConflicts?.length) {
       const changed = new Set(result.candidateConflicts)
       setConflicts(previous => [...previous, ...edits.filter(edit => changed.has(edit.cardKey))])
@@ -165,7 +193,7 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
     return () => { current = false }
   }, [active, resolve, error, loading, saving, visible, project.loading, plan, resolved, remember, fail, write])
 
-  async function save(edit: Omit<LinkEdit, 'source' | 'candidate'>, selected: IssueMatch[] = []): Promise<Read<LinkBook>> {
+  async function save(edit: Omit<LinkEdit, 'source' | 'candidate'>, selected: IssueMatch[] = []): Promise<LinkSave> {
     // If inference was already committing, let this explicit choice replace that inference at its new revision.
     if (writing.current) {
       const request = generation.current
@@ -188,6 +216,7 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
 
   return {
     scope: editorScope, workspaceSlug, book, issues: plan.issues, homeLabels: labels, candidates, error, loading, saving, editing, save, accessLost: fail,
+    projectCatalog, projectNames, loadProjects, rememberProjects,
     openLinks: (row: OutsideRow) => {
       if (!isLinkRoot(row)) return
       setCheckingHome(!visible)

@@ -1,4 +1,4 @@
-import type { Issue } from '../../shared/linear'
+import type { Issue } from './linear'
 
 export type Counts = { working: number; waiting: number }
 export type TreeView = {

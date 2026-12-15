@@ -3,8 +3,8 @@ import type { ShellRun } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
-import type { Catalog, Issue, IssueMatch, Launch, Link, LinkSnapshot, Outcome, Preview, Read, Scope, Selection, Target } from './linear'
-import type { LinkBook, LinkEdit } from './linearLinks'
+import type { Catalog, Issue, IssueMatch, Launch, Link, LinkSave, LinkSnapshot, Outcome, Preview, ProjectLaunch, ProjectOutcome, ProjectPreview, Read, Scope, Selection, Target } from './linear'
+import type { LinkEdit } from './linearLinks'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
@@ -861,12 +861,14 @@ export interface OrbitBridge {
     catalog(): Promise<Read<Catalog>>
     links(scope?: Scope): Promise<Read<LinkSnapshot>>
     resolve(scope: Scope, ids: string[]): Promise<Read<IssueMatch[]>>
-    saveLinks(scope: Scope, edits: LinkEdit[]): Promise<Read<LinkBook>>
+    saveLinks(scope: Scope, edits: LinkEdit[]): Promise<LinkSave>
     lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
     issueProjects(scope: Scope, issueIds: string[]): Promise<Read<string[]>>
     issues(at: Selection): Promise<Read<Issue[]>>
     preview(at: Target): Promise<Read<Preview>>
+    projectPreview(at: Selection): Promise<Read<ProjectPreview>>
     start(request: Launch): Promise<Read<Outcome>>
+    startProject(request: ProjectLaunch): Promise<Read<ProjectOutcome>>
   }
   /** The Sites tab: the pages Chad's agents published, Claude artifacts and ChatGPT Sites, in one list. */
   sites: {

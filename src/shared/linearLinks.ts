@@ -1,4 +1,5 @@
-import { oneRowPerCard } from './board'
+import { isSessionCardKey, oneRowPerCard } from './board'
+import { isRecord, isUuid } from './guards'
 import type { Link } from './linear'
 import { familyMembers, sessionFamilies } from './outside'
 import { isTicketId, TICKET_ID } from './tickets'
@@ -10,8 +11,9 @@ export type Candidates = { automatic: Candidate | null; suggestions: Candidate[]
 
 export type LinkSource = 'launch' | 'manual' | Exclude<CandidateSource, 'created'>
 export type LinkEntry = {
-  /** Null is an explicit unlink, including when the session originally launched from an issue. */
+  /** A null issue primary leaves the card unlinked unless a direct project is set. */
   primary: string | null
+  directProjectId?: string
   related: string[]
   source: LinkSource
   startedAt: number
@@ -29,15 +31,47 @@ export type LinkVersion = {
   expectedRevision: number
   expectedLaunchRunId?: string
 }
-export type LinkEdit = Pick<LinkEntry, 'primary' | 'related'> & LinkVersion & {
+export type LinkEdit = Pick<LinkEntry, 'primary' | 'directProjectId' | 'related'> & LinkVersion & {
   cardKey: string
   source: Exclude<LinkSource, 'launch'>
   /** A precondition for inferred edits across IPC. Never stored with the association. */
   candidate?: Pick<Candidate, 'key' | 'scoped'>
 }
 
+/** Validate the same edit payload at the IPC boundary and in the fixture bridge. */
+export function validLinkEdits(edits: unknown): edits is LinkEdit[] {
+  return Array.isArray(edits) && edits.length > 0 && edits.length <= 250 && [...edits].every(validLinkEdit) &&
+    new Set(edits.map(edit => edit.cardKey)).size === edits.length
+}
+
+function validLinkEdit(edit: unknown): edit is LinkEdit {
+  if (!isRecord(edit)) return false
+  const { cardKey, primary, directProjectId, related, source, expectedRevision, expectedLaunchRunId, candidate } = edit
+  const manual = source === 'manual'
+  const hasProject = Object.hasOwn(edit, 'directProjectId')
+  const hasLaunch = Object.hasOwn(edit, 'expectedLaunchRunId')
+  if (hasProject && (!manual || primary !== null || !isUuid(directProjectId))) return false
+  if (hasLaunch && (!manual || !isUuid(expectedLaunchRunId))) return false
+  if (Object.keys(edit).length !== 5 + Number(!manual || hasLaunch) + Number(hasProject)) return false
+  if (!manual && (expectedRevision !== 0 || !isRecord(candidate) || Object.keys(candidate).length !== 2 ||
+    !isCandidateKey(candidate.key) || typeof candidate.scoped !== 'boolean')) return false
+  if (typeof cardKey !== 'string' || !isSessionCardKey(cardKey) ||
+    typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+    typeof source !== 'string' || !['manual', 'branch', 'worktree', 'message', 'title'].includes(source) ||
+    !Array.isArray(related) || ![...related].every(isUuid)) return false
+  const destination = hasProject ? directProjectId : primary
+  if (destination === null) return manual && !related.length
+  if (!isUuid(destination) || (!manual && related.length)) return false
+  return new Set([destination, ...related].map(id => id.toLowerCase())).size === related.length + 1
+}
+
 export function launchEntry(link: Link, revision = 0): LinkEntry {
-  return { primary: link.issueId, related: [], source: 'launch', startedAt: link.startedAt, revision, launchRunId: link.runId }
+  const { issueId, directProjectId, startedAt, runId } = link
+  return {
+    primary: issueId ?? null,
+    ...(directProjectId === undefined ? {} : { directProjectId }),
+    related: [], source: 'launch', startedAt, revision, launchRunId: runId,
+  }
 }
 
 export function versionMatches(entry: LinkEntry | undefined, expected: LinkVersion): boolean {
