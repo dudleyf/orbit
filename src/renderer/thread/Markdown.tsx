@@ -6,12 +6,13 @@ import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { parseOrbitUrl, type OrbitLink } from '../../shared/orbitLinks'
 import { basename } from '../../shared/text'
+import { linkKind } from '../../shared/urls'
 import { highlight } from './highlight'
 import { LocalImageRow } from './LocalImages'
 import { isOpenableHref, parseMarkdown } from './parseMarkdown'
 import type { Block, Inline } from './parseMarkdown'
 import shared from '../shared.module.css'
-import { OpenLink } from '../openExternal'
+import { OpenExternal, OpenLink } from '../openExternal'
 import { SessionNames, sessionLinkLabel } from '../sessionNames'
 import { useCopy } from '../state/useCopy'
 import styles from './Markdown.module.css'
@@ -26,15 +27,21 @@ export interface MarkdownProps {
   onRunCommand?: ((command: string) => void) | undefined
   /** A step's interim note: smaller and quieter than an answer. */
   compact?: boolean
+  /** Third-party text such as Linear issues may link to the web, never to files, sessions or commands. */
+  webOnly?: boolean
 }
 
 /** An agent's message as formatted text: its Markdown rendered as elements, never as HTML. */
-export const Markdown = memo(function Markdown({ text, onOpenLink, folder = null, onRunCommand, compact = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, onOpenLink, folder = null, onRunCommand, compact = false, webOnly = false }: MarkdownProps) {
   const blocks = useMemo(() => parseMarkdown(text), [text])
   const shellOpen = useContext(OpenLink)
+  const external = useContext(OpenExternal)
+  const links: Links = webOnly
+    ? { open: href => external(href), folder: null, webOnly }
+    : { open: onOpenLink ?? shellOpen, folder, webOnly }
   return (
     <div className={compact ? `${styles.markdown} ${styles.compact}` : styles.markdown}>
-      {renderBlocks(blocks, { links: { open: onOpenLink ?? shellOpen, folder }, run: onRunCommand })}
+      {renderBlocks(blocks, { links, run: webOnly ? undefined : onRunCommand })}
     </div>
   )
 })
@@ -43,6 +50,7 @@ export const Markdown = memo(function Markdown({ text, onOpenLink, folder = null
 interface Links {
   open: (href: string, folder: string | null) => void
   folder: string | null
+  webOnly: boolean
 }
 
 interface Ctx {
@@ -75,6 +83,7 @@ function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
   const { links, run } = ctx
   switch (b.t) {
     case 'p': {
+      if (links.webOnly) return <p key={key}>{renderInline(b.c, links)}</p>
       // A paragraph's local images (embedded, or linked by path) show as thumbnails under its words; an embedded one
       // leaves its place in the words, so a paragraph of images alone is the row.
       const images = localImages(b.c, links.folder)
@@ -234,7 +243,7 @@ function renderInline(nodes: Inline[], links: Links, rowed = false): ReactNode[]
       }
       case 'link':
         // A custom scheme, an in-page anchor or a relative path with no folder has nowhere to open: its text shows.
-        return isOpenableHref(n.href, links.folder !== null) ? (
+        return (links.webOnly ? linkKind(n.href) === 'web' : isOpenableHref(n.href, links.folder !== null)) ? (
           <a
             key={i}
             href={n.href}

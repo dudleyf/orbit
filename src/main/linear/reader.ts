@@ -13,6 +13,7 @@ export { LinearAccessError }
 export interface LinearReader {
   catalog(signal: AbortSignal): Promise<Catalog>
   lookup(scope: Scope, number: string, signal: AbortSignal): Promise<IssueMatch[]>
+  issueProjects(scope: Scope, issueIds: string[], signal: AbortSignal): Promise<string[]>
   issues(at: Selection, signal: AbortSignal): Promise<Issue[]>
   detail(at: Target, signal: AbortSignal): Promise<Detail>
 }
@@ -85,6 +86,23 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
       })
       return parse.distinct(rows.filter(row => row !== null))
     }),
+    // A run keeps its issue UUID through project moves. Resolve just the working issues in one connection.
+    issueProjects: (scope, issueIds, signal) => read(scope, signal, async call => {
+      const projects = new Set<string>()
+      const ids = [...new Set(issueIds)]
+      for (let i = 0; i < ids.length; i += 4) {
+        await Promise.all(ids.slice(i, i + 4).map(async id => {
+          const row = await call('linear.get_issue', { id, fields: ['uuid', 'projectId', 'archivedAt'] })
+          if (!isUuid(row.uuid) || row.uuid.toLowerCase() !== id || row.archivedAt === undefined) {
+            throw new Error('Could not verify a working session’s issue.')
+          }
+          if (row.archivedAt !== null) return
+          const project = parse.issueProject(row)
+          if (project) projects.add(project)
+        }))
+      }
+      return [...projects]
+    }),
     issues: (at, signal) => read(at, signal, async call => {
       if (!isUuid(at.projectId)) throw new Error('Invalid Linear project.')
       const args = { project: at.projectId, fields: ISSUE_FIELDS, includeArchived: false }
@@ -105,7 +123,7 @@ async function assignedProjects(call: Call, signal: AbortSignal): Promise<Set<st
       const result = await call('linear.list_issues', {
         assignee: 'me', fields: ['projectId'], includeArchived: false, limit: 250, ...(cursor && { cursor }),
       })
-      return parse.page(result, 'issues', parse.assignedProject)
+      return parse.page(result, 'issues', parse.issueProject)
     }))
   } catch (error) {
     signal.throwIfAborted()

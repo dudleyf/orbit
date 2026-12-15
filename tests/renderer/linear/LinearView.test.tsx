@@ -21,10 +21,11 @@ const rowA = issue(a, 10)
 const rowB = issue(b, 20)
 const bridgeFor = (issues: Issue[] = [rowA, rowB]) => createFixtureBridge({ linear: { catalog: catalog(), issues, details: [] } })
 
-function Page({ bridge, visible = true }: { bridge: OrbitBridge; visible?: boolean }) {
+function Page({ bridge, visible = true, working = [] }: { bridge: OrbitBridge; visible?: boolean; working?: string[] }) {
   const state = useLinearProject(bridge, visible)
   return visible ? <OpenExternal.Provider value={bridge.openExternal}><LinearView state={state}
-    sessions={{ activity: new Map(), byIssue: new Map() }} now={Date.now()} onView={() => {}} /></OpenExternal.Provider> : null
+    sessions={{ activity: new Map(), byIssue: new Map(), workingIssues: new Set(working) }}
+    now={Date.now()} onView={() => {}} /></OpenExternal.Provider> : null
 }
 
 const project = () => screen.getByRole('combobox', { name: 'Project' })
@@ -43,6 +44,7 @@ describe('Project picker', () => {
   const type = (value: string) => fireEvent.change(project(), { target: { value } })
   const press = (key: string) => fireEvent.keyDown(project(), { key })
   const mine = () => screen.getByRole('checkbox', { name: 'My projects' })
+  const working = () => screen.getByRole('checkbox', { name: 'Working sessions' })
   const start = async (bridge: OrbitBridge) => {
     vi.useFakeTimers()
     render(<Page bridge={bridge} />)
@@ -50,6 +52,73 @@ describe('Project picker', () => {
     act(() => project().focus())
   }
   const settle = () => act(async () => vi.advanceTimersByTimeAsync(350))
+
+  it('filters projects and issue matches by live work, combines filters and leaves the open project alone', async () => {
+    const bridge = bridgeFor()
+    const resolve = vi.spyOn(bridge.linear, 'issueProjects')
+    const view = render(<Page bridge={bridge} working={[rowB.id]} />)
+    await choose('A')
+    expect(resolve).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(working()) })
+    expect(resolve).toHaveBeenCalledWith(scope, [rowB.id])
+    expect(screen.getByRole('option', { name: 'B' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'A' })).toBeNull()
+    await act(async () => { fireEvent.click(mine()) })
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(screen.getByText(/No matches in My projects with working sessions/)).toBeVisible()
+    view.rerender(<Page bridge={bridge} working={[rowA.id, rowB.id]} />)
+    expect(screen.getByRole('option', { name: 'A' })).toBeVisible()
+    expect(resolve).toHaveBeenCalledOnce()
+    vi.useFakeTimers()
+    type('ENG-20')
+    await settle()
+    expect(screen.queryByRole('option')).toBeNull()
+    await act(async () => { fireEvent.click(mine()) })
+    expect(screen.getByRole('option', { name: /ENG-20/ })).toBeVisible()
+    view.rerender(<Page bridge={bridge} />)
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(screen.getByText(/No projects with working sessions/)).toBeVisible()
+    expect(screen.getByText('Only in A')).toBeVisible()
+    expect(resolve).toHaveBeenCalledOnce()
+    press('Escape')
+    expect(project()).toHaveValue('A')
+  })
+
+  it('waits for working projects on quick Enter and reports a failed lookup without hiding the open project', async () => {
+    const bridge = bridgeFor()
+    const pending = deferred<Read<string[]>>()
+    vi.spyOn(bridge.linear, 'issueProjects').mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ kind: 'transient', message: 'Try again' })
+    render(<Page bridge={bridge} working={[rowA.id, rowB.id]} />)
+    await screen.findByRole('combobox', { name: 'Project' })
+    await act(async () => { fireEvent.click(working()) })
+    type('B')
+    press('Enter')
+    await act(async () => pending.resolve({ kind: 'ok', value: [b.id] }))
+    expect(project()).toHaveValue('B')
+    await act(async () => { project().focus() })
+    expect(screen.getByText(/Could not check all working sessions/)).toBeVisible()
+    expect(screen.getByRole('option', { name: 'B' })).toBeVisible()
+    expect(screen.getByText('Only in B')).toBeVisible()
+  })
+
+  it('ignores late working project results and restores the filter only for the same account', async () => {
+    const bridge = bridgeFor()
+    await bridge.settings.set('linear.' + scope.workspaceId + '.' + scope.userId + '.working', 'true')
+    const pending = deferred<Read<string[]>>()
+    vi.spyOn(bridge.linear, 'issueProjects').mockReturnValueOnce(pending.promise)
+    const view = render(<Page bridge={bridge} working={[rowB.id]} />)
+    expect(await screen.findByRole('checkbox', { name: 'Working sessions' })).toBeChecked()
+    act(() => project().focus())
+    expect(screen.getByRole('listbox')).toHaveAttribute('aria-busy', 'true')
+    await act(async () => { view.rerender(<Page bridge={bridge} working={[rowA.id]} />) })
+    await act(async () => pending.resolve({ kind: 'ok', value: [b.id] }))
+    expect(screen.getByRole('option', { name: 'A' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'B' })).toBeNull()
+    vi.spyOn(bridge.linear, 'catalog').mockResolvedValueOnce({ kind: 'ok', value: catalog({ ...scope, userId: uuid(33) }) })
+    await click('Refresh')
+    expect(working()).not.toBeChecked()
+  })
 
   it('filters by name and project key locally, with keyboard selection, clearing and cancellation', async () => {
     const bridge = bridgeFor()
@@ -255,6 +324,30 @@ describe('Linear project', () => {
     expect(screen.queryByText('Only in B')).toBeNull()
     fireEvent.focus(project())
     expect(screen.queryByRole('option', { name: 'B' })).toBeNull()
+  })
+
+  it('formats Linear descriptions and comments, allowing only web links from issue text', async () => {
+    const seed = sampleSeed()
+    const detail = seed.linear!.details.find(d => d.issue.key === 'ENG-10')!
+    detail.description = '## Rollout\n\n- Migrate **weekly** first\n- Check `report.ts`\n\n[Guide](https://example.com/guide)'
+    detail.comments[0].body = 'Try *staging* and [local](/tmp/report.ts) ![preview](/tmp/img.png)\n\n```sh\npwd\n```'
+    const bridge = createFixtureBridge(seed)
+    const open = vi.spyOn(bridge, 'openExternal').mockResolvedValue(undefined)
+    render(<Page bridge={bridge} />)
+    await choose('Reporting infrastructure')
+    await click('Expand ENG-8')
+    await click('Migrate endpoints')
+    const panel = screen.getByRole('region', { name: 'Details for ENG-10' })
+    expect(screen.getByRole('heading', { name: 'Rollout' })).toBeVisible()
+    expect(panel.querySelector('li strong')).toHaveTextContent('weekly')
+    expect(panel.querySelector('li code')).toHaveTextContent('report.ts')
+    expect(panel.querySelector('em')).toHaveTextContent('staging')
+    expect(panel.querySelector('pre')).toHaveTextContent('pwd')
+    expect(panel.querySelector('img')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Run command' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'local' })).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: 'Guide' }))
+    expect(open).toHaveBeenCalledWith('https://example.com/guide')
   })
 
   it('opens details on demand, links externally, and never reuses a preview after changing issue, project or account', async () => {

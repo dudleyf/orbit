@@ -1149,12 +1149,23 @@ export function registerIpc(
     if (args.length) throw new Error('Invalid Linear catalog request')
     return linear?.catalog() ?? noLinear
   })
-  handle('orbit:linear:lookup', (_e, scope: unknown, number: unknown, ...args: unknown[]) => {
-    if (args.length || !isRecord(scope) || Object.keys(scope).length !== 2 ||
-        !isUuid(scope.workspaceId) || !isUuid(scope.userId) || !isIssueNumber(number)) {
-      throw new Error('Invalid Linear issue number or account')
+  function linearScope(scope: unknown) {
+    if (!isRecord(scope) || Object.keys(scope).length !== 2 || !isUuid(scope.workspaceId) || !isUuid(scope.userId)) {
+      throw new Error('Invalid Linear account')
     }
-    return linear?.lookup({ workspaceId: scope.workspaceId, userId: scope.userId }, number) ?? noLinear
+    return { workspaceId: scope.workspaceId, userId: scope.userId }
+  }
+  handle('orbit:linear:lookup', (_e, scope: unknown, number: unknown, ...args: unknown[]) => {
+    if (args.length || !isIssueNumber(number)) throw new Error('Invalid Linear issue number')
+    const account = linearScope(scope)
+    return linear?.lookup(account, number) ?? noLinear
+  })
+  handle('orbit:linear:issueProjects', (_e, scope: unknown, ids: unknown, ...args: unknown[]) => {
+    if (args.length || !Array.isArray(ids) || !ids.length || ids.length > 250 || ![...ids].every(isUuid)) {
+      throw new Error('Invalid Linear issue IDs')
+    }
+    const account = linearScope(scope)
+    return linear?.issueProjects(account, ids) ?? noLinear
   })
   handle('orbit:linear:issues', (_e, at: unknown, ...args: unknown[]) => {
     if (args.length || !isRecord(at) || Object.keys(at).length !== 3) throw new Error('Invalid Linear project')

@@ -87,7 +87,7 @@ describe('Start a session in Linear', () => {
     expect(session.thread?.items[0]).toMatchObject({ text: '/model\n\n' + preview.body, files: ['report.txt'] })
     expect(screen.getByRole('tab', { name: 'Linear' })).toHaveAttribute('aria-selected', 'true')
     expect(homeStart).not.toHaveBeenCalled()
-    expect(await screen.findByText(/Working/)).toBeVisible()
+    expect(await screen.findByText('Working')).toBeVisible()
     await open()
     expect(box()).toHaveValue('')
     expect(attachedFiles()).toEqual([])

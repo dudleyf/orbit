@@ -5,7 +5,12 @@ import type { BoardLayout, OutsideRow } from '../../shared/types'
 import type { Counts } from './tree'
 
 type Cards = { live: SessionFamily[]; idle: SessionFamily[]; earlier: OutsideRow[] }
-export type IssueSessions = { activity: Map<string, Counts>; byIssue: Map<string, Cards> }
+export type IssueSessions = {
+  activity: Map<string, Counts>
+  byIssue: Map<string, Cards>
+  /** Across the signed-in workspace, including before a project is chosen. */
+  workingIssues: Set<string>
+}
 
 function launchOrder(a: OutsideRow, b: OutsideRow): number {
   return a.linear!.startedAt - b.linear!.startedAt || a.id.localeCompare(b.id)
@@ -47,20 +52,23 @@ function linkedFamilies(roots: OutsideRow[], rows: OutsideRow[], layout: BoardLa
 export function issueSessions(scope: Scope, issues: Issue[], rows: OutsideRow[], layout: BoardLayout, now: number): IssueSessions {
   const activity = new Map<string, Counts>()
   const byIssue = new Map<string, Cards>()
+  const workingIssues = new Set<string>()
   const issueIds = new Set(issues.map(issue => issue.id))
   const retained = oneRowPerCard(rows)
   const roots = retained.filter(({ parentId, linear }) =>
-    !parentId && linear && linear.workspaceId === scope.workspaceId && linear.userId === scope.userId && issueIds.has(linear.issueId)
+    !parentId && linear && linear.workspaceId === scope.workspaceId && linear.userId === scope.userId
   ).sort(launchOrder)
-  if (!roots.length) return { activity, byIssue }
+  if (!roots.length) return { activity, byIssue, workingIssues }
   const families = linkedFamilies(roots, retained, layout, now)
 
   // Start from retained roots so a family missing from Home still has exactly one entry in Earlier sessions.
   for (const row of roots) {
     const id = row.linear!.issueId
+    const family = families.get(row.id)
+    if (family?.placement.column === 'working' && !family.placement.done) workingIssues.add(id)
+    if (!issueIds.has(id)) continue
     const cards = byIssue.get(id) ?? { live: [], idle: [], earlier: [] }
     byIssue.set(id, cards)
-    const family = families.get(row.id)
     if (!family || family.placement.done || family.placement.column === 'previous') {
       cards.earlier.push(row)
     } else if (family.placement.column === 'recent') {
@@ -73,5 +81,5 @@ export function issueSessions(scope: Scope, issues: Issue[], rows: OutsideRow[],
       activity.set(id, counts)
     }
   }
-  return { activity, byIssue }
+  return { activity, byIssue, workingIssues }
 }

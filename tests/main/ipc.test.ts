@@ -106,10 +106,10 @@ describe('registerIpc before the launch check finishes', () => {
 
   it('Linear reads wait for readiness and reject malformed or extra arguments before any reader runs', async () => {
     const ready = deferred()
-    const linear = { catalog: vi.fn(), lookup: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn() }
+    const linear = { catalog: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn() }
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: ready.promise, linear })
     expect([...handlers.keys()].filter(k => k.startsWith('orbit:linear:')).sort()).toEqual([
-      'orbit:linear:catalog', 'orbit:linear:issues', 'orbit:linear:lookup', 'orbit:linear:preview', 'orbit:linear:start',
+      'orbit:linear:catalog', 'orbit:linear:issueProjects', 'orbit:linear:issues', 'orbit:linear:lookup', 'orbit:linear:preview', 'orbit:linear:start',
     ])
     const catalog = call('orbit:linear:catalog')
     await Promise.resolve()
@@ -124,6 +124,12 @@ describe('registerIpc before the launch check finishes', () => {
     expect(linear.lookup).not.toHaveBeenCalled()
     await call('orbit:linear:lookup', scope, 'ENG-10')
     expect(linear.lookup).toHaveBeenCalledWith(scope, 'ENG-10')
+    for (const args of [[null, [target.issueId]], [project, [target.issueId]], [scope, '10'], [scope, ['ENG-1']], [scope, []], [scope, [target.issueId], {}]]) {
+      await expect(call('orbit:linear:issueProjects', ...args)).rejects.toThrow(/Invalid/)
+    }
+    expect(linear.issueProjects).not.toHaveBeenCalled()
+    await call('orbit:linear:issueProjects', scope, [target.issueId])
+    expect(linear.issueProjects).toHaveBeenCalledWith(scope, [target.issueId])
     for (const bad of [null, { ...project, workspaceId: 3 }, { ...project, userId: '' }, { ...project, projectId: 'P-1' }, target]) {
       await expect(call('orbit:linear:issues', bad)).rejects.toThrow(/Invalid/)
     }
@@ -150,7 +156,7 @@ describe('registerIpc before the launch check finishes', () => {
       project: { id: project.projectId, key: 'P-1', name: 'Example' },
       description: 'Fresh description', parents: [], parentSummary: '', missing: [], links: [], blockers: [], comments: [], moreComments: false,
     }))
-    const linear = createBrowser({ catalog: async () => ({ scope, projects: [] }), lookup: async () => [], issues: async () => [], detail })
+    const linear = createBrowser({ catalog: async () => ({ scope, projects: [] }), lookup: async () => [], issueProjects: async () => [], issues: async () => [], detail })
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, { agents: AGENTS, linear })
     const result = await linear.preview(target)
@@ -201,6 +207,7 @@ describe('registerIpc before the launch check finishes', () => {
     const reader = {
       catalog: vi.fn(async () => ({ scope, projects: [moved] })),
       lookup: vi.fn(async () => []),
+      issueProjects: vi.fn(async () => []),
       issues: vi.fn(async () => []),
       detail: vi.fn(async () => ({
         issue, project: moved, description: 'First description', parents: [], parentSummary: '', missing: [],

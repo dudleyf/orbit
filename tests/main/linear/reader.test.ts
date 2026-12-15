@@ -58,6 +58,26 @@ function fake(answers: Record<string, (args: Args) => unknown> = {}, status: Arg
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('Linear through Codex', () => {
+  it('resolves only linked issues to current projects in one scoped read, skipping archived or unassigned issues', async () => {
+    const { reader, calls, close } = fake({
+      'linear.get_issue': ({ id }) => json({
+        uuid: id, archivedAt: id === parentUuid ? '2026-12-12' : null, projectId: id === otherId ? null : projectId,
+      }),
+    })
+    expect(await reader.issueProjects(scope, [childUuid, parentUuid, otherId, childUuid], signal)).toEqual([projectId])
+    expect(calls['linear.get_issue']).toHaveLength(3)
+    expect(calls['linear.get_issue'][0]).toEqual({ id: childUuid, fields: ['uuid', 'projectId', 'archivedAt'] })
+    expect(calls['linear.list_issues']).toBeUndefined()
+    expect(close).toHaveBeenCalledOnce()
+    await expect(reader.issueProjects({ ...scope, userId: otherId }, [childUuid], signal)).rejects.toMatchObject({ kind: 'denied' })
+    expect(calls['linear.get_issue']).toHaveLength(3)
+  })
+
+  it('refuses a working project returned for a different issue', async () => {
+    const { reader } = fake({ 'linear.get_issue': () => json(parent) })
+    await expect(reader.issueProjects(scope, [childUuid], signal)).rejects.toThrow(/issue/)
+  })
+
   it('uses only the locked-down read-only thread and pages the catalog under the connected identity', async () => {
     const { reader, calls, rpc, close } = fake({
       'linear.list_projects': ({ cursor }) => cursor

@@ -82,9 +82,9 @@ export function catalogProject(row: unknown, userId: string): Project {
   return { ...item, mine: me(row.lead) || row.members.some(me) }
 }
 
-export function assignedProject(row: unknown): string | null {
+export function issueProject(row: unknown): string | null {
   if (isRecord(row) && row.projectId === null) return null
-  if (!isRecord(row) || !isUuid(row.projectId)) throw new Error('Could not verify an assigned issue’s project.')
+  if (!isRecord(row) || !isUuid(row.projectId)) throw new Error('Could not verify the issue’s project.')
   return row.projectId.toLowerCase()
 }
 

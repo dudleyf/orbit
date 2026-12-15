@@ -25,8 +25,10 @@ type Snapshot = {
 export interface LinearState extends Snapshot {
   select(projectId: string, issue?: IssueMatch): void
   lookup: OrbitBridge['linear']['lookup']
+  issueProjects: OrbitBridge['linear']['issueProjects']
   mine: boolean
-  toggleMine(): void
+  working: boolean
+  toggleFilter(name: 'mine' | 'working'): void
   refresh(): void
   inspect(target: Target): void
   openDraft(target: Target): void
@@ -120,8 +122,9 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
   const drafts = useDrafts()
   const [uncertain, setUncertain] = useState<Record<string, Uncertain>>({})
   const [settingsError, setSettingsError] = useState(false)
-  const [filter, setFilter] = useState<{ account: string; mine: boolean }>()
+  const [filter, setFilter] = useState<{ account: string; mine: boolean; working: boolean }>()
   const lookup = useCallback((scope: Scope, number: string) => read(bridge.linear.lookup(scope, number)), [bridge])
+  const issueProjects = useCallback((scope: Scope, ids: string[]) => read(bridge.linear.issueProjects(scope, ids)), [bridge])
   const selected = useRef<Selection | null>(null)
   const generation = useRef(0)
   const following = useRef<number>()
@@ -175,9 +178,9 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     const catalog = result.value
     const key = accountKey(catalog.scope)
     if (!choice?.catalog) {
-      const mine = await get(key + '.mine')
+      const [mine, working] = await Promise.all([get(key + '.mine'), get(key + '.working')])
       if (!current()) return
-      setFilter(old => old?.account === key ? old : { account: key, mine: mine === 'true' })
+      setFilter(old => old?.account === key ? old : { account: key, mine: mine === 'true', working: working === 'true' })
     }
     if (choice?.follow && (accountKey(choice.follow.target) !== key || !catalog.projects.some(p => p.id === choice.projectId))) {
       return fail({ kind: 'denied', message: 'The destination project is no longer accessible.' })
@@ -323,12 +326,13 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
 
   const account = state.catalog && accountKey(state.catalog.scope)
   const mine = filter?.account === account && filter.mine
+  const working = filter?.account === account && filter.working
   return {
-    ...state, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, mine,
-    toggleMine: () => {
-      if (!account) return
-      setFilter({ account, mine: !mine })
-      save(account + '.mine', String(!mine))
+    ...state, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, issueProjects, mine, working,
+    toggleFilter: name => {
+      if (!account || filter?.account !== account) return
+      setFilter({ ...filter, [name]: !filter[name] })
+      save(account + '.' + name, String(!filter[name]))
     },
     openDraft: target => {
       if (!selection || accountKey(selection) !== accountKey(target)) return

@@ -1730,6 +1730,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return { kind: 'ok', value: linear.issues.filter(issue => matchesNumber(issue.key, number))
           .map(({ id, key, title, projectId }) => ({ id, key, title, projectId })) }
       },
+      issueProjects: async (scope, ids) => {
+        if (!linear) return disconnected
+        if (scope.workspaceId !== linear.catalog.scope.workspaceId || scope.userId !== linear.catalog.scope.userId) return denied
+        return { kind: 'ok', value: [...new Set(linear.issues.filter(issue => ids.includes(issue.id)).map(issue => issue.projectId))] }
+      },
       issues: async at => {
         if (!linear) return disconnected
         if (!canRead(at)) return denied

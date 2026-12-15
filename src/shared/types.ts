@@ -856,6 +856,7 @@ export interface OrbitBridge {
   linear: {
     catalog(): Promise<Read<Catalog>>
     lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
+    issueProjects(scope: Scope, issueIds: string[]): Promise<Read<string[]>>
     issues(at: Selection): Promise<Read<Issue[]>>
     preview(at: Target): Promise<Read<Preview>>
     start(request: Launch): Promise<Read<Outcome>>

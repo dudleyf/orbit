@@ -1,6 +1,6 @@
 import { Button, InputControlItem, Search, Text, VisuallyHidden } from '@orbit/design-system'
-import { ChevronDown, ChevronRight, Plus, RefreshCw, X } from 'lucide-react'
-import { useContext, useEffect, useLayoutEffect, useMemo, useState, type JSX } from 'react'
+import { ChevronDown, ChevronRight, ChevronUp, Plus, RefreshCw, X } from 'lucide-react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react'
 import type { Detail } from '../../shared/linear'
 import { activityAt, familyOpens, rowTitle, sessionPlacement } from '../../shared/outside'
 import { formatWhen } from '../../shared/status'
@@ -10,6 +10,7 @@ import { FoldedRows, FoldToggle, SessionCard, SessionRow, SideRows, sideCount } 
 import { ticketLook } from '../board/TicketChip'
 import { PROVIDER_LABEL } from '../composer/send'
 import { OpenExternal } from '../openExternal'
+import { Markdown } from '../thread/Markdown'
 import { ProjectPicker } from './ProjectPicker'
 import { visibleSessions, type IssueSessions } from './sessions'
 import { projectTree, type Projection } from './tree'
@@ -38,7 +39,8 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
           {catalog?.projects.length ? (
             <>
               <VisuallyHidden role="heading" aria-level={1}>Linear</VisuallyHidden>
-              <ProjectPicker key={catalog.scope.workspaceId + catalog.scope.userId} catalog={catalog} state={state} />
+              <ProjectPicker key={catalog.scope.workspaceId + catalog.scope.userId} catalog={catalog}
+                state={state} workingIssues={sessions.workingIssues} />
             </>
           ) : <Text as="h1" variant="heading-h3">Linear</Text>}
           <Button hierarchy="ghost" size="xs" disabled={loading} onClick={state.refresh}
@@ -185,20 +187,51 @@ function EarlierSessions({ rows, now, onView }: { rows: OutsideRow[] } & Pick<Mo
 }
 
 function IssueDetail({ detail }: { detail: Detail }) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  useLayoutEffect(() => {
+    const el = viewport.current!
+    if (expanded) return
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight)
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    observer.observe(el.firstElementChild!)
+    measure()
+    return () => observer.disconnect()
+  }, [expanded])
+  return (
+    <>
+      <div ref={viewport} className={expanded ? undefined : styles.preview} tabIndex={!expanded && overflows ? 0 : undefined}>
+        <div className={styles.content}>
+          <Markdown webOnly text={detail.description || 'No description.'} />
+          <IssueDiscussion detail={detail} />
+        </div>
+      </div>
+      {overflows && (
+        <Button hierarchy="link" size="xs" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          startIcon={expanded ? <ChevronUp /> : <ChevronDown />}>
+          {expanded ? 'Show less' : 'Show full issue'}
+        </Button>
+      )}
+    </>
+  )
+}
+
+function IssueDiscussion({ detail }: { detail: Detail }) {
   const open = useContext(OpenExternal)
   return (
     <>
-      <Text variant="body-sm" tone="secondary" className={styles.copy}>{detail.description || 'No description.'}</Text>
       {detail.missing.length > 0 && <Text variant="body-xs" tone="system-warning">Unavailable from Linear · {detail.missing.join(', ')}</Text>}
       {detail.blockers.length > 0 && <Text variant="body-sm">Blocked by {detail.blockers.join(', ')}</Text>}
       {detail.links.map(url => (
         <Text as="button" key={url} variant="body-sm" tone="accent-blue" className={styles.link} onClick={() => open(url)}>{url}</Text>
       ))}
-      {detail.comments.length > 0 && <Text as="h2" variant="body-emphasis-sm">Recent comments</Text>}
+      {detail.comments.length > 0 && <Text as="h2" variant="body-emphasis-sm" className={styles.comments}>Recent comments</Text>}
       {detail.comments.map(({ author, createdAt, body }, index) => (
         <div key={index}>
           <Text variant="body-xs" tone="tertiary">{author} · <time dateTime={createdAt}>{formatWhen(createdAt, Date.now())}</time></Text>
-          <Text variant="body-sm" tone="secondary" className={styles.copy}>{body}</Text>
+          <Markdown webOnly text={body} />
         </div>
       ))}
       {detail.moreComments && (

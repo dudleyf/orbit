@@ -24,6 +24,25 @@ const linked = (id: string, fields: Partial<OutsideRow> = {}, link: Partial<Link
 const project = (rows: OutsideRow[], issues = [issue]) => issueSessions(scope, issues, rows, EMPTY_LAYOUT, now)
 
 describe('issueSessions', () => {
+  it('finds working issues across projects even before choosing one, using the same family status as the cards', () => {
+    const rows = [
+      linked('idle'),
+      linked('waiting', waiting),
+      linked('other', working, { userId: 'elsewhere' }),
+      linked('parent', {}, { issueId: 'remote' }),
+      row('worker', { parentId: 'parent', ...working }),
+      linked('second', working, { issueId: 'remote' }),
+      row('mention', { ...working, title: 'ENG-1' }),
+    ]
+    expect(project(rows, []).workingIssues).toEqual(new Set(['remote']))
+    const selected = project(rows)
+    expect(selected.workingIssues).toEqual(new Set(['remote']))
+    expect(selected.byIssue.has('remote')).toBe(false)
+    expect(selected.activity.get(issueId)).toEqual({ waiting: 1, working: 0 })
+    expect(project(rows.slice(0, 5)).workingIssues).toEqual(new Set(['remote']))
+    expect(project(rows.slice(0, 4)).workingIssues.size).toBe(0)
+  })
+
   it('counts one waiting family and one separate worker across providers, keeping the run over its native row', () => {
     const parent = linked('parent', working, { startedAt: now - 1 })
     const native = row('native', { kind: 'outside', cardKey: parent.cardKey })

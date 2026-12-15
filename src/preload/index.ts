@@ -160,6 +160,7 @@ const orbit: OrbitBridge = {
   linear: {
     catalog: () => ipcRenderer.invoke('orbit:linear:catalog'),
     lookup: (scope, number) => ipcRenderer.invoke('orbit:linear:lookup', scope, number),
+    issueProjects: (scope, issueIds) => ipcRenderer.invoke('orbit:linear:issueProjects', scope, issueIds),
     issues: (at) => ipcRenderer.invoke('orbit:linear:issues', at),
     preview: (at) => ipcRenderer.invoke('orbit:linear:preview', at),
     start: (request) => ipcRenderer.invoke('orbit:linear:start', request),

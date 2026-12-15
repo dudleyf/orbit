@@ -347,10 +347,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }
   const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear)
   // Start from all retained rows, including sessions too old for Home.
-  const linked = useMemo<IssueSessions>(() => view.kind === 'linear' && linear.selection
-    ? issueSessions(linear.selection, linear.issues, boardRows, orbit.boardLayout, now)
-    : { activity: new Map(), byIssue: new Map() },
-  [view.kind, linear.selection, linear.issues, boardRows, orbit.boardLayout, now])
+  const linked = useMemo<IssueSessions>(() => view.kind === 'linear' && linear.catalog
+    ? issueSessions(linear.catalog.scope, linear.issues, boardRows, orbit.boardLayout, now)
+    : { activity: new Map(), byIssue: new Map(), workingIssues: new Set() },
+  [view.kind, linear.catalog, linear.issues, boardRows, orbit.boardLayout, now])
   const openLinearSession = (row: OutsideRow) => {
     const cards = [...linked.byIssue.values()].flatMap(bucket => [...bucket.live, ...bucket.idle])
     const card = familyOf(cards, row.id)
