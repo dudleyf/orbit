@@ -1,18 +1,18 @@
 import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { Bot, Globe, House, ListTodo, MoonStar, type LucideIcon } from 'lucide-react'
+import { Bot, Globe, House, ListTree, ListTodo, MoonStar, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './NavTabs.module.css'
-import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
+import { AGENTS, BOARD, FOR_YOU, LINEAR, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { FoldButton } from '../board/status'
 import { RailEdge } from './RailEdge'
 import { RAIL_DEFAULT, RAIL_ICONS } from './railSize'
 
 export interface NavTabsProps {
-  /** What is showing: the board, Tasks, Agents, Sites or Shifts; null lights no tab (Settings covers the view). */
+  /** What is showing: the board, Linear, Tasks, Agents, Sites or Shifts; null lights no tab (Settings covers the view). */
   view: View | null
   layout: Layout
   /**
@@ -44,12 +44,13 @@ export interface NavTabsProps {
 }
 
 /**
- * The tabs, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
+ * The tabs, in order, in the rail and the strip alike: the board, Linear, Tasks' todos (with its count of due
  * follow-ups), Agents (what runs without Chad), Sites (the pages his agents published), and Shifts (work queued to run
  * later as ordinary sessions, read back in a morning brief).
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
+  { view: LINEAR, name: 'Linear', Icon: ListTree },
   { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: AGENTS, name: 'Agents', Icon: Bot },
   { view: SITES, name: 'Sites', Icon: Globe },
@@ -236,7 +237,7 @@ function StripTitle({ title, tickets }: { title: string; tickets?: LinearTicket[
 }
 
 /**
- * Home's, Tasks', Agents', Sites' or Shifts' name, or its icon with the name kept for screen readers; its count after it when
+ * Home's, Linear's, Tasks', Agents', Sites' or Shifts' name, or its icon with the name kept for screen readers; its count after it when
  * above zero (Tasks' due and overdue follow-ups, Agents' running count). The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
  * heavier only when chosen.
  */

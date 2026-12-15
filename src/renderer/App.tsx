@@ -15,13 +15,17 @@ import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import { boardCardKey, boardFamilies, groupCardKey, pinnedOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
-import { familyMembers, familyOf, rowTitle, sideSessionsUnder } from '../shared/outside'
+import { familyMembers, familyOf, rowTitle, sessionPlacement, sideSessionsUnder } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
 import { liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
 import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
+import { IssueComposer } from './linear/IssueComposer'
+import { LinearView } from './linear/LinearView'
+import { issueSessions, type IssueSessions } from './linear/sessions'
+import { useLinearProject } from './linear/useLinearProject'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchBar } from './search/Search'
@@ -54,7 +58,7 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
-import { BOARD, hasComposer, sessionView, shiftRunView, SHIFTS, viewFromKey, viewKey } from './views'
+import { BOARD, LINEAR, hasComposer, sessionView, shiftRunView, SHIFTS, viewFromKey, viewKey, type View } from './views'
 import { inertWhen } from './inert'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import styles from './App.module.css'
@@ -235,17 +239,24 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // and every shift item at work. Read on every view, for the tab's count: those and the standing agents running live.
   const running = useMemo(() => [...runningNow(boardRows, now), ...shiftWorkers(boardRows, shifts?.active ?? [])], [boardRows, now, shifts])
   const agentsCount = running.length + liveRunningAgents(orbit.standing, running)
+  const [openedFrom, setOpenedFrom] = useState<{ sessionId: string; destination: View; retained?: string[] } | null>(null)
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   /** Opens a board row's thread (a card, its tab, or a row in its side-session list). */
   const viewRow = (row: Pick<OutsideRow, 'kind' | 'id'>) => void orbit.viewSession({ type: row.kind, id: row.id })
   // A session just started from a card's thread view, until the board lists it: the card's tabs show it as pending.
   const [joining, setJoining] = useState<{ id: string; top: string; title: string } | null>(null)
+  const retained = openedFrom?.retained
   const { family, pending } = useMemo(() => {
-    const own = viewedId ? familyOf(families, viewedId) : null
+    // Keep the Linear card's aged ancestors in this thread even after its last waiting child finishes.
+    // Only the thread uses this placement. Home and the pinned tabs still use the actual board layout.
+    const available = retained?.length
+      ? boardFamilies(boardRows, { ...orbit.boardLayout, pinned: [...orbit.boardLayout.pinned, ...retained] }, now)
+      : families
+    const own = viewedId ? familyOf(available, viewedId) : null
     if (own || !joining || joining.id !== viewedId) return { family: own, pending: null }
-    return { family: familyOf(families, joining.top), pending: { id: joining.id, title: joining.title } }
-  }, [families, viewedId, joining])
+    return { family: familyOf(available, joining.top), pending: { id: joining.id, title: joining.title } }
+  }, [families, viewedId, joining, retained, boardRows, orbit.boardLayout, now])
   // The open session's title for the top strip, as its tab names it: from every tracked session (one gone quiet off the
   // board too), or the prompt of one just started that is not listed yet.
   const viewedRow = useMemo(() => (viewedId ? boardRows.find((r) => r.id === viewedId) : undefined), [boardRows, viewedId])
@@ -322,20 +333,30 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     setSettingsSection(null)
     void orbit.select(shiftRunView(shiftRunId))
   }
-  // The run whose brief opened the session on screen (an item's own). Its thread's Back returns to that brief while the
-  // view stays on that session's card, its family tabs included; any other view drops it.
-  const [openedFrom, setOpenedFrom] = useState<{ shiftRunId: string; sessionId: string } | null>(null)
-  const backToShift =
-    openedFrom && view.kind === 'session' && (view.ref.id === openedFrom.sessionId || (family !== null && familyMembers(family).some((m) => m.row.id === openedFrom.sessionId)))
-      ? openedFrom.shiftRunId
-      : null
+  // Keep the return destination across tabs on this card only. A separate visit starts with Home as usual.
+  const origin = openedFrom && view.kind === 'session' &&
+    (view.ref.id === openedFrom.sessionId || (family && familyMembers(family).some(m => m.row.id === openedFrom.sessionId)))
+    ? openedFrom.destination : null
   useEffect(() => {
-    if (openedFrom && !backToShift) setOpenedFrom(null)
-  }, [openedFrom, backToShift])
-  // An item's session (always a run Orbit drives) from its run's line or brief.
+    if (openedFrom && !origin) setOpenedFrom(null)
+  }, [openedFrom, origin])
+  const fromLinear = origin?.kind === 'linear'
   const openShiftSession = (shiftRunId: string, runId: string) => {
-    setOpenedFrom({ shiftRunId, sessionId: runId })
+    setOpenedFrom({ destination: shiftRunView(shiftRunId), sessionId: runId })
     void orbit.viewSession({ type: 'run', id: runId })
+  }
+  const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear)
+  // Start from all retained rows, including sessions too old for Home.
+  const linked = useMemo<IssueSessions>(() => view.kind === 'linear' && linear.selection
+    ? issueSessions(linear.selection, linear.issues, boardRows, orbit.boardLayout, now)
+    : { activity: new Map(), byIssue: new Map() },
+  [view.kind, linear.selection, linear.issues, boardRows, orbit.boardLayout, now])
+  const openLinearSession = (row: OutsideRow) => {
+    const cards = [...linked.byIssue.values()].flatMap(bucket => [...bucket.live, ...bucket.idle])
+    const card = familyOf(cards, row.id)
+    const retained = card ? familyMembers(card).filter(m => !sessionPlacement(m.row, now)).map(m => m.row.cardKey) : []
+    setOpenedFrom({ destination: LINEAR, sessionId: row.id, retained })
+    viewRow(row)
   }
   const openPinned = (key: string) => {
     setSettingsSection(null)
@@ -411,9 +432,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         <div className={styles.shell} data-layout={layout}>
           <div className={styles.strip} {...inertWhen(asking)}>
             <NavTabs
-              // A session's thread is the board's child: the Home tab stays lit while it shows. No tab is lit under
-              // Settings.
-              view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
+              // Keep Linear selected while reading a session opened from its project.
+              view={settingsOpen ? null : fromLinear ? LINEAR : view.kind === 'session' ? BOARD : view}
               forYouCount={forYouCount}
               agentsCount={agentsCount}
               layout={layout}
@@ -494,6 +514,19 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         {waitingFor}
                       </Text>
                     )
+                  ) : view.kind === 'linear' ? (
+                    <div className={styles.boardView}>
+                      <div className={styles.boardScroll}>
+                        <LinearView state={linear} sessions={linked} now={now} onView={openLinearSession} />
+                      </div>
+                      {linear.draft && (
+                        <div className={styles.dock}>
+                          <div className={styles.measure}>
+                            <IssueComposer key={linear.draft.key} bridge={bridge} state={linear} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
                       <ForYou
@@ -614,9 +647,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                               onOpenShifts: () => void orbit.select(SHIFTS),
                             }}
                             wideDefault={orbit.threadWidth === 'wide'}
-                            onBack={() => void orbit.select(backToShift ? shiftRunView(backToShift) : BOARD)}
-                            {...(backToShift ? { backTo: 'Shift' } : {})}
-                            onShow={(ref) => void orbit.select(sessionView(ref))}
+                            onBack={() => void orbit.select(origin ?? BOARD)}
+                            backTo={fromLinear ? 'Linear' : origin ? 'Shift' : 'Home'}
+                            onShow={(ref) => {
+                              // A continued conversation can acquire a new run ID while keeping its return destination.
+                              if (origin) setOpenedFrom({ destination: origin, sessionId: ref.id, retained })
+                              void orbit.select(sessionView(ref))
+                            }}
                             // New Child Session starts under the card's top session, so it joins this card's tabs. A card
                             // whose top keeps one conversation of its own (the dot) takes none: no button, no `/clear`.
                             parent={family && !PROVIDER_TRAITS[family.row.provider].oneConversation ? { type: family.row.kind, id: family.row.id } : null}
@@ -624,9 +661,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                               if (family) setJoining({ id: ref.id, top: family.row.id, title })
                               void orbit.select(sessionView(ref), voice ? { voice } : null)
                             }}
-                            // The check marks the session on screen, never another on its card. Marking the card's top
-                            // session done goes back to the board once saved; a side session's stays on its thread, as
-                            // reopening does.
+                            // Only completing the top session returns to the list. A side session stays on its thread.
                             card={
                               family && pinKey
                                 ? {
@@ -635,7 +670,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                                     // yet: neither shows a check. The dot's pin stays, as the pin is also its tab.
                                     onSetDone:
                                       viewedMember && !PROVIDER_TRAITS[viewedMember.row.provider].oneConversation
-                                        ? (done) => orbit.setRowDone(viewedMember.row, done, done && viewedId === family.row.id ? () => void orbit.select(BOARD) : undefined)
+                                        ? (done) => orbit.setRowDone(viewedMember.row, done, done && viewedId === family.row.id ? () => void orbit.select(fromLinear ? LINEAR : BOARD) : undefined)
                                         : undefined,
                                     pinTitle: pinGroup?.label,
                                     // Pinned as the board keeps it: by its card's key, or by its own from before it was
@@ -678,7 +713,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               </Covered.Provider>
               {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a
                   row under it. Hidden, not unmounted, under Settings or setup, so it is there at once on Back. */}
-              {viewReady && <UsageCorner hidden={covered} footer={!hasComposer(view)} />}
+              {viewReady && <UsageCorner hidden={covered} footer={view.kind === 'linear' ? !linear.draft : !hasComposer(view)} />}
               {settingsSection !== null && (
                 // Under setup too, Settings stays mounted but unseen and out of reach, like the view under it.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>

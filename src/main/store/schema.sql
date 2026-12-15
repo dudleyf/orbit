@@ -214,8 +214,17 @@ CREATE TABLE IF NOT EXISTS weekly_hours (
   previous_ratio REAL
 );
 
+-- An explicit launch is independent of the tickets a session's tools later read or create.
+CREATE TABLE IF NOT EXISTS linear_session_links (
+  run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  issue_id TEXT NOT NULL
+);
+
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and
--- results (Orbit has no Linear connection). Two clocks: title, description and url are guarded by updated_at, Linear's
+-- results. Two clocks: title, description and url are guarded by updated_at, Linear's
 -- updatedAt as a result gave it (ISO text); status and status_type by state_at, the time that state held (a result's
 -- updatedAt, else its result line's time; for the refresh lookup, when the lookup started; null when unknown, and a
 -- state of unknown time only fills a ticket with none). url is null until a result names it (get_issue and list_issues

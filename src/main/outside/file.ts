@@ -24,6 +24,7 @@ import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
+import { linksByCard } from '../store/linearSessions'
 import { shiftLinks } from '../store/shifts'
 import { createRun, getRun, listBoardRuns, type TurnStep } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
@@ -235,9 +236,12 @@ export function runRows(
   const work = workFoldersByRef(db)
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
   const shifts = shiftLinks(db)
+  const links = linksByCard(db)
   return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, ...turn }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
+    const cardKey = sessionCardKey(run.provider, run.nativeRef, run.id)
+    const linear = links.get(cardKey)
     const step = runStep(run, turn)
     const { url, resume } = runOpenWays(sources, run)
     const activity = runActivity(run)
@@ -271,7 +275,8 @@ export function runRows(
       markedDoneAt: doneAt,
       parentId,
       ...(dotOwnWork(run.provider, run.nativeRef, parentRef, parentId, dotWork) ? { dotTask: true as const } : {}),
-      cardKey: sessionCardKey(run.provider, run.nativeRef, run.id),
+      cardKey,
+      ...(linear ? { linear } : {}),
       ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),

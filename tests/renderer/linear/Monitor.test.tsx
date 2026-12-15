@@ -1,0 +1,172 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { App } from '../../../src/renderer/App'
+import { createFixtureBridge, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
+import { outsideRow, todo } from '../helpers'
+
+vi.mock('@xterm/xterm', () => ({ Terminal: class {} }))
+
+const now = Date.parse('2026-12-14T12:00:00Z')
+const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString()
+const button = (name: string | RegExp) => screen.getByRole('button', { name })
+const click = (name: string | RegExp) => fireEvent.click(button(name))
+const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value } })
+const scroller = () => screen.getByRole('region', { name: 'Project issues' })
+
+async function setup() {
+  vi.useFakeTimers({ now })
+  const linear = sampleSeed(now).linear!
+  const { scope } = linear.catalog
+  const parent = linear.issues.find(row => row.key === 'ENG-8')!
+  Object.assign(parent, { status: 'Done', statusType: 'completed' })
+  const issueId = linear.issues.find(row => row.key === 'ENG-10')!.id
+  const link = { ...scope, issueId, startedAt: now - 600_000 }
+  const worker = outsideRow({
+    id: 'worker', title: 'Migrate handlers', provider: 'codex', linear: link, folder: '~/work/section',
+    git: { branch: 'eng-10-handlers', head: '1234567', base: 'main', changed: 2, ahead: 0, state: 'uncommitted', gone: false },
+    lastTurn: 'in_progress', processRunning: true,
+    step: { text: 'Running integration tests', tool: null, startedAt: ago(252) },
+  })
+  const bridge = createFixtureBridge({
+    linear,
+    settings: {
+      'agent.preferred': 'claude', 'ui.selected': 'linear',
+      [`linear.${scope.workspaceId}.${scope.userId}.project`]: parent.projectId,
+    },
+    todos: [todo({
+      id: 'check', kind: 'check', text: 'Confirm the API response',
+      source: { provider: 'codex', nativeRef: 'worker', title: worker.title!, runId: null, opens: true },
+    })],
+  })
+  render(<App bridge={bridge} />)
+  await act(async () => {})
+  fireEvent.blur(window)
+  return { bridge, worker, link }
+}
+
+afterEach(() => { vi.useRealTimers() })
+
+describe('Monitor Linear sessions', () => {
+  it('a live step is readable without hover and one approval counts once, including in a folded completed parent', async () => {
+    const { bridge, worker } = await setup()
+    expect(screen.queryByText('Migrate endpoints')).toBeNull()
+    await act(async () => bridge.addOutside(worker))
+    const header = screen.getByText(/2 of 5 issues done/)
+    expect(header).toHaveTextContent('1 working · 0 needs you')
+    const card = screen.getByRole('listitem', { name: 'Migrate handlers' })
+    expect(within(card).getByText('Codex')).toBeVisible()
+    expect(within(card).getByText('Running integration tests')).toBeVisible()
+    expect(card).toHaveTextContent('Working 4m 12s')
+    expect(within(card).getByText('section')).toBeVisible()
+    expect(within(card).getByText('eng-10-handlers')).toBeVisible()
+    expect(within(card).getByText('2 uncommitted')).toBeVisible()
+    expect(within(card).getByRole('button', { name: '1 check' })).toBeVisible()
+    await act(async () => vi.advanceTimersByTimeAsync(2000))
+    expect(card).toHaveTextContent('Working 4m 14s')
+
+    click('Collapse ENG-8')
+    const foldedParent = screen.getByText('Reporting pipeline').closest('li')!
+    expect(foldedParent).toHaveTextContent('1 working')
+    const child = outsideRow({ id: 'child', title: 'Check export', parentId: worker.id, needsYou: true, waitingReason: 'approval' })
+    await act(async () => bridge.addOutside(child))
+    expect(header).toHaveTextContent('0 working · 1 needs you')
+    expect(foldedParent).toHaveTextContent('0 working · 1 needs you')
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+    search('eng-10')
+    expect(screen.getByText('Needs you')).toBeVisible()
+    expect(screen.getByText(/Approval/)).toBeVisible()
+    expect(screen.queryByText('Running integration tests')).toBeNull()
+    expect(button('Open Check export')).toBeVisible()
+    expect(button('1 side session')).toHaveAttribute('aria-expanded', 'false')
+    search('rollout')
+    expect(header).toHaveTextContent('1 needs you')
+    search('')
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+    click('Expand ENG-8')
+    await act(async () => {
+      await bridge.outside.setDone(child.id, true)
+      await bridge.outside.setDone(worker.id, true)
+    })
+    expect(header).toHaveTextContent('0 working · 0 needs you · 2 of 5 issues done')
+    expect(button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('shows the provider and last turn outcome on compact rows after an unsuccessful start', async () => {
+    const { bridge, link } = await setup()
+    await act(async () => {
+      bridge.addOutside(outsideRow({ id: 'a', title: 'Review exports', provider: 'codex', linear: link, lastTurn: 'failed' }))
+      bridge.addOutside(outsideRow({ id: 'b', title: 'Review data', provider: 'gemini', linear: link, lastTurn: 'interrupted' }))
+    })
+    click('Expand ENG-8')
+    expect(screen.getByRole('listitem', { name: 'Review exports' })).toHaveTextContent(/Codex.*Failed/)
+    expect(screen.getByRole('listitem', { name: 'Review data' })).toHaveTextContent(/Gemini.*Interrupted/)
+    expect(screen.queryByText('Idle')).toBeNull()
+  })
+
+  it('keeps live and idle cards in launch order with independent, resumable history', async () => {
+    const { bridge, worker, link } = await setup()
+    const older = ago(31 * 86_400)
+    const history = outsideRow({ id: 'history', title: 'Map dependencies', linear: { ...link, startedAt: Date.parse(older) }, lastActivityAt: older })
+    const idle = outsideRow({ id: 'idle', title: 'Review endpoints', linear: { ...link, startedAt: link.startedAt - 1 } })
+    await act(async () => {
+      bridge.addOutside(worker)
+      bridge.addOutside(idle)
+      bridge.addOutside(history)
+    })
+    const names = () => within(scroller()).getAllByRole('button', { name: /^Open (?!ENG-)/ }).map(el => el.textContent)
+    expect(names()).toEqual(['Review endpoints', 'Migrate handlers'])
+    expect(screen.getByText('Idle')).toBeVisible()
+    const all = screen.getByRole('checkbox', { name: 'Show all issues' })
+    fireEvent.click(all)
+    expect(button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
+    click(/Earlier sessions/)
+    expect(button('Open Map dependencies')).toBeVisible()
+    await act(async () => {
+      await bridge.outside.dismiss(history.id)
+      bridge.addOutside({ ...history, needsYou: true, waitingReason: 'question', recordActivityAt: ago(0), lastActivityAt: ago(0) })
+    })
+    expect(names()).toEqual(['Map dependencies', 'Review endpoints', 'Migrate handlers'])
+    expect(screen.queryByText(/Earlier sessions/)).toBeNull()
+    expect(screen.getByText(/1 working · 1 needs you/)).toBeVisible()
+    fireEvent.click(all)
+    await act(async () => {
+      await bridge.outside.setDone(history.id, true)
+      await bridge.outside.setDone(worker.id, true)
+    })
+    expect(screen.getByText('Migrate endpoints')).toBeVisible()
+    expect(screen.getByText('Review endpoints')).toBeVisible()
+    expect(button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'Linear' })) })
+    expect(screen.queryByText('Migrate endpoints')).toBeNull()
+  })
+
+  it('returns to Linear after a reply continues a 31-day-old conversation under a new run ID', async () => {
+    const { bridge, link } = await setup()
+    const old = ago(31 * 86_400)
+    await act(async () => bridge.addOutside(outsideRow({
+      id: 'old', title: 'Old report', provider: 'codex', opensIn: 'codex', folder: '~/work/section',
+      linear: { ...link, startedAt: Date.parse(old) }, lastActivityAt: old,
+    })))
+    click('Expand ENG-8')
+    click(/Earlier sessions/)
+    await act(async () => { click('Open Old report') })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Continue the report' } })
+    await act(async () => { click('Send') })
+    expect(await bridge.sessions.list()).toMatchObject([{ kind: 'run', linear: { issueId: link.issueId } }])
+    await act(async () => { click('Linear') })
+    expect(screen.getAllByText('Old report')).toHaveLength(1)
+    expect(screen.getByText(/1 working · 0 needs you/)).toBeVisible()
+    expect(screen.queryByText(/Earlier sessions/)).toBeNull()
+  })
+
+  it('keeps the visible issue anchored when work expands another branch above it', async () => {
+    const { bridge, worker } = await setup()
+    const last = screen.getByText('Prepare rollout').closest('li')!
+    // jsdom has no layout. Give the anchored row a different offset once the three children appear.
+    Object.defineProperty(last, 'offsetTop', { get: () => last.parentElement!.childElementCount === 2 ? 40 : 250 })
+    fireEvent.scroll(scroller(), { target: { scrollTop: 48 } })
+    await act(async () => bridge.addOutside(worker))
+    expect(scroller().scrollTop).toBe(258)
+  })
+})

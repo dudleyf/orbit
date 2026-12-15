@@ -66,6 +66,8 @@ import { claudeCloudStanding } from './standing/claudeCloud'
 import { claudeDesktopStanding } from './standing/claudeDesktop'
 import { codexAppDbFiles, codexAppStanding } from './standing/codexApp'
 import { codexCloudStanding } from './standing/codexCloud'
+import { createBrowser, type LinearBrowser } from './linear/browse'
+import { createReader } from './linear/reader'
 import { chatgptSitesReader, parseSavedChatgptSites } from './sites/chatgptSites'
 import { claudeArtifactsReader } from './sites/claudeArtifacts'
 import { sessionOfIn, sitesHub, type SitesHub } from './sites/index'
@@ -199,6 +201,7 @@ let ticketRefresher: TicketRefresher | undefined
 /** The Agents tab's hub, and the watch on the Codex app's database; both end with Orbit. */
 let standing: StandingHub | undefined
 let sites: SitesHub | undefined
+let linear: LinearBrowser | undefined
 let stopStandingWatch: (() => void) | undefined
 let gitProgress: GitProgressPoller | undefined
 let liveness: ClaudeLiveness | undefined
@@ -823,6 +826,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     const bin = codexBinPath()
     return isExecutable(bin) ? bin : null
   }
+  // No connector or CLI starts until the Linear tab asks for a read.
+  linear = createBrowser(createReader(codexBinary))
   // The board's rows as the window's board reads them (the same arguments ipc.ts lists them with), for the dot's updates
   // and the menu bar.
   const readBoardRows = (): OutsideRow[] =>
@@ -958,6 +963,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     forYou: () => forYouRunner,
     standing: () => hub,
     sites: () => siteHub,
+    linear,
     watches: threadWatches,
     hookPaths: () => hookPaths,
     held: heldReplies,
@@ -1342,6 +1348,7 @@ app.on('before-quit', (event) => {
     models?.stop(),
     standing?.dispose(),
     sites?.dispose(),
+    linear?.dispose(),
     terminals?.dispose(),
     agentRuns.stopAll(),
   ])

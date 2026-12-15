@@ -3,6 +3,7 @@ import type { ShellRun } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
+import type { Catalog, Issue, Launch, Link, Outcome, Preview, Read, Selection, Target } from './linear'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
@@ -370,6 +371,8 @@ export type KeptWorktree = Extract<WorktreeCleanup, { status: 'kept' }>
 
 /** A session started outside Orbit (terminal, Claude desktop, the Codex app), as the filing list shows it. */
 export interface OutsideRow {
+  /** Present only for sessions started explicitly from Linear. */
+  linear?: Link
   /** An outside session's id, or a run's id (`kind: 'run'`). */
   id: string
   /** 'outside': started outside Orbit and only observed; 'run': a run Orbit drives. */
@@ -849,6 +852,12 @@ export interface OrbitBridge {
      * latest run. Main builds the link from what it read; rejects when there is none.
      */
     open(key: string, runId?: string): Promise<void>
+  }
+  linear: {
+    catalog(): Promise<Read<Catalog>>
+    issues(at: Selection): Promise<Read<Issue[]>>
+    preview(at: Target): Promise<Read<Preview>>
+    start(request: Launch): Promise<Read<Outcome>>
   }
   /** The Sites tab: the pages Chad's agents published, Claude artifacts and ChatGPT Sites, in one list. */
   sites: {

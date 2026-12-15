@@ -8,7 +8,7 @@ import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, modelRoute, SPEED_WAITS } from '../../shared/models'
 import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
-import { sessionContextOf } from '../../shared/orbitContext'
+import { CONTEXT_OPENER, sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
 import { sessionLink } from '../../shared/orbitLinks'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
@@ -20,7 +20,7 @@ import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { isActive, openKinds, runWaitingReason } from '../../shared/status'
-import { searchTerms } from '../../shared/text'
+import { joinParagraphs, searchTerms } from '../../shared/text'
 import { addDays, todayLocal } from '../../shared/dates'
 import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber, updateNotification } from '../../shared/notifications'
 import { searchLists } from '../../shared/search'
@@ -72,6 +72,8 @@ import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
+import { compare, launchMessage, type Catalog, type Detail, type Issue, type Link, type Preview, type Read, type Selection, type Target } from '../../shared/linear'
+import { isCliProvider } from '../../shared/types'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import { isSiteKey, SITE_GROUP_MAX } from '../../shared/siteGroups'
@@ -253,6 +255,7 @@ export interface FixtureSeed {
   standing?: StandingList
   /** Published sites and unreadable sources, in main's order (newest updated first), as sites.list returns them; absent: none. */
   sites?: SiteList
+  linear?: { catalog: Catalog; issues: Issue[]; details: Detail[] }
   /** Chad's groups of sites, as sites.layout returns them; absent: none. */
   siteLayout?: SiteLayout
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
@@ -339,6 +342,27 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const standing: StandingList = clone(seed.standing ?? { agents: [], problems: [] })
   /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
   let standingFetchedAt = -Infinity
+  const linear = seed.linear && clone(seed.linear)
+  const disconnected = { kind: 'unavailable', message: 'Connect Linear in Codex to use this view.' } as const
+  const denied = { kind: 'denied', message: 'This Linear item is no longer available.' } as const
+  const canRead = (at: Selection) => linear && at.workspaceId === linear.catalog.scope.workspaceId &&
+    at.userId === linear.catalog.scope.userId && linear.catalog.projects.some(project => project.id === at.projectId)
+  const linearRuns = new Map<string, { link: Link; instruction: string }>()
+  const receipts = new Map<string, string>()
+  // The fixture's issues never change. Give each a synthetic revision for as long as this seed is loaded.
+  const revisions = new Map(linear?.details.map(d => [d.issue.id, crypto.randomUUID().replaceAll('-', '').repeat(2)]))
+  function linearPreview(at: Target): Read<Preview> {
+    if (!linear) return disconnected
+    const detail = linear.details.find(item => item.issue.id === at.issueId)
+    if (!detail || !canRead(at)) return denied
+    const target = { ...at, projectId: detail.project.id }
+    const body = [
+      ...CONTEXT_OPENER, detail.issue.key + ' ' + detail.issue.title, detail.description,
+      ...detail.links, ...detail.comments.map(c => c.body), '</orbit_context>',
+    ].join('\n')
+    const hashes = { issue: revisions.get(at.issueId)! }
+    return { kind: 'ok', value: clone({ review: { target, hashes }, body, missing: detail.missing, detail }) }
+  }
   const sites: SiteList = clone(seed.sites ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   /** When ChatGPT Sites was last fetched, as main keeps it: never, until the first refresh. */
   let sitesFetchedAt = -Infinity
@@ -702,13 +726,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const waitingReason = runWaitingReason(r, openPending(r.id).map((p) => p.kind))
     const route = modelRoute(r.model, r.provider)
     const shift = shiftLinkOf(r)
+    const linked = linearRuns.get(r.id)
     return {
       id: r.id,
       kind: 'run',
       provider: r.provider,
       title: runDisplayTitle(r),
       sync: r.sessionSync,
-      firstMessage: first?.event.type === 'message' ? first.event.text : r.title,
+      firstMessage: linked?.instruction ?? (first?.event.type === 'message' ? first.event.text : r.title),
+      ...(linked ? { linear: linked.link } : {}),
       folder: homeRelative(r.folder),
       extraFolders: r.extraFolders.map(homeRelative),
       lastActivityAt: at,
@@ -909,7 +935,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
    * A new run Orbit drives, starting with `text` (after `history`, when it continues an outside session, whose
    * native ref it carries).
    */
-  const startBoardRun = (input: AgentChoice & { folder: string; extraFolders?: string[]; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
+  const startBoardRun = (
+    input: AgentChoice & { folder: string; extraFolders?: string[]; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string },
+    history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string,
+    launch?: { requestId: string; target: Target; body: string },
+  ) => {
     const now = new Date().toISOString()
     const r: Run = {
       id: nextId('run'),
@@ -941,7 +971,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     runs.push(r)
     if (parent) runParents.set(r.id, parent)
     if (history.length > 0) runHistory.set(r.id, history)
-    append(r.id, userMessage(input.text, input.images ?? []))
+    if (launch) {
+      const { workspaceId, userId, issueId } = launch.target
+      const link = { workspaceId, userId, issueId, startedAt: Date.parse(now) }
+      linearRuns.set(r.id, { link, instruction: input.text })
+      receipts.set(launch.requestId, r.id)
+    }
+    const first = launch ? joinParagraphs(input.text, launch.body) : input.text
+    append(r.id, userMessage(first, input.images ?? []))
     runChanged(r)
     simulateReply(r.id)
     return r
@@ -1602,9 +1639,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Like main: an answer takes the box away once, and a second answer finds it gone.
     approvals: {
       answer: async (approvalId: string) => {
-        const before = outsideApprovals.length
-        outsideApprovals = outsideApprovals.filter((a) => a.id !== approvalId)
-        if (outsideApprovals.length === before) return { ok: false as const, reason: 'gone' as const }
+        const approval = outsideApprovals.find(a => a.id === approvalId)
+        if (!approval) return { ok: false as const, reason: 'gone' as const }
+        outsideApprovals = outsideApprovals.filter(a => a.id !== approvalId)
+        const row = outside.find(o => o.provider === approval.provider && o.id === approval.sessionId)
+        if (row?.waitingReason === 'approval' && !approvalsOf(row.provider, row.id).length) {
+          row.needsYou = false
+          delete row.waitingReason
+        }
         emit({ kind: 'outside' })
         emit({ kind: 'sessions' })
         return { ok: true as const }
@@ -1679,6 +1721,35 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // first read).
     models: {
       get: async () => visibleOnly(models),
+    },
+    linear: {
+      catalog: async () => linear ? { kind: 'ok', value: clone(linear.catalog) } : disconnected,
+      issues: async at => {
+        if (!linear) return disconnected
+        if (!canRead(at)) return denied
+        return { kind: 'ok', value: clone(linear.issues.filter(issue => issue.projectId === at.projectId)) }
+      },
+      preview: async at => linearPreview(at),
+      start: async ({ requestId, review, input, acceptMissing }) => {
+        if (!linear) return disconnected
+        const message = launchMessage(input.text, input.images)
+        if ('kind' in message) return message
+        requestId = requestId.toLowerCase()
+        const { target } = review
+        if (!canRead(target)) return denied
+        const prior = receipts.get(requestId)
+        if (prior) {
+          if (linearRuns.get(prior)?.link.issueId !== target.issueId) return denied
+          return { kind: 'ok', value: { kind: 'created', runId: prior } }
+        }
+        const fresh = linearPreview(target)
+        if (fresh.kind !== 'ok') return fresh
+        const decision = compare(review, fresh.value, acceptMissing)
+        if (decision.kind !== 'ready') return { kind: 'ok', value: decision }
+        if (!isCliProvider(input.provider) || input.parent || input.command || !input.folder.startsWith('/')) throw new Error('Invalid Linear session')
+        const run = startBoardRun({ ...input, images: saveAttachments(message.images) }, [], 'orbit', undefined, { requestId, target, body: fresh.value.body })
+        return { kind: 'ok', value: { kind: 'created', runId: run.id } }
+      },
     },
     // Like main: list never fetches; refresh fetches the network sources only when forced or stale, and the fixture's
     // fetch finds what it holds, so nothing changes and nothing broadcasts; open refuses a key it does not list.
@@ -1931,6 +2002,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // A side session stays under the session that started it, as main keeps its parent ref.
         const r = startBoardRun({ ...base, nativeRef: card.nativeRef }, history, 'external', o.parentId ?? undefined)
         r.title = (o.title ?? o.firstMessage).slice(0, 60)
+        if (o.linear) linearRuns.set(r.id, { link: o.linear, instruction: o.firstMessage })
         outside.splice(outside.indexOf(o), 1)
         emit({ kind: 'outside' })
         return { type: 'run', id: r.id }
@@ -2835,6 +2907,76 @@ export function sampleModels(): DiscoveredModels {
   }
 }
 
+function sampleLinear(now: number): FixtureSeed['linear'] {
+  const id = (n: number) => '10000000-0000-4000-8000-' + String(n).padStart(12, '0')
+  const scope = { workspaceId: id(1), userId: id(2) }
+  const project = { id: id(3), key: 'P-ENG-1', name: 'Reporting infrastructure' }
+  const issue = (n: number, title: string, parent: string | null, statusType: Issue['statusType'] = 'unstarted'): Issue => ({
+    id: id(n), key: 'ENG-' + n, title, parent, projectId: project.id, url: 'https://linear.app/example/issue/ENG-' + n,
+    statusType, status: statusType === 'started' ? 'In progress' : statusType === 'completed' ? 'Done' : 'Todo',
+  })
+  const issues = [
+    issue(8, 'Reporting pipeline', null, 'started'),
+    issue(9, 'Extract shared queries', 'ENG-8', 'completed'),
+    issue(10, 'Migrate endpoints', 'ENG-8', 'started'),
+    issue(12, 'Update exports', 'ENG-8'),
+    issue(20, 'Prepare rollout', null),
+  ]
+  const details = issues.map((issue): Detail => ({
+    issue, project, parents: issue.parent ? [issues[0]!] : [], parentSummary: issue.parent ? 'Consolidate reporting queries.' : '',
+    description: issue.key === 'ENG-10' ? 'Move reporting handlers onto the shared queries.' : issue.title + ' for weekly reporting.',
+    links: issue.key === 'ENG-10' ? ['https://github.com/example/reports/pull/10'] : [],
+    comments: issue.key === 'ENG-10' ? [{ author: 'Avery', createdAt: new Date(now - 3_600_000).toISOString(), body: 'Start with the weekly report.' }] : [],
+    missing: [], blockers: [], moreComments: false,
+  }))
+  return { catalog: { scope, projects: [project] }, issues, details }
+}
+
+/** The two agents on ENG-10 in the fixture preview, with a previous conversation to reopen. */
+export function withLinearPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  const issue = seed.linear?.issues.find(row => row.key === 'ENG-10')
+  if (name !== 'live' || !seed.linear || !issue) return seed
+  const { scope } = seed.linear.catalog
+  const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
+  const folder = '~/work/section'
+  const session = (id: string, provider: 'codex' | 'claude', title: string, start: number, active: number): OutsideRow => ({
+    id, kind: 'outside', provider, title, sync: null, firstMessage: title, folder, extraFolders: [],
+    lastActivityAt: ago(active), recordActivityAt: ago(active), lastTurn: 'completed', processRunning: null,
+    opensIn: provider, resumeCommand: null, needsYou: false, seenAt: null, markedDoneAt: null, parentId: null,
+    cardKey: sessionCardKey(provider, 'fixture-' + id), linear: { ...scope, issueId: issue.id, startedAt: Date.parse(ago(start)) },
+  })
+  const git = { head: '4b067c7', ahead: 0, base: 'main', gone: false }
+  const old = 31 * 24 * 60
+  const rows: OutsideRow[] = [
+    {
+      ...session('handlers', 'codex', 'Migrate handlers', 12, 0),
+      lastTurn: 'in_progress', processRunning: true, step: { text: 'Running integration tests', tool: null, startedAt: ago(4.2) },
+      git: { ...git, branch: 'eng-10-handlers', state: 'uncommitted', changed: 2 },
+    },
+    {
+      ...session('review', 'claude', 'Review endpoints', 7, 2), needsYou: true, waitingReason: 'approval',
+      git: { ...git, branch: 'eng-10-review', state: 'clean', changed: 0 },
+    },
+    session('mapping', 'codex', 'Map existing reports', old + 15, old),
+  ]
+  const reason = 'Compare the weekly report with the previous response'
+  return {
+    ...seed,
+    settings: { ...seed.settings, 'ui.selected': 'linear' },
+    outside: [...(seed.outside ?? []), ...rows],
+    threads: {
+      ...seed.threads,
+      handlers: { items: [{ kind: 'user', id: 'handlers-1', text: 'Migrate the weekly report to the shared queries.', at: ago(12) }] },
+      review: { items: [{ kind: 'user', id: 'review-1', text: reason, at: ago(7) }] },
+      mapping: { items: [{ kind: 'user', id: 'mapping-1', text: 'Map the existing report handlers.', at: ago(old + 15) }] },
+    },
+    outsideApprovals: [...(seed.outsideApprovals ?? []), {
+      id: 'review-approval', provider: 'claude', sessionId: 'review', tool: 'Bash', reason, cwd: folder,
+      details: ['pnpm test reports/weekly'], always: null, cut: null, expandable: false, at: ago(2), expiresAt: ago(-28),
+    }],
+  }
+}
+
 /** The sample workspace the fixture app opens with. */
 export function sampleSeed(now = Date.now()): FixtureSeed {
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
@@ -3034,6 +3176,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     hours: weekHours(61 * 3_600_000, 24 * 3_600_000, now - 2.5 * 86_400_000, 1.8),
     standing: sampleStanding(now),
     sites: sampleSites(now),
+    linear: sampleLinear(now),
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
     blockedFolders: { l2: ['~/Documents'] },
     todos: [

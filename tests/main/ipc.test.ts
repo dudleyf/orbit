@@ -100,6 +100,134 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
+  const scope = { workspaceId: '00000000-0000-4000-8000-000000000001', userId: '00000000-0000-4000-8000-000000000002' }
+  const project = { ...scope, projectId: '00000000-0000-4000-8000-000000000003' }
+  const target = { ...project, issueId: '00000000-0000-4000-8000-000000000004' }
+
+  it('Linear reads wait for readiness and reject malformed or extra arguments before any reader runs', async () => {
+    const ready = deferred()
+    const linear = { catalog: vi.fn(), issues: vi.fn(), preview: vi.fn(), start: vi.fn() }
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, ready: ready.promise, linear })
+    expect([...handlers.keys()].filter(k => k.startsWith('orbit:linear:')).sort()).toEqual([
+      'orbit:linear:catalog', 'orbit:linear:issues', 'orbit:linear:preview', 'orbit:linear:start',
+    ])
+    const catalog = call('orbit:linear:catalog')
+    await Promise.resolve()
+    expect(linear.catalog).not.toHaveBeenCalled()
+    ready.resolve()
+    await catalog
+    expect(linear.catalog).toHaveBeenCalledTimes(1)
+    await expect(call('orbit:linear:catalog', 'write')).rejects.toThrow(/Invalid/)
+    for (const bad of [null, { ...project, workspaceId: 3 }, { ...project, userId: '' }, { ...project, projectId: 'P-1' }, target]) {
+      await expect(call('orbit:linear:issues', bad)).rejects.toThrow(/Invalid/)
+    }
+    for (const bad of [project, { ...target, issueId: 'ENG-10' }, { ...target, userId: null }, { ...target, tool: 'write' }]) {
+      await expect(call('orbit:linear:preview', bad)).rejects.toThrow(/Invalid/)
+    }
+    await expect(call('orbit:linear:preview', target, {})).rejects.toThrow(/Invalid/)
+    expect(linear.catalog).toHaveBeenCalledTimes(1)
+    expect(linear.issues).not.toHaveBeenCalled()
+    expect(linear.preview).not.toHaveBeenCalled()
+    await call('orbit:linear:issues', project)
+    await call('orbit:linear:preview', target)
+    expect(linear.issues).toHaveBeenCalledWith(project)
+    expect(linear.preview).toHaveBeenCalledWith(target)
+  })
+
+  it('validates Linear sends before reading and accepts only a reviewed fresh session', async () => {
+    const { createBrowser } = await import('../../src/main/linear/browse')
+    const detail = vi.fn(async () => ({
+      issue: {
+        id: target.issueId, projectId: project.projectId, key: 'ENG-1', title: 'Example', parent: null,
+        url: 'https://linear.app/example/issue/ENG-1', status: 'Todo', statusType: 'unstarted' as const,
+      },
+      project: { id: project.projectId, key: 'P-1', name: 'Example' },
+      description: 'Fresh description', parents: [], parentSummary: '', missing: [], links: [], blockers: [], comments: [], moreComments: false,
+    }))
+    const linear = createBrowser({ catalog: async () => ({ scope, projects: [] }), issues: async () => [], detail })
+    const claude = new FakeAdapter('claude')
+    registerIpc(db, supervisor(claude), NO_JOBS, { agents: AGENTS, linear })
+    const result = await linear.preview(target)
+    if (result.kind !== 'ok') throw new Error(result.message)
+    const { review, body } = result.value
+    const input = { provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, folder: root, permissionProfile: 'auto', text: 'Inspect' }
+    const request = { requestId: '00000000-0000-4000-8000-000000000005', review, input, acceptMissing: false }
+    const channel = 'orbit:linear:start'
+    const overrides = [
+      { provider: 'dot' }, { provider: 'other' }, { parent: { ref: { type: 'run', id: 'r1' }, fork: false } },
+      { fork: true }, { forkFrom: 'other' }, { firstMessage: 'other' }, { command: 'compact' }, { reference: 'other' },
+      { folder: 'relative' }, { model: 'other' }, { permissionProfile: 'other' }, { images: [123] }, { text: 1 },
+    ]
+    for (const bad of [
+      null, {}, { ...request, body }, { ...request, requestId: 'not-uuid' }, { ...request, acceptMissing: 'true' },
+      { ...request, review: { ...review, body } }, { ...request, review: { ...review, target: { ...target, issueId: 'ENG-1' } } },
+      ...[{}, [], null, { ...review.hashes, issue: 'not-a-hash' }, { ...review.hashes, comments: 1 }].map(hashes => ({ ...request, review: { ...review, hashes } })),
+      ...overrides.map(fields => ({ ...request, input: { ...input, ...fields } })),
+    ]) {
+      await expect(call(channel, bad)).rejects.toThrow()
+    }
+    await expect(call(channel, request, body)).rejects.toThrow()
+    const images = [{ mediaType: 'application/pdf', name: 'bad.pdf', data: 'YWJj' }]
+    expect(await call(channel, { ...request, input: { ...input, images } })).toMatchObject({
+      kind: 'ok', value: { kind: 'invalid', message: expect.stringMatching(/not a PDF/i) },
+    })
+    expect(detail).toHaveBeenCalledTimes(1)
+    expect(claude.calls).toEqual([])
+    expect(await call(channel, request)).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
+    expect(claude.callsOf('start')).toMatchObject([{ firstMessage: input.text + '\n\n' + body }])
+    for (const provider of ['codex', 'gemini'] as const) {
+      const choice = { ...input, provider, model: DEFAULT_MODEL[provider].model }
+      expect(await call(channel, { ...request, requestId: crypto.randomUUID(), input: choice })).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
+    }
+    await linear.dispose()
+    expect(await call(channel, { ...request, requestId: crypto.randomUUID() })).toMatchObject({ kind: 'unavailable' })
+    expect(detail).toHaveBeenCalledTimes(4)
+  })
+
+  it('Linear browsing preserves verified scope and moves, classifies failures and drains aborted reads on quit', async () => {
+    const { createBrowser } = await import('../../src/main/linear/browse')
+    const { LinearAccessError } = await import('../../src/main/linear/reader')
+    const moved = { id: '00000000-0000-4000-8000-000000000009', key: 'P-9', name: 'Moved' }
+    const issue = {
+      id: target.issueId, projectId: moved.id, key: 'ENG-1', title: 'First', parent: null,
+      url: 'https://linear.app/example/issue/ENG-1', status: 'Todo', statusType: 'unstarted' as const,
+    }
+    const reader = {
+      catalog: vi.fn(async () => ({ scope, projects: [moved] })),
+      issues: vi.fn(async () => []),
+      detail: vi.fn(async () => ({
+        issue, project: moved, description: 'First description', parents: [], parentSummary: '', missing: [],
+        links: [], blockers: [], comments: [], moreComments: false,
+      })),
+    }
+    const browser = createBrowser(reader)
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, linear: browser })
+    expect(reader.catalog).not.toHaveBeenCalled()
+    expect(await call('orbit:linear:catalog')).toEqual({ kind: 'ok', value: { scope, projects: [moved] } })
+    expect(await call('orbit:linear:preview', target)).toMatchObject({
+      kind: 'ok', value: { review: { target: { ...target, projectId: moved.id } }, body: expect.stringContaining('First description') },
+    })
+    expect(reader.detail).toHaveBeenCalledWith(target, expect.any(AbortSignal))
+    for (const kind of ['denied', 'unavailable'] as const) {
+      reader.issues.mockRejectedValueOnce(new LinearAccessError(kind, 'Check connection'))
+      expect(await call('orbit:linear:issues', project)).toEqual({ kind, message: 'Check connection' })
+    }
+    reader.issues.mockRejectedValueOnce(new Error('Incomplete page'))
+    expect(await call('orbit:linear:issues', project)).toMatchObject({ kind: 'transient' })
+    const closing = deferred<never>()
+    reader.issues.mockReturnValueOnce(closing.promise)
+    const read = browser.issues(project)
+    const stopped = watched(browser.dispose())
+    expect(reader.issues).toHaveBeenLastCalledWith(project, expect.objectContaining({ aborted: true }))
+    expect(stopped.state).toBe('pending')
+    closing.reject(new Error('Stopped'))
+    await read
+    await browser.dispose()
+    expect(stopped.state).toBe('answered')
+    expect((await browser.catalog()).kind).toBe('unavailable')
+    expect(reader.catalog).toHaveBeenCalledTimes(1)
+  })
+
   it('registers every channel at once and holds a call that acts until ready resolves', async () => {
     const claude = new FakeAdapter('claude')
     const ready = deferred()

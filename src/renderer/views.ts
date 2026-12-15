@@ -11,11 +11,12 @@ export type NavLabels = 'text' | 'icons'
 export type ThreadWidth = 'standard' | 'wide'
 
 /**
- * What the content area shows: the board, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
+ * What the content area shows: the board, Linear, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
  * is), or one board session's thread.
  */
 export type View =
   | { kind: 'board' }
+  | { kind: 'linear' }
   | { kind: 'for-you' }
   | { kind: 'agents' }
   | { kind: 'sites' }
@@ -23,6 +24,7 @@ export type View =
   | { kind: 'session'; ref: SessionRef }
 
 export const BOARD: View = { kind: 'board' }
+export const LINEAR: View = { kind: 'linear' }
 export const FOR_YOU: View = { kind: 'for-you' }
 export const AGENTS: View = { kind: 'agents' }
 export const SITES: View = { kind: 'sites' }
@@ -39,6 +41,7 @@ export function hasComposer(view: View): boolean {
     case 'session':
     case 'for-you':
       return true
+    case 'linear':
     case 'agents':
     case 'sites':
       return false
@@ -63,7 +66,7 @@ export interface ViewIntent {
 }
 
 /**
- * A view as one string: 'board', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
+ * A view as one string: 'board', 'linear', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
  * 'session:<outside|run>:<id>'. The 'ui.selected' setting and the tab values use it.
  */
 export function viewKey(view: View): string {
@@ -75,6 +78,7 @@ export function viewKey(view: View): string {
 /** The view a key names; no key, 'board', or a key that names nothing (one stored by an older version) is the board. */
 export function viewFromKey(key: string | null | undefined): View {
   if (!key || key === 'board') return BOARD
+  if (key === 'linear') return LINEAR
   if (key === 'for-you') return FOR_YOU
   if (key === 'agents') return AGENTS
   if (key === 'sites') return SITES

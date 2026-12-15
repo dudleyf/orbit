@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { NavTabs } from '../../src/renderer/tabs/NavTabs'
-import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, shiftRunView } from '../../src/renderer/views'
+import { AGENTS, BOARD, FOR_YOU, LINEAR, SHIFTS, SITES, shiftRunView } from '../../src/renderer/views'
 import type { View } from '../../src/renderer/views'
 import { openSettingsSection } from './settingsPage'
 import { pollUntil, tooltipOf } from './tooltip'
@@ -22,7 +22,7 @@ const stripTitle = () => document.querySelector('[data-strip-title]')
 describe('NavTabs', () => {
   it("a card's ticket chip opens the chosen ticket through the shell's bridge", async () => {
     const bridge = createFixtureBridge(sampleSeed())
-    const opened = vi.spyOn(bridge, 'openExternal')
+    const opened = vi.spyOn(bridge, 'openExternal').mockResolvedValue(undefined)
     render(<App bridge={bridge} />)
     const working = await screen.findByRole('region', { name: 'Working' })
     fireEvent.click(await within(working).findByRole('button', { name: '5 Linear tickets, 3 done' }))
@@ -119,11 +119,11 @@ describe('NavTabs', () => {
   })
 
   it.each(['top', 'left'] as const)(
-    'the %s layout is one tablist named Navigation holding exactly Home, Tasks, Agents, Sites and Shifts',
+    'the %s layout is one tablist named Navigation holding exactly Home, Linear, Tasks, Agents, Sites and Shifts',
     (layout) => {
       render(<NavTabs view={BOARD} layout={layout} onSelect={() => {}} />)
       expect(screen.getAllByRole('tablist')).toEqual([nav()])
-      expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+      expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts'])
       expect(nav()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical')
       // No tab offers a context menu.
       fireEvent.contextMenu(screen.getByRole('tab', { name: 'Home' }))
@@ -142,7 +142,7 @@ describe('NavTabs', () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
-    await waitFor(() => expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts']))
+    await waitFor(() => expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts']))
 
     // The layout toggle is on the settings page's General section; Back returns to the tab it was opened from.
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
@@ -150,7 +150,7 @@ describe('NavTabs', () => {
     await waitFor(() => expect(nav()).toHaveAttribute('aria-orientation', 'vertical'))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts'])
     await waitFor(async () => expect(await bridge.settings.get('ui.layout')).toBe('left'))
 
     first.unmount()
@@ -164,14 +164,15 @@ describe('NavTabs', () => {
     const strip = within(nav())
     // Accessible names and tooltips say what each tab is; the due count still shows.
     expect(tooltipOf(strip.getByRole('tab', { name: 'Home' }))).toBe('Home')
+    expect(tooltipOf(strip.getByRole('tab', { name: 'Linear' }))).toBe('Linear')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Tasks 2' }))).toBe('Tasks')
     expect(tooltipOf(strip.getByRole('tab', { name: /^Agents/ }))).toBe('Agents')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Sites' }))).toBe('Sites')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Shifts' }))).toBe('Shifts')
-    expect(strip.getAllByRole('tab')).toHaveLength(5)
+    expect(strip.getAllByRole('tab')).toHaveLength(6)
     // Each tab shows an icon, and every name is only in screen-reader text (VisuallyHidden).
     for (const tab of strip.getAllByRole('tab')) expect(tab.querySelector('svg')).not.toBeNull()
-    for (const words of ['Home', 'Tasks', 'Agents', 'Sites', 'Shifts']) {
+    for (const words of ['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts']) {
       expect(screen.getAllByText(words).map((el) => el.className)).toEqual([expect.stringMatching(/hidden/)])
     }
   })
@@ -181,7 +182,7 @@ describe('NavTabs', () => {
     const home = screen.getByRole('tab', { name: 'Home' })
     expect(tooltipOf(home)).toBeNull()
     expect(home.querySelector('svg')).toBeNull()
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts'])
   })
 
   it('the Top nav setting switches the strip to icons, persists, and survives a restart', async () => {
@@ -248,10 +249,12 @@ describe('NavTabs', () => {
     expect(screen.queryByRole('menuitem', { name: /^New\b/ })).not.toBeInTheDocument()
   })
 
-  it.each(['top', 'left'] as const)('Tasks sits after Home in the %s layout and selects', (layout) => {
+  it.each(['top', 'left'] as const)('Linear sits between Home and Tasks in the %s layout and selects', (layout) => {
     const onSelect = vi.fn()
     render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
-    expect(tabNames().slice(0, 2)).toEqual(['Home', 'Tasks'])
+    expect(tabNames().slice(0, 3)).toEqual(['Home', 'Linear', 'Tasks'])
+    fireEvent.click(screen.getByRole('tab', { name: 'Linear' }))
+    expect(onSelect).toHaveBeenCalledWith(LINEAR)
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     expect(onSelect).toHaveBeenCalledWith(FOR_YOU)
   })
@@ -260,7 +263,7 @@ describe('NavTabs', () => {
     const onSelect = vi.fn()
     // Nothing standing: the tab is there all the same, so the tab after it never moves.
     render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts'])
     fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
     expect(onSelect).toHaveBeenCalledWith(AGENTS)
   })
@@ -269,7 +272,7 @@ describe('NavTabs', () => {
     const onSelect = vi.fn()
     // Nothing published needs to be known: the tab is there all the same.
     render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts'])
     fireEvent.click(screen.getByRole('tab', { name: 'Sites' }))
     expect(onSelect).toHaveBeenCalledWith(SITES)
   })
@@ -277,14 +280,14 @@ describe('NavTabs', () => {
   it.each(['top', 'left'] as const)('Shifts sits last in the %s layout, always shown, selects, and stays lit on a run’s brief', (layout) => {
     const onSelect = vi.fn()
     const view = render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(tabNames()).toEqual(['Home', 'Linear', 'Tasks', 'Agents', 'Sites', 'Shifts'])
     fireEvent.click(screen.getByRole('tab', { name: 'Shifts' }))
     expect(onSelect).toHaveBeenCalledWith(SHIFTS)
     view.rerender(<NavTabs layout={layout} {...base} view={shiftRunView('run-1')} onSelect={onSelect} />)
     expect(screen.getByRole('tab', { name: 'Shifts' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('the strip\'s arrow keys walk Home, Tasks, Agents, Sites and Shifts and wrap at either end; Home and End go to the ends', () => {
+  it('the strip\'s arrow keys walk Home, Linear, Tasks, Agents, Sites and Shifts and wrap at either end; Home and End go to the ends', () => {
     const onSelect = vi.fn()
     const { rerender } = render(<NavTabs layout="top" {...base} view={FOR_YOU} onSelect={onSelect} />)
     const strip = nav()
@@ -383,25 +386,20 @@ describe('NavTabs', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toBe('Tasks1'))
   })
 
-  it('Right pressed five times from Home walks every tab and wraps to Home, focus following', async () => {
+  it.each([
+    ['top', 'text'], ['top', 'icons'], ['left', 'text'], ['left', 'icons'],
+  ] as const)('arrows walk every tab and wrap to Home with focus following (%s, %s)', async (layout, labels) => {
     const onSelect = vi.fn()
-    const navTab = (name: string | RegExp) => within(nav()).getByRole('tab', { name })
-    function Strip() {
+    function Navigation() {
       const [view, setView] = useState<View>(BOARD)
-      return <NavTabs layout="top" view={view} onSelect={(v) => (onSelect(v), setView(v))} />
+      return <NavTabs layout={layout} labels={labels} view={view} onSelect={(v) => (onSelect(v), setView(v))} />
     }
-    render(<Strip />)
-    navTab('Home').focus()
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(navTab('Tasks')).toHaveFocus())
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(navTab('Agents')).toHaveFocus())
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(navTab('Sites')).toHaveFocus())
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(navTab('Shifts')).toHaveFocus())
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-    await waitFor(() => expect(navTab('Home')).toHaveFocus())
-    expect(onSelect.mock.calls.map(([v]) => v)).toEqual([FOR_YOU, AGENTS, SITES, SHIFTS, BOARD])
+    render(<Navigation />)
+    within(nav()).getByRole('tab', { name: 'Home' }).focus()
+    for (const name of ['Linear', 'Tasks', 'Agents', 'Sites', 'Shifts', 'Home']) {
+      fireEvent.keyDown(document.activeElement!, { key: layout === 'top' ? 'ArrowRight' : 'ArrowDown' })
+      await waitFor(() => expect(within(nav()).getByRole('tab', { name })).toHaveFocus())
+    }
+    expect(onSelect.mock.calls.map(([v]) => v)).toEqual([LINEAR, FOR_YOU, AGENTS, SITES, SHIFTS, BOARD])
   })
 })

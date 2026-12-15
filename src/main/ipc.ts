@@ -10,7 +10,10 @@ import { NO_OPENROUTER, type OpenRouterStatus } from '../shared/openrouter'
 import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
-import { isRecord, isStrings } from '../shared/guards'
+import { isRecord, isStrings, isUuid } from '../shared/guards'
+import { launchMessage, type Selection, type Target } from '../shared/linear'
+import { isReviewHashes } from './linear/context'
+import type { LinearBrowser } from './linear/browse'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
@@ -51,7 +54,7 @@ import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseNewSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
@@ -304,6 +307,7 @@ export interface IpcOptions {
   standing?: () => StandingHub | undefined
   /** The Sites tab's hub, once the launch made it. */
   sites?: () => SitesHub | undefined
+  linear?: Omit<LinearBrowser, 'dispose'>
   watches?: Pick<SessionWatches, 'watch' | 'unwatch'>
   /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
   hookPaths?: () => ApprovalHookPaths | null
@@ -399,6 +403,7 @@ export function registerIpc(
     forYou = () => undefined,
     standing = () => undefined,
     sites = () => undefined,
+    linear,
     watches,
     hookPaths = () => null,
     held,
@@ -1133,6 +1138,49 @@ export function registerIpc(
   handle('orbit:standing:open', async (_e, key: unknown, runId: unknown) => {
     const hub = standing()
     await shell.openExternal(openableLink(await (hub ? hub.link(key, runId) : standingLink([], key, runId))))
+  })
+  // The only inputs for browsing are the exact identities the reader will verify against the connector.
+  const noLinear = { kind: 'unavailable', message: 'Connect Linear in Codex to use this view.' }
+  function project(v: unknown): Selection {
+    if (!isRecord(v) || !isUuid(v.workspaceId) || !isUuid(v.userId) || !isUuid(v.projectId)) throw new Error('Invalid Linear project')
+    return { workspaceId: v.workspaceId, userId: v.userId, projectId: v.projectId }
+  }
+  handle('orbit:linear:catalog', (_e, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear catalog request')
+    return linear?.catalog() ?? noLinear
+  })
+  handle('orbit:linear:issues', (_e, at: unknown, ...args: unknown[]) => {
+    if (args.length || !isRecord(at) || Object.keys(at).length !== 3) throw new Error('Invalid Linear project')
+    const selection = project(at)
+    return linear?.issues(selection) ?? noLinear
+  })
+  function issueTarget(at: unknown): Target {
+    if (!isRecord(at) || Object.keys(at).length !== 4 || !isUuid(at.issueId)) throw new Error('Invalid Linear issue')
+    return { ...project(at), issueId: at.issueId }
+  }
+  handle('orbit:linear:preview', (_e, at: unknown, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear issue')
+    const target = issueTarget(at)
+    return linear?.preview(target) ?? noLinear
+  })
+  handle('orbit:linear:start', (_e, request: unknown, ...args: unknown[]) => {
+    if (args.length || !isRecord(request) || Object.keys(request).length !== 4) throw new Error('Invalid Linear launch')
+    const { requestId, review, acceptMissing, input } = request
+    if (!isUuid(requestId) || typeof acceptMissing !== 'boolean') throw new Error('Invalid Linear launch')
+    if (!isRecord(review) || Object.keys(review).length !== 2 || !isReviewHashes(review.hashes)) throw new Error('Invalid Linear review')
+    const target = issueTarget(review.target)
+    // A fresh CLI session only. Commands, parent/fork settings and prepared messages are never renderer options here.
+    const fields = ['provider', 'model', 'effort', 'fast', 'permissionProfile', 'folder', 'extraFolders', 'text', 'images']
+    if (!isRecord(input) || !isCliProvider(input.provider) || Object.keys(input).some(key => !fields.includes(key))) {
+      throw new Error('Invalid Linear session')
+    }
+    const session = parseNewSession(input)
+    const message = launchMessage(session.text, session.images)
+    if ('kind' in message) return message
+    return linear?.start(sessions, {
+      requestId, review: { target, hashes: review.hashes }, acceptMissing,
+      input: { ...session, ...message },
+    }) ?? noLinear
   })
   handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   handle('orbit:sites:refresh', async (_e, force: unknown) => {

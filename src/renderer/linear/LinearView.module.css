@@ -1,0 +1,246 @@
+/* Only the list scrolls, so the project, progress and search stay put. */
+.page {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: var(--padding-xl) var(--padding-2xl) 0;
+  container-type: inline-size;
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-md);
+  padding-bottom: var(--padding-sm);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.line,
+.tools,
+.picker,
+.search {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+}
+
+.line,
+.tools {
+  justify-content: space-between;
+}
+
+.picker {
+  position: relative;
+}
+
+.picker > svg {
+  position: absolute;
+  right: 0;
+  pointer-events: none;
+  color: var(--fg-tertiary);
+}
+
+.project {
+  appearance: none;
+  min-width: 0;
+  padding: var(--padding-xs) var(--padding-2xl) var(--padding-xs) 0;
+  border: 0;
+  background: none;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.spinning {
+  composes: spinning from '../agents/Agents.module.css';
+}
+
+.tools {
+  flex-wrap: wrap;
+}
+
+.search {
+  flex: 1 1 165px;
+}
+
+.tools .all {
+  height: var(--size-height-standard-sm);
+  padding-inline: var(--padding-xs);
+  --item-fill: transparent;
+}
+
+.scroller {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: var(--padding-2xl);
+}
+
+.empty {
+  padding-top: var(--padding-xl);
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  overflow-wrap: anywhere;
+}
+
+.item:not([aria-level='1']) {
+  border-left: var(--border-width-thin) solid var(--border-divider);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: var(--size-height-standard-xs) minmax(0, 5em) minmax(0, 1fr) fit-content(30%) auto;
+  align-items: center;
+  column-gap: var(--gap-lg);
+  padding-block: var(--padding-sm);
+  min-height: var(--size-height-standard-xs);
+}
+
+.row[data-compact] {
+  padding-block: var(--padding-xs);
+}
+
+.fold,
+.key,
+.title,
+.link {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.project:focus-visible,
+.row button:focus-visible,
+.link:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: 1px;
+  border-radius: var(--border-radius-2xs);
+}
+
+.title:hover,
+.key:hover,
+.link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.fold {
+  display: grid;
+  place-items: center;
+  height: var(--size-height-standard-xs);
+  border-radius: var(--border-radius-xs);
+  color: var(--fg-secondary);
+}
+
+.fold:enabled:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.fold:disabled {
+  cursor: default;
+  color: var(--fg-tertiary);
+}
+
+.key {
+  grid-column: 2;
+  font-variant-numeric: tabular-nums;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.status svg {
+  flex: none;
+}
+
+.note {
+  grid-column: 3 / -1;
+}
+
+.cards,
+.history {
+  composes: cards from '../board/Board.module.css';
+}
+
+.cards {
+  margin: 0 0 var(--padding-md) var(--padding-2xl);
+  gap: var(--gap-md);
+}
+
+.history {
+  padding-top: var(--padding-xs);
+  padding-left: var(--padding-lg);
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-lg);
+  padding: var(--padding-md);
+  margin: 0 0 var(--padding-md) var(--padding-2xl);
+  border-radius: var(--border-radius-sm);
+  background: var(--bg-interactive-tertiary-enabled);
+  user-select: text;
+}
+
+.copy {
+  white-space: pre-wrap;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+}
+
+.heading > :first-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.retry {
+  overflow-wrap: anywhere;
+}
+
+.context {
+  position: relative;
+  max-height: 22vh;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+@container (max-width: 420px) {
+  .row {
+    grid-template-columns: var(--size-height-standard-xs) minmax(0, 4.5em) minmax(0, 1fr) auto;
+    column-gap: var(--gap-sm);
+  }
+
+  .start {
+    grid-area: 1 / 4;
+  }
+
+  .status {
+    grid-column: 3;
+  }
+}

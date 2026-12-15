@@ -37,7 +37,7 @@ import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
 import { WriterHeldError } from './providers/types'
 import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
-import { iso } from './store/db'
+import { afterCommit, iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
 import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
@@ -292,6 +292,8 @@ export async function startSession(
   typed: TypedMessage = async (_target, message) => message,
   /** Told the run's row exists (written, its CLI not yet started); nothing is when the start refuses before that. */
   onCreated?: (run: Run) => void,
+  /** Prepared by main after checking the latest Linear issue. Never read from renderer input. */
+  reference?: string,
 ): Promise<Run> {
   const s = parseNewSession(input)
   if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
@@ -299,13 +301,14 @@ export async function startSession(
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
   const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider, s.model) : null
   const message = await acceptMessage(s.text, s.images)
+  const context = fork?.kind === 'context' ? fork.context : reference
+  let created = false
   return sendOrDiscard(message, async () => {
-    // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command, but the `/name` words
+    // A first message prepared around Chad's words is Orbit's, never a command, but the `/name` words
     // in his words are his (read now, before the context joins them). A Scratch session's commands are any scratch
     // folder's, so they are checked before its folder is made.
-    const first = fork?.kind === 'context' ? mentioned(message) : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    const first = context !== undefined ? mentioned(message) : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
-    let created = false
     try {
       return await deps.supervisor.startRun(s.provider, first, {
         model: s.model,
@@ -316,10 +319,11 @@ export async function startSession(
         extraFolders: s.extraFolders,
         ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
-        ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
+        ...(context !== undefined ? { firstMessage: joinParagraphs(message.text, context) } : {}),
         onCreated: (run) => {
-          created = true
           onCreated?.(run)
+          // A committed run keeps its files even if its acknowledgement never gets back.
+          afterCommit(deps.db, () => { created = true })
         },
       })
     } catch (err) {
@@ -327,7 +331,7 @@ export async function startSession(
       if (scratch && !created) rmSync(scratch, { recursive: true, force: true })
       throw err
     }
-  })
+  }, () => created)
 }
 
 /** What a session with the dot under another session says: the dot keeps its one conversation. */

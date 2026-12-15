@@ -1,0 +1,133 @@
+/** Linear's connector returns JSON in a text block, or an MCP structured result. Keep only the fields Orbit uses. */
+import { isRecord, isUuid, trimmedText } from '../../shared/guards'
+import type { Detail, Issue, Project } from '../../shared/linear'
+import { isTicketId, isTicketStateType } from '../../shared/tickets'
+import { httpUrl, isEvidenceUrl } from '../../shared/urls'
+import { parseJsonObject } from '../jsonl'
+import type { Page } from '../providers/codex/pages'
+import { resultText } from '../sites/mcp/types'
+
+/** A definitive loss of access invalidates previously loaded rows. Transient read errors leave them stale. */
+export class LinearAccessError extends Error {
+  readonly kind: 'denied' | 'unavailable'
+
+  constructor(kind: LinearAccessError['kind'], message: string) {
+    super(message)
+    this.kind = kind
+  }
+}
+
+/** Never send a raw connector error (which can contain private data) through to the window. */
+export function readError(message: string): Error {
+  // An issue key such as ENG-403 can appear even in a timeout.
+  const deniedStatus = /(?<!-)\b(401|403|404)\b/.test(message)
+  if (deniedStatus || /\b(forbidden|unauthori[sz]ed|not found|permission denied|access denied|not authenticated|not signed in|not connected|no access)\b/i.test(message)) {
+    return new LinearAccessError('denied', 'Linear denied access or could not find this item. Check your Linear connection in Codex.')
+  }
+  return new Error('Could not read this page from Linear. Try again.')
+}
+
+export type Row = Record<string, unknown>
+
+export function result(answer: unknown): Row {
+  if (isRecord(answer)) {
+    if (answer.isError === true) throw readError(resultText(answer.content))
+    const data = answer.structuredContent ?? parseJsonObject<unknown>(resultText(answer.content))
+    if (isRecord(data)) return data
+  }
+  throw new Error('Linear returned an unreadable page.')
+}
+
+export function page<T>(data: Row, field: string, parse: (item: unknown) => T): Page<T> {
+  const items = data[field]
+  if (!Array.isArray(items) || typeof data.hasNextPage !== 'boolean') throw new Error('Linear returned an incomplete page of ' + field + '.')
+  const nextCursor = data.hasNextPage ? trimmedText(data.cursor) : null
+  if (data.hasNextPage && !nextCursor) throw new Error('Linear did not provide the next page cursor.')
+  return { data: items.map(parse), nextCursor }
+}
+
+/** Ignore an identical overlap between pages. A conflicting UUID or key makes the snapshot ambiguous. */
+export function distinct<T extends { id: string; key: string }>(rows: T[]): T[] {
+  const byId = new Map<string, T>()
+  const keys = new Set<string>()
+  for (const row of rows) {
+    const previous = byId.get(row.id)
+    if (previous && JSON.stringify(previous) === JSON.stringify(row)) continue
+    if (previous || keys.has(row.key)) throw new Error('Linear returned conflicting rows. Refresh the project.')
+    byId.set(row.id, row)
+    keys.add(row.key)
+  }
+  return [...byId.values()]
+}
+
+export function identity(data: Row): string {
+  if (data.isActive === false) throw new LinearAccessError('denied', 'The connected Linear account is inactive.')
+  if (!isUuid(data.id)) throw new Error('Could not verify the Linear identity.')
+  return data.id.toLowerCase()
+}
+
+export function project(row: unknown): Project {
+  const name = isRecord(row) && trimmedText(row.name)
+  if (!isRecord(row) || !name || !isUuid(row.uuid) || typeof row.id !== 'string' || !/^P-(?:[A-Z0-9]+-)*\d+$/.test(row.id)) {
+    throw new Error('Linear returned an invalid project.')
+  }
+  return { id: row.uuid.toLowerCase(), key: row.id, name }
+}
+
+export function issue(row: unknown): Issue {
+  if (!isRecord(row) || !isTicketId(row.id) || !isUuid(row.uuid)) throw new Error('Could not verify the Linear issue identity.')
+  if (row.archivedAt !== null) throw new Error(row.archivedAt ? 'This Linear issue is archived.' : 'Could not verify whether this issue is archived.')
+  if (!isUuid(row.projectId)) throw new Error('This issue has no verified Linear project.')
+  const parent = isUuid(row.parentId) ? row.parentId.toLowerCase() : row.parentId
+  if (parent !== null && !isUuid(parent) && !isTicketId(parent)) throw new Error('Linear returned an invalid parent issue.')
+  const title = trimmedText(row.title)
+  const status = trimmedText(row.status)
+  if (!title || !status) throw new Error('Linear did not return the issue title and status.')
+  const url = typeof row.url === 'string' && isEvidenceUrl(row.url) ? httpUrl(row.url) : null
+  if (url?.host !== 'linear.app' || !new RegExp('^/[^/]+/issue/' + row.id + '(?:/|$)').test(url.pathname)) {
+    throw new Error('The Linear URL does not match the issue.')
+  }
+  return {
+    id: row.uuid.toLowerCase(), key: row.id, title, projectId: row.projectId.toLowerCase(), parent,
+    url: url.href, status, statusType: isTicketStateType(row.statusType) ? row.statusType : null,
+  }
+}
+
+/** An explicit null is an empty description. An omitted field is not evidence that the issue is empty. */
+export function description(data: Row): string {
+  if (data.description === null) return ''
+  if (typeof data.description !== 'string') throw new Error('Linear did not return the issue description.')
+  return data.description
+}
+
+export function blockers(data: Row): string[] {
+  if (!isRecord(data.relations) || !Array.isArray(data.relations.blockedBy)) throw new Error('Missing Linear relations.')
+  return data.relations.blockedBy.map((entry: unknown) => {
+    if (!isRecord(entry) || !isTicketId(entry.id) || !trimmedText(entry.title)) throw new Error('Invalid blocker.')
+    return entry.id + ' ' + entry.title
+  })
+}
+
+export function pullRequests(data: Row): string[] {
+  if (!Array.isArray(data.attachments)) throw new Error('Missing Linear attachments.')
+  const links = new Set<string>()
+  for (const attachment of data.attachments) {
+    const url = isRecord(attachment) ? httpUrl(attachment.url) : null
+    if (url?.origin !== 'https://github.com' || url.username || url.password) continue
+    const pr = /^\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*(?=\/|$)/.exec(url.pathname)
+    if (pr) links.add(url.origin + pr[0])
+  }
+  return [...links]
+}
+
+export type Comment = Detail['comments'][number] & { id: string }
+
+export function comment(row: unknown): Comment {
+  if (!isRecord(row) || typeof row.body !== 'string' || typeof row.createdAt !== 'string' || !Number.isFinite(Date.parse(row.createdAt))) {
+    throw new Error('Invalid Linear comment.')
+  }
+  const author = trimmedText(isRecord(row.author) ? row.author.name : row.author)
+  const id = trimmedText(row.id)
+  if (!id || !author) throw new Error('Invalid Linear comment identity.')
+  return { id, author, createdAt: row.createdAt, body: row.body }
+}

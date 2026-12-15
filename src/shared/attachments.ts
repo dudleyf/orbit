@@ -61,6 +61,9 @@ export const FILES_TOO_LARGE = `At most ${mb(MAX_MESSAGE_FILE_BYTES)} MB of file
 export const NOT_A_PDF = 'That file is not a PDF'
 export const EMPTY_MESSAGE = 'Write a message or attach a file'
 
+/** The upload was well formed, but its bytes do not match its declared file type. */
+export class AttachmentContentError extends Error {}
+
 /** A message to an agent once main has saved its attachments: what every send path carries. */
 export interface UserMessage {
   text: string
@@ -302,10 +305,10 @@ export function parseAttachments(v: unknown): Attachment[] {
     const { mediaType, data, name } = i
     if (typeof mediaType !== 'string' || !MEDIA_TYPE.test(mediaType) || typeof data !== 'string' || !BASE64.test(data)) throw new Error(UNREADABLE_FILE)
     // An empty file attaches (an empty .env, say); an image with no bytes is none.
-    if (!data && isImageMediaType(mediaType)) throw new Error(UNREADABLE_FILE)
+    if (!data && isImageMediaType(mediaType)) throw new AttachmentContentError(UNREADABLE_FILE)
     const limit = sizeLimit(mediaType)
     if (base64Bytes(data) > limit.bytes) throw new Error(limit.reason)
-    if (mediaType === PDF_MEDIA_TYPE && !data.startsWith(PDF_SIGNATURE_BASE64)) throw new Error(NOT_A_PDF)
+    if (mediaType === PDF_MEDIA_TYPE && !data.startsWith(PDF_SIGNATURE_BASE64)) throw new AttachmentContentError(NOT_A_PDF)
     // The type passed MEDIA_TYPE, so it stands as given: an inline image keeps no name, any other file its own.
     return { ...kindOf({ type: mediaType, name }), data }
   })

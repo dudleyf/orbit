@@ -1,0 +1,170 @@
+/** One short-lived Codex app-server per read. Only connector calls run on the thread, never a model turn. */
+import { isUuid, trimmedText } from '../../shared/guards'
+import type { Catalog, Detail, Issue, Project, Scope, Selection, Target } from '../../shared/linear'
+import { openAppServer, type Rpc, startEphemeralThread } from '../providers/codex/appServer'
+import { allPages } from '../providers/codex/pages'
+import type { ListMcpServerStatusResponse } from '../providers/codex/protocol/v2/ListMcpServerStatusResponse'
+import { CODEX_APPS_SERVER, configuredMcpServers } from '../sites/chatgptSites'
+import * as parse from './parse'
+import { LinearAccessError, type Row } from './parse'
+
+export { LinearAccessError }
+
+export interface LinearReader {
+  catalog(signal: AbortSignal): Promise<Catalog>
+  issues(at: Selection, signal: AbortSignal): Promise<Issue[]>
+  detail(at: Target, signal: AbortSignal): Promise<Detail>
+}
+
+const ISSUE_FIELDS = ['id', 'uuid', 'title', 'projectId', 'parentId', 'url', 'status', 'statusType', 'archivedAt']
+type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
+type Call = (tool: Tool, args: Row) => Promise<Row>
+
+// Even setup failures can contain private stderr. Translate transport errors before exposing them to the view.
+async function transport<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof LinearAccessError) throw error
+    throw parse.readError(error instanceof Error ? error.message : '')
+  }
+}
+
+async function connect(rpc: Rpc, cwd: string, signal: AbortSignal): Promise<Call> {
+  const names = await configuredMcpServers(rpc)
+  const threadId = await startEphemeralThread(rpc, cwd, Object.fromEntries(names.map(name => [name, false])))
+  const status = await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }) as ListMcpServerStatusResponse
+  const server = status.data.find(s => s.name === CODEX_APPS_SERVER)
+  if (server?.authStatus === 'notLoggedIn' || server?.runtimeStatus === 'authenticationRequired') {
+    throw new LinearAccessError('denied', 'Sign in to ChatGPT in Codex to use Linear.')
+  }
+  if (server?.toolsError) throw parse.readError(server.toolsError)
+  return async (tool, args) => {
+    signal.throwIfAborted()
+    if (!server?.tools?.[tool]) throw new LinearAccessError('unavailable', 'Connect Linear in Codex to use this view.')
+    const answer = await transport(signal, () => rpc('mcpServer/tool/call', { threadId, server: CODEX_APPS_SERVER, tool, arguments: args }))
+    signal.throwIfAborted()
+    return parse.result(answer)
+  }
+}
+
+export function createReader(binary: () => Promise<string | null>): LinearReader {
+  async function read<T>(at: Scope | null, signal: AbortSignal, load: (call: Call, scope: Scope) => Promise<T>): Promise<T> {
+    const bin = await transport(signal, binary)
+    signal.throwIfAborted()
+    if (!bin) throw new LinearAccessError('unavailable', 'Install Codex and connect Linear to use this view.')
+    const server = await transport(signal, () => openAppServer(bin, signal, 'Orbit only reads Linear'))
+    try {
+      const call = await transport(signal, () => connect(server.rpc, server.cwd, signal))
+      const scope = {
+        workspaceId: parse.identity(await call('linear.get_workspace', {})),
+        userId: parse.identity(await call('linear.get_user', { query: 'me' })),
+      }
+      if (at && (scope.workspaceId !== at.workspaceId || scope.userId !== at.userId)) {
+        throw new LinearAccessError('denied', 'The Linear account or workspace changed. Choose a project again.')
+      }
+      return await load(call, scope)
+    } finally {
+      await server.close()
+    }
+  }
+  return {
+    catalog: signal => read(null, signal, async (call, scope) => ({ scope, projects: await projects(call) })),
+    issues: (at, signal) => read(at, signal, async call => {
+      if (!isUuid(at.projectId)) throw new Error('Invalid Linear project.')
+      const args = { project: at.projectId, fields: ISSUE_FIELDS, includeArchived: false }
+      const rows = await allPages('Linear issues', async cursor => {
+        const result = await call('linear.list_issues', { ...args, ...(cursor && { cursor }) })
+        return parse.page(result, 'issues', parse.issue)
+      })
+      if (rows.some(row => row.projectId !== at.projectId)) throw new Error('Linear returned issues from a different project.')
+      return parse.distinct(rows)
+    }),
+    detail: (at, signal) => read(at, signal, call => detail(call, at, signal)),
+  }
+}
+
+async function projects(call: Call, query?: string): Promise<Project[]> {
+  const args = { fields: ['id', 'uuid', 'name'], includeArchived: false, ...(query && { query }) }
+  return parse.distinct(await allPages('Linear projects', async cursor => {
+    const result = await call('linear.list_projects', { ...args, ...(cursor && { cursor }) })
+    return parse.page(result, 'projects', parse.project)
+  }))
+}
+
+/** Read the sixth to tell whether there was earlier discussion. Page through ties at the cutoff before ranking by ID. */
+async function comments(call: Call, issueId: string): Promise<Pick<Detail, 'comments' | 'moreComments'>> {
+  const seen = new Set<string>()
+  let cutoff: number | undefined
+  const rows = await allPages('Linear comments', async cursor => {
+    const result = await call('linear.list_comments', { issueId, orderBy: 'createdAt', limit: 6, ...(cursor && { cursor }) })
+    const page = parse.page(result, 'comments', parse.comment)
+    const data = page.data.filter(row => {
+      if (seen.has(row.id)) return false
+      seen.add(row.id)
+      if (seen.size === 5) cutoff = Date.parse(row.createdAt)
+      return true
+    })
+    const last = data.at(-1)
+    const pastCutoff = last && cutoff !== undefined && Date.parse(last.createdAt) < cutoff
+    return { data, nextCursor: pastCutoff ? null : page.nextCursor }
+  })
+  rows.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id))
+  return { comments: rows.slice(0, 5).map(({ author, createdAt, body }) => ({ author, createdAt, body })), moreComments: rows.length > 5 }
+}
+
+async function detail(call: Call, at: Target, signal: AbortSignal): Promise<Detail> {
+  if (!isUuid(at.issueId)) throw new Error('Invalid Linear issue identity.')
+  const fields = [...ISSUE_FIELDS, 'description', 'project', 'relations', 'attachments']
+  const data = await call('linear.get_issue', { id: at.issueId, fields })
+  const issue = parse.issue(data)
+  if (issue.id !== at.issueId) throw new Error('Linear returned a different issue.')
+  const description = parse.description(data)
+  // get_issue names the project but omits its key. Match by the live UUID, including after a move.
+  const name = trimmedText(data.project)
+  if (!name) throw new Error('Linear did not return the issue’s project.')
+  const project = (await projects(call, name)).find(p => p.id === issue.projectId)
+  if (!project) throw new LinearAccessError('denied', 'This issue’s Linear project is no longer accessible.')
+
+  const missing: string[] = []
+  async function optional<T>(label: string, load: () => T | Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await load()
+    } catch {
+      signal.throwIfAborted()
+      missing.push(label)
+      return fallback
+    }
+  }
+
+  const parents: Issue[] = []
+  const visited = new Set([issue.id, issue.key])
+  let parentSummary = ''
+  let ref = issue.parent
+  while (ref) {
+    const id = ref
+    const parent = await optional('Parent path', async () => {
+      if (visited.has(id)) throw new Error('Cyclic parent path.')
+      const row = await call('linear.get_issue', { id, fields: [...ISSUE_FIELDS, 'description'] })
+      const item = parse.issue(row)
+      if ((id !== item.id && id !== item.key) || visited.has(item.id) || visited.has(item.key)) throw new Error('Invalid parent path.')
+      return { row, item }
+    }, null)
+    if (!parent) {
+      if (!parents.length) missing.push('Parent summary')
+      break
+    }
+    if (!parents.length) parentSummary = await optional('Parent summary', () => Array.from(parse.description(parent.row)).slice(0, 500).join(''), '')
+    parents.push(parent.item)
+    visited.add(parent.item.id).add(parent.item.key)
+    ref = parent.item.parent
+  }
+
+  return {
+    issue, description, project, parents: parents.reverse(), parentSummary, missing,
+    blockers: await optional('Blockers', () => parse.blockers(data), []),
+    links: await optional('Pull requests', () => parse.pullRequests(data), []),
+    ...await optional('Comments', () => comments(call, issue.id), { comments: [], moreComments: false }),
+  }
+}

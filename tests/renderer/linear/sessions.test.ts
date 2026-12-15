@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest'
+import { EMPTY_LAYOUT } from '../../../src/shared/board'
+import type { Issue, Link } from '../../../src/shared/linear'
+import { familyOpens, RECENT_MS } from '../../../src/shared/outside'
+import type { OutsideRow } from '../../../src/shared/types'
+import { issueSessions, visibleSessions } from '../../../src/renderer/linear/sessions'
+import { fakeJobs } from '../../fakeJobs'
+import { outsideRow } from '../helpers'
+
+const now = Date.parse('2026-12-14T12:00:00Z')
+const at = (days: number) => new Date(now - days * RECENT_MS).toISOString()
+const scope = { workspaceId: 'workspace', userId: 'user' }
+const issueId = 'uuid-1'
+const issue: Issue = {
+  id: issueId, key: 'ENG-1', title: 'Update the API', projectId: 'project', parent: null,
+  url: 'https://linear.app/example/issue/ENG-1', status: 'Todo', statusType: 'unstarted',
+}
+const working = { lastTurn: 'in_progress', processRunning: true } as const
+const waiting = { needsYou: true, waitingReason: 'approval' } as const
+const row = (id: string, fields: Partial<OutsideRow> = {}) =>
+  outsideRow({ id, kind: 'run', lastActivityAt: at(0), ...fields })
+const linked = (id: string, fields: Partial<OutsideRow> = {}, link: Partial<Link> = {}) =>
+  row(id, { ...fields, linear: { ...scope, issueId, startedAt: now, ...link } })
+const project = (rows: OutsideRow[], issues = [issue]) => issueSessions(scope, issues, rows, EMPTY_LAYOUT, now)
+
+describe('issueSessions', () => {
+  it('counts one waiting family and one separate worker across providers, keeping the run over its native row', () => {
+    const parent = linked('parent', working, { startedAt: now - 1 })
+    const native = row('native', { kind: 'outside', cardKey: parent.cardKey })
+    const child = row('child', { parentId: native.id, ...waiting })
+    const other = linked('other', { provider: 'codex', jobs: fakeJobs(2) })
+    const view = project([native, other, child, parent])
+    const { live, idle, earlier } = view.byIssue.get(issueId)!
+
+    expect(view.activity.get(issueId)).toEqual({ working: 1, waiting: 1 })
+    expect(live.map(f => f.row.id)).toEqual([parent.id, other.id])
+    const [waitingFamily, background] = live
+    expect(waitingFamily.placement).toMatchObject({ column: 'needs_you', reason: 'approval' })
+    expect(familyOpens(waitingFamily).id).toBe(child.id)
+    expect(background.placement).toMatchObject({ column: 'working', background: 2 })
+    expect(idle).toEqual([])
+    expect(earlier).toEqual([])
+    expect(child.parentId).toBe(native.id)
+  })
+
+  it('requires the current workspace, account and issue UUID even when the same key or issue text appears elsewhere', () => {
+    const mine = linked('mine', working)
+    const rows = [
+      mine,
+      linked('other-account', working, { userId: 'someone-else' }),
+      linked('other-workspace', waiting, { workspaceId: 'elsewhere' }),
+      linked('another-issue', { ...waiting, title: issue.key }, { issueId: 'uuid-2' }),
+      row('mention', { ...working, title: issue.key, firstMessage: issue.url }),
+      row('side', { ...waiting, parentId: 'mention' }),
+      linked('foreign-child', { ...waiting, parentId: mine.id }, { userId: 'someone-else' }),
+    ]
+    const view = project(rows)
+    expect([...view.byIssue.keys()]).toEqual([issueId])
+    expect(view.byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual([mine.id])
+    expect(view.activity).toEqual(new Map([[issueId, { working: 1, waiting: 0 }]]))
+    const other = issueSessions({ ...scope, workspaceId: 'elsewhere' }, [issue], rows, EMPTY_LAYOUT, now)
+    expect(other.byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual(['other-workspace'])
+  })
+
+  it('follows a moved issue only in its current project, even through a rename', () => {
+    const rows = [linked('mine', working)]
+    const moved = { ...issue, key: 'API-5', projectId: 'destination' }
+    expect(project(rows, [{ ...issue, id: 'different' }]).byIssue.has(issueId)).toBe(false)
+    expect(project(rows, [moved]).byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual(['mine'])
+  })
+
+  it('folds done and previous families once, honoring a Home group pin for idle work', () => {
+    const done = linked('done', { markedDoneAt: at(0) })
+    const previous = linked('previous', { lastActivityAt: at(2) })
+    const child = row('side', { parentId: previous.id, lastActivityAt: at(2) })
+    const pinned = linked('pinned', { lastActivityAt: at(31) })
+    const layout = {
+      groups: [{ id: 'g', label: 'Pinned' }], groupOf: { [pinned.cardKey]: 'g' }, pinned: [done.cardKey, 'group:g'],
+    }
+    const view = issueSessions(scope, [issue], [child, pinned, previous, done], layout, now)
+    const cards = view.byIssue.get(issueId)!
+    expect(cards.earlier.map(r => r.id)).toEqual([done.id, previous.id])
+    expect(cards.idle.map(f => f.row.id)).toEqual([pinned.id])
+    expect(cards.live).toEqual([])
+  })
+
+  it('resumes a session after 31 days without a second card', () => {
+    const old = linked('old', { lastActivityAt: at(31) }, { startedAt: now - 31 * RECENT_MS })
+    const before = project([old]).byIssue.get(issueId)!
+    expect(before.earlier.map(r => r.id)).toEqual([old.id])
+    expect(visibleSessions(before)).toEqual([])
+    const resumed = { ...old, ...working, lastActivityAt: at(0), recordActivityAt: at(0) }
+    const after = project([resumed]).byIssue.get(issueId)!
+    expect(after.earlier).toEqual([])
+    expect(after.live.map(f => f.row.id)).toEqual([old.id])
+    expect(after.idle).toEqual([])
+  })
+
+  it('counts a still-running background loop on an old session until the loop expires', () => {
+    const loop = linked('loop', {
+      lastActivityAt: at(31),
+      jobs: [{ id: 'job', kind: 'loop', name: 'Check', startedAt: at(31), activity: null, until: at(-1) }],
+    })
+    expect(project([loop]).activity.get(issueId)).toEqual({ working: 1, waiting: 0 })
+    const expired = issueSessions(scope, [issue], [loop], EMPTY_LAYOUT, now + RECENT_MS)
+    expect(expired.byIssue.get(issueId)!.earlier).toEqual([loop])
+  })
+
+  it('keeps aged ancestors for working or waiting grandchildren until activity stops', () => {
+    const root = linked('root', { lastActivityAt: at(31) })
+    const side = row('side', { parentId: root.id, lastActivityAt: at(31) })
+    const child = row('child', { parentId: side.id, ...working })
+    const live = project([child, side, root])
+    expect(live.activity.get(issueId)).toEqual({ working: 1, waiting: 0 })
+    expect(live.byIssue.get(issueId)!.live[0].row.id).toBe(root.id)
+    const needsYou = project([root, { ...child, ...waiting }, side])
+    expect(needsYou.activity.get(issueId)).toEqual({ working: 0, waiting: 1 })
+    const cards = needsYou.byIssue.get(issueId)!
+    expect(familyOpens(cards.live[0]).id).toBe(child.id)
+    expect(cards.earlier).toEqual([])
+    const stale = row(child.id, { parentId: side.id, ...waiting, lastActivityAt: at(2) })
+    expect(project([root, side, stale]).byIssue.get(issueId)!.earlier).toEqual([root])
+  })
+
+  it('orders live and idle cards together by launch time and run ID through status and activity changes', () => {
+    const first = linked('z', { lastActivityAt: at(0.5) }, { startedAt: now - 2 * RECENT_MS })
+    const second = linked('a', working, { startedAt: now - RECENT_MS })
+    const third = linked('b', { lastActivityAt: at(0.25) }, { startedAt: now - RECENT_MS })
+    const before = project([third, second, first]).byIssue.get(issueId)!
+    const after = project([
+      { ...first, ...working, lastActivityAt: at(0), recordActivityAt: at(0) },
+      { ...third, ...waiting },
+      { ...second, lastTurn: 'completed' },
+    ]).byIssue.get(issueId)!
+    expect(visibleSessions(before).map(f => f.row.id)).toEqual(['z', 'a', 'b'])
+    expect(visibleSessions(after).map(f => f.row.id)).toEqual(['z', 'a', 'b'])
+    expect(after.live.map(f => f.row.id)).toEqual(['z', 'b'])
+    expect(after.idle.map(f => f.row.id)).toEqual(['a'])
+  })
+})

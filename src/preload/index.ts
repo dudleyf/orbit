@@ -157,6 +157,12 @@ const orbit: OrbitBridge = {
     refresh: (force) => ipcRenderer.invoke('orbit:standing:refresh', force),
     open: (key, runId) => ipcRenderer.invoke('orbit:standing:open', key, runId),
   },
+  linear: {
+    catalog: () => ipcRenderer.invoke('orbit:linear:catalog'),
+    issues: (at) => ipcRenderer.invoke('orbit:linear:issues', at),
+    preview: (at) => ipcRenderer.invoke('orbit:linear:preview', at),
+    start: (request) => ipcRenderer.invoke('orbit:linear:start', request),
+  },
   sites: {
     list: () => ipcRenderer.invoke('orbit:sites:list'),
     refresh: (force) => ipcRenderer.invoke('orbit:sites:refresh', force),

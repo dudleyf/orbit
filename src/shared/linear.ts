@@ -1,0 +1,73 @@
+import { AttachmentContentError, parseMessage } from './attachments'
+import type { NewSession } from './thread'
+import type { TicketStateType } from './tickets'
+
+/** IDs persist through renames and moves. Keys are the human-readable identifiers Linear displays. */
+export type Scope = { workspaceId: string; userId: string }
+export type Project = { id: string; key: string; name: string }
+export type Selection = Scope & { projectId: string }
+export type Target = Selection & { issueId: string }
+export type Issue = {
+  id: string
+  key: string
+  title: string
+  projectId: string
+  /** Linear may name an issue's parent by key or UUID. */
+  parent: string | null
+  url: string
+  status: string
+  statusType: TicketStateType | null
+}
+export type Read<T> = { kind: 'ok'; value: T } | { kind: 'unavailable' | 'denied' | 'transient'; message: string }
+export type Catalog = { scope: Scope; projects: Project[] }
+export type Detail = {
+  issue: Issue
+  description: string
+  project: Project
+  parents: Issue[]
+  parentSummary: string
+  blockers: string[]
+  links: string[]
+  missing: string[]
+  moreComments: boolean
+  comments: { author: string; createdAt: string; body: string }[]
+}
+
+/** The renderer returns only the identity and section hashes it reviewed. Main builds the body again at send. */
+export type Review = { target: Target; hashes: Record<string, string> }
+export type Preview = { review: Review; body: string; missing: string[]; detail: Detail }
+export type Decision =
+  | { kind: 'ready' }
+  | { kind: 'changed'; preview: Preview; sections: string[] }
+  | { kind: 'partial'; preview: Preview }
+  | { kind: 'moved'; target: Target }
+
+export type Launch = { requestId: string; review: Review; acceptMissing: boolean; input: NewSession }
+export type Outcome = Exclude<Decision, { kind: 'ready' }> | { kind: 'created'; runId: string } | { kind: 'invalid'; message: string }
+
+/** Reject malformed IPC, but let the user replace a bad upload before a launch can create a session. */
+export function launchMessage(text: unknown, images: unknown) {
+  try {
+    return parseMessage(text, images)
+  } catch (error) {
+    if (!(error instanceof AttachmentContentError)) throw error
+    return { kind: 'ok', value: { kind: 'invalid', message: error.message } } as const
+  }
+}
+
+/** Only the stable identity and original launch time travel with a board row. */
+export type Link = Scope & { issueId: string; startedAt: number }
+
+export function compare(review: Review, fresh: Preview, acceptMissing: boolean): Decision {
+  const { target, hashes } = fresh.review
+  const previous = review.target
+  if (previous.workspaceId !== target.workspaceId || previous.userId !== target.userId || previous.issueId !== target.issueId) {
+    throw new Error('The Linear workspace, account or issue changed. Select the issue again.')
+  }
+  if (previous.projectId !== target.projectId) return { kind: 'moved', target }
+  const names = new Set([...Object.keys(hashes), ...Object.keys(review.hashes)])
+  const sections = [...names].filter(name => hashes[name] !== review.hashes[name])
+  if (sections.length) return { kind: 'changed', preview: fresh, sections }
+  if (fresh.missing.length && acceptMissing !== true) return { kind: 'partial', preview: fresh }
+  return { kind: 'ready' }
+}

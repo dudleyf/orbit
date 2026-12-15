@@ -1,4 +1,6 @@
+import type { ReactNode } from 'react'
 import type { Attachment } from '../../shared/attachments'
+import type { Preview } from '../../shared/linear'
 import type { ChildDefaults, NewSession, SessionRef } from '../../shared/thread'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import type { CostChipProps } from '../usage/CostChip'
@@ -55,6 +57,13 @@ export type ComposerMode =
        * remembered as the board's.
        */
       child?: { defaults: ChildDefaults; onCancel(): void }
+      /** A freeform Linear session has its own default folder and never dispatches commands. */
+      issue?: {
+        heading(provider: Provider): ReactNode
+        defaultFolder: string | null
+        useAsDefault?(folder: string): void
+        preview?: Pick<Preview, 'review' | 'missing'>
+      }
       /**
        * Add to a shift beside Send: the box's words, in its folder, on the model picked in it (none picked: the shift
        * model). Not offered without it, nor on a provider that runs nowhere on this Mac (the dot).

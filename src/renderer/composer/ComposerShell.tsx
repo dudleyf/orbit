@@ -55,6 +55,8 @@ export interface ComposerShellProps extends ShellProps {
   commands: { target: CommandTarget | null; files?: CommandTarget | null; filesVersion?: string; fileExtras?: readonly string[]; orbit: OrbitCommand[] }
   /** A line above the box, such as what a child session starts under. */
   lead?: ReactNode
+  /** When a send needs explicit confirmation, require the named button instead of Enter in the box. */
+  confirmSend?: string
   /** A reply's session cost, kept with the week's ratio at the row's right end. */
   cost?: ReactNode
   /**
@@ -113,6 +115,7 @@ export function ComposerShell({
   pickers,
   commands,
   lead = null,
+  confirmSend,
   cost = null,
   onSend,
   onShell,
@@ -278,7 +281,7 @@ export function ComposerShell({
     // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
     if (composing(e)) return
     e.preventDefault()
-    send()
+    if (!confirmSend) send()
   }
 
   return (
@@ -335,6 +338,8 @@ export function ComposerShell({
                   onClick={onStop}
                 />
               </HoverTooltip>
+            ) : confirmSend ? (
+              <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={send}>{confirmSend}</Button>
             ) : (
               <Button
                 hierarchy="primary"

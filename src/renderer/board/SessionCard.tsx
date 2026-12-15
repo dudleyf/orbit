@@ -5,7 +5,7 @@ import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } f
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { formatAgo } from '../../shared/status'
+import { formatAgo, NEEDS_YOU_LABEL } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
 import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
@@ -95,6 +95,8 @@ function TurnTime({ startedAt }: { startedAt: string }) {
 
 export interface SessionCardProps {
   row: OutsideRow
+  /** Outside a Home column, spell out the provider, status and ongoing step without a hover. */
+  showActivity?: boolean
   /** Its side sessions on the board (sessions it started), newest first; they have no cards of their own. */
   sideSessions?: SessionFamily['children']
   /** The side session that put this card in Needs you, named under the title, and the one its body opens; null when none did. */
@@ -122,9 +124,9 @@ export interface SessionCardProps {
   /** Shows its shift (row.shift) on the Shifts tab; without it the card shows no shift line. */
   onViewShift?(shiftRunId: string): void
   /** Opens it in the app it lives in (when it has one). */
-  onOpen(id: string): Promise<unknown>
+  onOpen?(id: string): Promise<unknown>
   /** Marks it done, or not done. */
-  onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
+  onSetDone?(row: OutsideRow, done: boolean): Promise<unknown>
   /** Renames the session; without it the card has no Rename. */
   onRename?(row: OutsideRow, title: string): Promise<unknown>
   /** Chad pinned it: it sits first in its column. */
@@ -155,6 +157,7 @@ export interface SessionCardProps {
  */
 export function SessionCard({
   row,
+  showActivity = false,
   sideSessions = [],
   waitingOn = null,
   activeAt,
@@ -173,7 +176,7 @@ export function SessionCard({
   onSetDone,
   onRename,
   pinned = false,
-  onPin = async () => {},
+  onPin,
   dragProps,
   dropActive = false,
   polling = false,
@@ -193,7 +196,9 @@ export function SessionCard({
   const fresh = column !== 'previous' && !cardDone && now - Date.parse(at) < FRESH_MS
   // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
   const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
-  const when = live ? null : formatAgo(at, now)
+  const detail = showActivity && (live ? stepLine(live.provider, live.step, true)?.line
+    : reason === 'approval' ? 'Approval requested' : reason && NEEDS_YOU_LABEL[reason])
+  const when = live && (!showActivity || live.step.startedAt) ? null : formatAgo(at, now)
   const status = [placementLook({ column, unseen, background, jobs }).note, polling && DOT_POLLING, when].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : '', assistant ? styles.assistant : '']
     .filter(Boolean)
@@ -215,7 +220,8 @@ export function SessionCard({
       <div className={styles.band}>
         {/* The status icon and ticket chip sit outside the title's button: the chip is a button of its own. */}
         <CardIcon column={column} unseen={unseen} background={background} jobs={jobs} />
-        <TicketChip tickets={row.tickets} />
+        {showActivity ? <Text variant="body-sm" as="span" tone="secondary">{PROVIDER_LABEL[row.provider]}</Text>
+          : <TicketChip tickets={row.tickets} />}
         {!edit.editing ? (
           <button
             type="button"
@@ -238,6 +244,11 @@ export function SessionCard({
           />
         )}
         <span className={styles.host}>
+          {showActivity && (
+            <Text variant="body-emphasis-sm" as="span">
+              {COLUMN_LOOK[column].label}{live?.step.startedAt && <TurnTime startedAt={live.step.startedAt} />}
+            </Text>
+          )}
           {/* Right-aligned beside the host mark. Seen, not heard: the status icon already says "New output". */}
           {assistant && unseen && (
             <Tag color="lilac" aria-hidden className={styles.newTag}>
@@ -256,7 +267,7 @@ export function SessionCard({
             {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
           </HoverTooltip>
         </span>
-        {app && (
+        {app && onOpen && (
           <HoverTooltip content={`Open in ${app}`} focusable={false} className={styles.outWrap}>
             <Button
               hierarchy="ghost"
@@ -270,28 +281,29 @@ export function SessionCard({
           </HoverTooltip>
         )}
       </div>
+      {detail && <Text variant="body-sm" tone="secondary">{detail}</Text>}
       {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
       {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}
       <div className={styles.foot}>
-        <ReasonTag reason={reason} />
+        {!showActivity && <ReasonTag reason={reason} />}
         {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
-          <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
+          {!showActivity && <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>}
           {dotted([
             folders && <span title={folders.title}>{folders.label}</span>,
             row.git && <GitChip git={row.git} density="card" />,
             row.checks?.length ? <CardChecks checks={row.checks} /> : null,
-            status,
-            live && <TurnTimer {...live} />,
+            showActivity ? when : status,
+            !showActivity && live && <TurnTimer {...live} />,
           ])}
         </Text>
         <div className={styles.iconActions}>
           {/* The dot's card is never done and always leads: it keeps only Rename. */}
-          {!assistant && (
+          {!assistant && onPin && (
             <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
           )}
           {onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />}
-          {!assistant && <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
+          {!assistant && onSetDone && <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
         </div>
       </div>
       {sideSessions.length > 0 && (
@@ -301,8 +313,8 @@ export function SessionCard({
             now={now}
             busy={busy}
             onView={onView}
-            onOpen={(id) => void run(() => onOpen(id))}
-            onSetDone={(side, sideDone) => void run(() => onSetDone(side, sideDone))}
+            onOpen={onOpen && ((id) => void run(() => onOpen(id)))}
+            onSetDone={onSetDone && ((side, sideDone) => void run(() => onSetDone(side, sideDone)))}
           />
         </FoldedRows>
       )}
@@ -414,7 +426,7 @@ export function SideRows({
   now: number
   busy: boolean
   onView(row: OutsideRow): void
-  onOpen(id: string): void
+  onOpen?(id: string): void
   onSetDone?(row: OutsideRow, done: boolean): void
 }) {
   return rows.map(({ row, placement }) => (
@@ -470,7 +482,7 @@ export function SessionRow({
   now: number
   busy: boolean
   onView(row: OutsideRow): void
-  onOpen(id: string): void
+  onOpen?(id: string): void
   badge?: ReactNode
   actions?: ReactNode
   below?: ReactNode
@@ -481,7 +493,7 @@ export function SessionRow({
   const line = rowTitle(row)
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
   const step = liveTurn(placement, [{ row, placement: ownPlacement }])
-  const out = app && (
+  const out = app && onOpen && (
     <HoverTooltip content={`Open in ${app}`} focusable={false} className={actions ? undefined : styles.outWrap}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={`Open ${line} in ${app}`} disabled={busy} onClick={() => onOpen(row.id)} />
     </HoverTooltip>

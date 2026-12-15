@@ -5,7 +5,7 @@ import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orb
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
 import { deferred } from '../deferred'
 import { attachedFiles } from './attached'
-import { launching, pasteFiles, todo } from './helpers'
+import { launching, outsideRow, pasteFiles, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
@@ -310,11 +310,114 @@ describe('App', () => {
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('a stored view key that names no view opens the board, under Home, Tasks, Agents, Sites and Shifts', async () => {
+  it('reads Linear only on entry and restores the tab and project on restart', async () => {
+    const bridge = homeBridge()
+    const catalog = vi.spyOn(bridge.linear, 'catalog')
+    const issues = vi.spyOn(bridge.linear, 'issues')
+    const preview = vi.spyOn(bridge.linear, 'preview')
+    const first = render(<App bridge={bridge} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    await viaTasks()
+    expect(catalog).not.toHaveBeenCalled()
+    expect(issues).not.toHaveBeenCalled()
+    expect(preview).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('tab', { name: 'Linear' }))
+    const project = await screen.findByRole('option', { name: 'Reporting infrastructure' })
+    expect(issues).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: project.getAttribute('value') } })
+    await screen.findByText('Reporting pipeline')
+    expect(await bridge.settings.get('ui.selected')).toBe('linear')
+    first.unmount()
+    render(<App bridge={bridge} />)
+    await screen.findByText('Reporting pipeline')
+    expect(screen.getByRole('tab', { name: 'Linear' })).toHaveAttribute('aria-selected', 'true')
+    expect(issues).toHaveBeenCalledTimes(2)
+    expect(preview).not.toHaveBeenCalled()
+    const open = vi.spyOn(bridge, 'openExternal').mockResolvedValue(undefined)
+    fireEvent.click(screen.getByText('ENG-8'))
+    expect(open).toHaveBeenCalledWith('https://linear.app/example/issue/ENG-8')
+  })
+
+  it('returns from a waiting child through the family tabs to the same Linear search, folds and scroll', async () => {
+    const linear = sampleSeed().linear!
+    const { scope } = linear.catalog
+    const issue = linear.issues.find(row => row.key === 'ENG-10')!
+    const link = { ...scope, issueId: issue.id, startedAt: Date.now() }
+    const top = outsideRow({ id: 'parent', title: 'Review handlers', linear: link })
+    const child = outsideRow({ id: 'child', title: 'Check export', parentId: top.id, needsYou: true, waitingReason: 'approval' })
+    const at = new Date().toISOString()
+    const old = outsideRow({ id: 'old', title: 'Earlier work', linear: link, lastActivityAt: at, markedDoneAt: at })
+    const bridge = createFixtureBridge({
+      linear, outside: [top, child, old],
+      settings: { ...SETTLED, 'ui.selected': 'linear', [`linear.${scope.workspaceId}.${scope.userId}.project`]: issue.projectId },
+    })
+    render(<App bridge={bridge} />)
+    const scroll = () => screen.getByRole('region', { name: 'Project issues' })
+    const button = (name: string | RegExp) => screen.findByRole('button', { name })
+    const tab = (name: RegExp) => screen.getByRole('tab', { name })
+    fireEvent.click(await button('Collapse ENG-8'))
+    fireEvent.scroll(scroll(), { target: { scrollTop: 123 } })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'eng-10' } })
+    fireEvent.scroll(scroll(), { target: { scrollTop: 36 } })
+    fireEvent.click(await button('Open Check export'))
+    expect(await screen.findByRole('tab', { name: /Check export/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(tab(/Review handlers/))
+    fireEvent.click(await button('Linear'))
+    await screen.findByText('Migrate endpoints')
+    expect(screen.getByRole('searchbox')).toHaveValue('eng-10')
+    expect(scroll().scrollTop).toBe(36)
+    expect(await button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(await button('Clear search'))
+    expect(scroll().scrollTop).toBe(123)
+    fireEvent.click(await button('Expand ENG-8'))
+
+    fireEvent.click(await button('Open Check export'))
+    fireEvent.click(await button('Mark done'))
+    await waitFor(() => expect(tab(/Check export/)).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.click(tab(/Review handlers/))
+    fireEvent.click(await button('Mark done'))
+    expect(await screen.findByText('Migrate endpoints')).toBeVisible()
+    expect(screen.getByText(/1 of 5 issues done/)).toHaveTextContent('0 working · 0 needs you')
+    fireEvent.click(await button(/Earlier sessions/))
+    fireEvent.click(await button('Open Review handlers'))
+    expect(await button('Linear')).toBeVisible()
+    await backHome()
+    fireEvent.click(await button('Open Review handlers'))
+    expect(await button('Home')).toBeVisible()
+  })
+
+  it('keeps a 31-day-old Linear parent on the waiting child’s tabs after the child is marked done', async () => {
+    const linear = sampleSeed().linear!
+    const { scope } = linear.catalog
+    const issue = linear.issues.find(row => row.key === 'ENG-10')!
+    const startedAt = Date.now() - 31 * 86_400_000
+    const top = outsideRow({
+      id: 'archived', title: 'Report migration', lastActivityAt: new Date(startedAt).toISOString(),
+      linear: { ...scope, issueId: issue.id, startedAt },
+    })
+    const child = outsideRow({ id: 'fresh', title: 'Verify exports', parentId: top.id, needsYou: true, waitingReason: 'approval' })
+    const bridge = createFixtureBridge({
+      linear, outside: [top, child],
+      settings: { ...SETTLED, 'ui.selected': 'linear', [`linear.${scope.workspaceId}.${scope.userId}.project`]: issue.projectId },
+    })
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Verify exports' }))
+    const done = await screen.findByRole('button', { name: 'Mark done' })
+    expect(screen.getByRole('tab', { name: /Report migration/ })).toHaveAttribute('aria-selected', 'false')
+    fireEvent.click(done)
+    await waitFor(() => expect(done).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByRole('tab', { name: /Verify exports/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: /Report migration/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Linear' }))
+    expect(await screen.findByText(/Earlier sessions/)).toBeVisible()
+    expect(screen.getByText(/1 of 5 issues done/)).toHaveTextContent('0 working · 0 needs you')
+  })
+
+  it('a stored view key that names no view opens the board, under Home, Linear, Tasks, Agents, Sites and Shifts', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     const nav = screen.getByRole('tablist', { name: 'Navigation' })
-    await waitFor(() => expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites', 'Shifts']))
+    await waitFor(() => expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', 'Linear', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites', 'Shifts']))
     expect(within(nav).getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
     const main = within(screen.getByRole('main'))
     expect(await main.findByRole('listitem', { name: 'Rebuild the pricing workbook model' })).toBeInTheDocument()
