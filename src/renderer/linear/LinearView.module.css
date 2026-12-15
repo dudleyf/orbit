@@ -33,23 +33,39 @@
 
 .picker {
   position: relative;
+  flex: 1;
 }
 
 .picker > svg {
   position: absolute;
-  right: 0;
+  right: var(--padding-md);
   pointer-events: none;
   color: var(--fg-tertiary);
 }
 
-.project {
-  appearance: none;
+.projectField {
+  width: 100%;
   min-width: 0;
-  padding: var(--padding-xs) var(--padding-2xl) var(--padding-xs) 0;
-  border: 0;
-  background: none;
+  cursor: text;
+}
+
+.projectField input {
+  padding-right: var(--padding-2xl);
   text-overflow: ellipsis;
-  cursor: pointer;
+}
+
+.projectMenu {
+  width: max(100%, min(460px, 84vw));
+  max-height: min(55vh, 410px);
+}
+
+.pickerNote {
+  padding: var(--padding-sm) var(--padding-lg);
+}
+
+.item[aria-current='location'] > .row {
+  border-radius: var(--border-radius-xs);
+  background: var(--bg-interactive-ghost-light-selected);
 }
 
 .spinning {
@@ -64,7 +80,9 @@
   flex: 1 1 165px;
 }
 
+.line .all,
 .tools .all {
+  flex: none;
   height: var(--size-height-standard-sm);
   padding-inline: var(--padding-xs);
   --item-fill: transparent;
@@ -121,7 +139,6 @@
   text-align: left;
 }
 
-.project:focus-visible,
 .row button:focus-visible,
 .link:focus-visible {
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);

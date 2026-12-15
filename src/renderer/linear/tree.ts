@@ -4,6 +4,8 @@ export type Counts = { working: number; waiting: number }
 export type TreeView = {
   all: boolean
   query: string
+  /** A picker jump opens just this path for the visit, independently of previously saved folds. */
+  jump?: { id: string }
   /** Explicit choices by issue UUID. True means open, false means closed. */
   folds: Record<string, boolean>
   revealed: Set<string>
@@ -15,6 +17,7 @@ type Row = Totals & {
   depth: number
   expanded: boolean
   hasChildren: boolean
+  onPath?: boolean
   missingParent: boolean
 }
 export type Projection = {
@@ -33,6 +36,7 @@ type Branch = {
   missingParent: boolean
   totals: Totals
   matches: boolean
+  onPath?: boolean
 }
 
 function compare(a: Branch, b: Branch): number {
@@ -80,7 +84,7 @@ function forest(branches: Branch[]): Branch[] {
 export function projectTree(issues: Issue[], activity: Map<string, Counts>, view: TreeView): Projection {
   const query = view.query.trim().toLowerCase()
   const revealed = new Set(view.revealed)
-  const branches = issues.map(issue => {
+  const branches: Branch[] = issues.map(issue => {
     const [team, number] = issue.key.split('-')
     const { working, waiting } = activity.get(issue.id) ?? { working: 0, waiting: 0 }
     return {
@@ -103,6 +107,7 @@ export function projectTree(issues: Issue[], activity: Map<string, Counts>, view
     target.working += counts.working
     target.waiting += counts.waiting
     if (parent) {
+      if (node.onPath || issue.id === view.jump?.id) parent.onPath = true
       if (counts.working || counts.waiting) revealed.add(parent.issue.id)
       if (node.matches) parent.matches = true
     }
@@ -127,8 +132,8 @@ export function projectTree(issues: Issue[], activity: Map<string, Counts>, view
     const hasChildren = children.length > 0
     const expanded = hasChildren && (query
       ? children.some(child => child.matches)
-      : view.all || (view.folds[issue.id] ?? revealed.has(issue.id)))
-    rows.push({ issue, depth, expanded, hasChildren, missingParent, ...node.totals })
+      : view.all || node.onPath || (view.folds[issue.id] ?? revealed.has(issue.id)))
+    rows.push({ issue, depth, expanded, hasChildren, onPath: node.onPath, missingParent, ...node.totals })
     if (expanded) {
       for (const child of children.reverse()) stack.push({ node: child, depth: depth + 1 })
     }

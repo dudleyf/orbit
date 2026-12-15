@@ -1,6 +1,6 @@
 /** Linear's connector returns JSON in a text block, or an MCP structured result. Keep only the fields Orbit uses. */
 import { isRecord, isUuid, trimmedText } from '../../shared/guards'
-import type { Detail, Issue, Project } from '../../shared/linear'
+import { matchesNumber, type Detail, type Issue, type IssueMatch, type Project } from '../../shared/linear'
 import { isTicketId, isTicketStateType } from '../../shared/tickets'
 import { httpUrl, isEvidenceUrl } from '../../shared/urls'
 import { parseJsonObject } from '../jsonl'
@@ -72,6 +72,31 @@ export function project(row: unknown): Project {
     throw new Error('Linear returned an invalid project.')
   }
   return { id: row.uuid.toLowerCase(), key: row.id, name }
+}
+
+/** Keep names and emails of other project members out of the renderer. */
+export function catalogProject(row: unknown, userId: string): Project {
+  const item = project(row)
+  const me = (user: unknown) => isRecord(user) && isUuid(user.id) && user.id.toLowerCase() === userId
+  if (!isRecord(row) || !Array.isArray(row.members) || row.lead === undefined) return item
+  return { ...item, mine: me(row.lead) || row.members.some(me) }
+}
+
+export function assignedProject(row: unknown): string | null {
+  if (isRecord(row) && row.projectId === null) return null
+  if (!isRecord(row) || !isUuid(row.projectId)) throw new Error('Could not verify an assigned issue’s project.')
+  return row.projectId.toLowerCase()
+}
+
+/** A workspace search also finds numbers mentioned in titles and descriptions. Never navigate by those. */
+export function issueMatch(row: unknown, number: string): IssueMatch | null {
+  if (!isRecord(row) || !isTicketId(row.id)) throw new Error('Could not verify the Linear issue key.')
+  if (!matchesNumber(row.id, number) || row.archivedAt) return null
+  const title = trimmedText(row.title)
+  if (!title || !isUuid(row.uuid) || row.archivedAt !== null || (row.projectId !== null && !isUuid(row.projectId))) {
+    throw new Error('Could not verify the Linear issue match.')
+  }
+  return { id: row.uuid.toLowerCase(), key: row.id, title, projectId: row.projectId?.toLowerCase() ?? null }
 }
 
 export function issue(row: unknown): Issue {

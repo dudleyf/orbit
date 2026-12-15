@@ -6,6 +6,20 @@ import { isTicketId } from '../../src/shared/tickets'
 
 // Runs only in the isolated live suite. Optional selectors pick a small project and child on this account.
 // Each operation uses the installed Codex transport in a fresh scratch directory. Never print connector data.
+it.skipIf(process.env['ORBIT_LIVE'] !== '1' || !process.env['ORBIT_LINEAR_KEY'])('finds a project by issue key and number', async () => {
+  const reader = createReader(async () => codexBinPath())
+  const signal = new AbortController().signal
+  const key = process.env['ORBIT_LINEAR_KEY']!
+  const { scope, projects } = await reader.catalog(signal)
+  expect(projects.every(p => typeof p.mine === 'boolean')).toBe(true)
+  const exact = await reader.lookup(scope, key, signal)
+  const numeric = await reader.lookup(scope, key.split('-')[1], signal)
+  const match = exact.find(i => i.key === key)
+  expect(!!match && projects.some(p => p.id === match.projectId)).toBe(true)
+  expect(numeric.some(i => i.id === match?.id)).toBe(true)
+  console.log({ projects: projects.length, mine: projects.filter(p => p.mine).length, matches: numeric.length })
+})
+
 it.skipIf(process.env['ORBIT_LIVE'] !== '1')('reads a Linear project and a parent/child pair through Codex', async () => {
   const reader = createReader(async () => codexBinPath())
   const signal = new AbortController().signal

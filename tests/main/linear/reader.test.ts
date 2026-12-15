@@ -11,8 +11,8 @@ const parentUuid = '00000000-0000-4000-8000-0000000000cd'
 const at = { ...scope, projectId }
 const target = { ...at, issueId: childUuid }
 const signal = new AbortController().signal
-const project = { id: 'P-ENG-1', uuid: projectId, name: 'Bridge' }
-const other = { id: 'P-ENG-2', uuid: otherId, name: 'Stairs' }
+const project = { id: 'P-ENG-1', uuid: projectId, name: 'Bridge', lead: null, members: [] }
+const other = { id: 'P-ENG-2', uuid: otherId, name: 'Stairs', lead: null, members: [] }
 const child = {
   id: 'ENG-10', uuid: childUuid, title: 'Railing', parentId: 'ENG-8', projectId,
   status: 'Todo', statusType: 'unstarted', archivedAt: null, url: 'https://linear.app/example/issue/ENG-10/railing',
@@ -32,6 +32,7 @@ function fake(answers: Record<string, (args: Args) => unknown> = {}, status: Arg
     'linear.get_workspace': () => json({ id: scope.workspaceId }),
     'linear.get_user': () => json({ id: scope.userId }),
     'linear.list_projects': () => json({ projects: [project], hasNextPage: false }),
+    'linear.list_issues': () => json({ issues: [], hasNextPage: false }),
     ...answers,
   }
   const rpc = vi.fn<codex.Rpc>(async (method, params) => {
@@ -65,7 +66,7 @@ describe('Linear through Codex', () => {
     })
     await expect(reader.catalog(signal)).resolves.toEqual({
       scope,
-      projects: [{ key: 'P-ENG-1', id: projectId, name: 'Bridge' }, { key: 'P-ENG-2', id: otherId, name: 'Stairs' }],
+      projects: [{ key: 'P-ENG-1', id: projectId, name: 'Bridge', mine: false }, { key: 'P-ENG-2', id: otherId, name: 'Stairs', mine: false }],
     })
     expect(rpc).toHaveBeenCalledWith('thread/start', {
       cwd: '/scratch', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
@@ -74,9 +75,35 @@ describe('Linear through Codex', () => {
     expect(rpc).toHaveBeenCalledWith('mcpServerStatus/list', { threadId: 'th', serverName: 'codex_apps', detail: 'toolsAndAuthOnly' })
     expect(calls['linear.get_user']).toEqual([{ query: 'me' }])
     expect(calls['linear.list_projects']).toMatchObject([
-      { fields: ['id', 'uuid', 'name'], includeArchived: false }, { cursor: 'next', fields: ['id', 'uuid', 'name'], includeArchived: false },
+      { fields: ['id', 'uuid', 'name', 'lead', 'members'], includeArchived: false }, { cursor: 'next', includeArchived: false },
     ])
     expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('includes leads, members and any assigned issue across pages, without duplicating projects or sending member details', async () => {
+    const me = { id: scope.userId, email: 'private@example.com' }
+    const { reader, calls } = fake({
+      'linear.list_projects': () => json({ projects: [
+        { ...project, lead: me }, { ...other, members: [me] },
+        { ...project, uuid: childUuid, id: 'P-3' }, { ...other, uuid: parentUuid, id: 'P-4', members: [{ id: otherId }] },
+      ], hasNextPage: false }),
+      'linear.list_issues': ({ cursor }) => cursor
+        ? json({ issues: [{ projectId: childUuid }, { projectId: childUuid }], hasNextPage: false })
+        : json({ issues: [{ projectId }, { projectId: null }], hasNextPage: true, cursor: 'more' }),
+    })
+    const result = await reader.catalog(signal)
+    expect(result.projects.map(p => p.mine)).toEqual([true, true, true, false])
+    expect(JSON.stringify(result)).not.toContain(me.email)
+    expect(calls['linear.list_issues']).toMatchObject([
+      { assignee: 'me', fields: ['projectId'], includeArchived: false }, { assignee: 'me', cursor: 'more' },
+    ])
+  })
+
+  it('keeps all projects available on a transient assignment error but marks membership incomplete', async () => {
+    const { reader } = fake({ 'linear.list_issues': () => refusal('Timeout') })
+    const { projects } = await reader.catalog(signal)
+    expect(projects[0].name).toBe('Bridge')
+    expect(projects[0].mine).toBeUndefined()
   })
 
   it('reads text JSON, normalizes IDs and keeps the last page', async () => {
@@ -94,6 +121,34 @@ describe('Linear through Codex', () => {
     ])
     expect(methods).not.toContain('turn/start')
     expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('looks up the exact issue key across projects without matching a reference in another issue', async () => {
+    const { reader, calls } = fake({
+      'linear.list_issues': () => json({ issues: [parent, child], hasNextPage: false }),
+    })
+    expect(await reader.lookup(scope, 'ENG-10', signal)).toEqual([
+      { id: childUuid, key: 'ENG-10', title: 'Railing', projectId },
+    ])
+    expect(calls['linear.list_issues']).toEqual([expect.objectContaining({ query: 'ENG-10', includeArchived: false })])
+  })
+
+  it('keeps exact numbers across teams and pages, including an unassigned issue', async () => {
+    const { reader } = fake({
+      'linear.list_issues': ({ cursor }) => cursor
+        ? json({ issues: [{ ...parent, id: 'OPS-10', projectId: null }, { ...child, id: 'ENG-100' }], hasNextPage: false })
+        : json({ issues: [child, parent, { ...child, id: 'OLD-10', archivedAt: '2026-01-01' }], hasNextPage: true, cursor: 'more' }),
+    })
+    expect(await reader.lookup(scope, '10', signal)).toEqual([
+      { id: childUuid, key: 'ENG-10', title: 'Railing', projectId },
+      { id: parentUuid, key: 'OPS-10', title: 'Frame', projectId: null },
+    ])
+  })
+
+  it('verifies the account before searching the workspace', async () => {
+    const { reader, calls } = fake()
+    await expect(reader.lookup({ ...scope, userId: otherId }, '10', signal)).rejects.toMatchObject({ kind: 'denied' })
+    expect(calls['linear.list_issues']).toBeUndefined()
   })
 
   it('accepts a UUID parent reference', async () => {

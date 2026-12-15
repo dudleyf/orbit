@@ -72,7 +72,7 @@ import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
-import { compare, launchMessage, type Catalog, type Detail, type Issue, type Link, type Preview, type Read, type Selection, type Target } from '../../shared/linear'
+import { compare, launchMessage, matchesNumber, type Catalog, type Detail, type Issue, type Link, type Preview, type Read, type Selection, type Target } from '../../shared/linear'
 import { isCliProvider } from '../../shared/types'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
@@ -1724,6 +1724,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     linear: {
       catalog: async () => linear ? { kind: 'ok', value: clone(linear.catalog) } : disconnected,
+      lookup: async (scope, number) => {
+        if (!linear) return disconnected
+        if (scope.workspaceId !== linear.catalog.scope.workspaceId || scope.userId !== linear.catalog.scope.userId) return denied
+        return { kind: 'ok', value: linear.issues.filter(issue => matchesNumber(issue.key, number))
+          .map(({ id, key, title, projectId }) => ({ id, key, title, projectId })) }
+      },
       issues: async at => {
         if (!linear) return disconnected
         if (!canRead(at)) return denied
@@ -2929,7 +2935,7 @@ function sampleLinear(now: number): FixtureSeed['linear'] {
     comments: issue.key === 'ENG-10' ? [{ author: 'Avery', createdAt: new Date(now - 3_600_000).toISOString(), body: 'Start with the weekly report.' }] : [],
     missing: [], blockers: [], moreComments: false,
   }))
-  return { catalog: { scope, projects: [project] }, issues, details }
+  return { catalog: { scope, projects: [{ ...project, mine: true }] }, issues, details }
 }
 
 /** The two agents on ENG-10 in the fixture preview, with a previous conversation to reopen. */

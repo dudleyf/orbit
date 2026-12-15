@@ -1,10 +1,10 @@
 import { AttachmentContentError, parseMessage } from './attachments'
 import type { NewSession } from './thread'
-import type { TicketStateType } from './tickets'
+import { isTicketId, type TicketStateType } from './tickets'
 
 /** IDs persist through renames and moves. Keys are the human-readable identifiers Linear displays. */
 export type Scope = { workspaceId: string; userId: string }
-export type Project = { id: string; key: string; name: string }
+export type Project = { id: string; key: string; name: string; mine?: boolean }
 export type Selection = Scope & { projectId: string }
 export type Target = Selection & { issueId: string }
 export type Issue = {
@@ -20,6 +20,17 @@ export type Issue = {
 }
 export type Read<T> = { kind: 'ok'; value: T } | { kind: 'unavailable' | 'denied' | 'transient'; message: string }
 export type Catalog = { scope: Scope; projects: Project[] }
+export type IssueMatch = Pick<Issue, 'id' | 'key' | 'title'> & { projectId: string | null }
+
+/** Only send an issue identifier or a bare number to Linear. Project text stays local. */
+export function isIssueNumber(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && (isTicketId(value) || /^\d+$/.test(value))
+}
+
+export function matchesNumber(key: string, number: string): boolean {
+  return key === number || key.endsWith('-' + number)
+}
+
 export type Detail = {
   issue: Issue
   description: string

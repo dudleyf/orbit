@@ -11,7 +11,7 @@ import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
 import { isRecord, isStrings, isUuid } from '../shared/guards'
-import { launchMessage, type Selection, type Target } from '../shared/linear'
+import { isIssueNumber, launchMessage, type Selection, type Target } from '../shared/linear'
 import { isReviewHashes } from './linear/context'
 import type { LinearBrowser } from './linear/browse'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
@@ -1139,7 +1139,7 @@ export function registerIpc(
     const hub = standing()
     await shell.openExternal(openableLink(await (hub ? hub.link(key, runId) : standingLink([], key, runId))))
   })
-  // The only inputs for browsing are the exact identities the reader will verify against the connector.
+  // Scope reads to identities the reader verifies against the connector.
   const noLinear = { kind: 'unavailable', message: 'Connect Linear in Codex to use this view.' }
   function project(v: unknown): Selection {
     if (!isRecord(v) || !isUuid(v.workspaceId) || !isUuid(v.userId) || !isUuid(v.projectId)) throw new Error('Invalid Linear project')
@@ -1148,6 +1148,13 @@ export function registerIpc(
   handle('orbit:linear:catalog', (_e, ...args: unknown[]) => {
     if (args.length) throw new Error('Invalid Linear catalog request')
     return linear?.catalog() ?? noLinear
+  })
+  handle('orbit:linear:lookup', (_e, scope: unknown, number: unknown, ...args: unknown[]) => {
+    if (args.length || !isRecord(scope) || Object.keys(scope).length !== 2 ||
+        !isUuid(scope.workspaceId) || !isUuid(scope.userId) || !isIssueNumber(number)) {
+      throw new Error('Invalid Linear issue number or account')
+    }
+    return linear?.lookup({ workspaceId: scope.workspaceId, userId: scope.userId }, number) ?? noLinear
   })
   handle('orbit:linear:issues', (_e, at: unknown, ...args: unknown[]) => {
     if (args.length || !isRecord(at) || Object.keys(at).length !== 3) throw new Error('Invalid Linear project')

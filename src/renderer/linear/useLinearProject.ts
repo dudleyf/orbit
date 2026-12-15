@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isRecord, isUuid } from '../../shared/guards'
-import type { Catalog, Issue, Launch, Preview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
+import type { Catalog, Issue, IssueMatch, Launch, Preview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
 import type { OrbitBridge } from '../../shared/types'
 import { draftFor, useDrafts, type Draft } from '../composer/drafts'
 import { keep } from '../state/useOrbit'
@@ -23,7 +23,10 @@ type Snapshot = {
 }
 
 export interface LinearState extends Snapshot {
-  select(projectId: string): void
+  select(projectId: string, issue?: IssueMatch): void
+  lookup: OrbitBridge['linear']['lookup']
+  mine: boolean
+  toggleMine(): void
   refresh(): void
   inspect(target: Target): void
   openDraft(target: Target): void
@@ -34,7 +37,7 @@ export interface LinearState extends Snapshot {
   created(): void
   search(query: string): void
   showAll(): void
-  fold(id: string, expanded: boolean): void
+  fold(id: string, expanded: boolean, onPath?: boolean): void
   reveal(ids: Set<string>): void
   restoreScroll(): void
   scroller: RefObject<HTMLDivElement>
@@ -117,6 +120,8 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
   const drafts = useDrafts()
   const [uncertain, setUncertain] = useState<Record<string, Uncertain>>({})
   const [settingsError, setSettingsError] = useState(false)
+  const [filter, setFilter] = useState<{ account: string; mine: boolean }>()
+  const lookup = useCallback((scope: Scope, number: string) => read(bridge.linear.lookup(scope, number)), [bridge])
   const selected = useRef<Selection | null>(null)
   const generation = useRef(0)
   const following = useRef<number>()
@@ -152,7 +157,7 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     }
   }, [clear])
 
-  const load = useCallback(async (choice?: { catalog?: Catalog; projectId: string; follow?: IssueDraft }) => {
+  const load = useCallback(async (choice?: { catalog?: Catalog; projectId: string; follow?: IssueDraft; issue?: IssueMatch }) => {
     const request = ++generation.current
     if (choice?.follow) following.current = request
     const current = () => generation.current === request
@@ -169,6 +174,11 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     if (result.kind !== 'ok') return fail(result)
     const catalog = result.value
     const key = accountKey(catalog.scope)
+    if (!choice?.catalog) {
+      const mine = await get(key + '.mine')
+      if (!current()) return
+      setFilter(old => old?.account === key ? old : { account: key, mine: mine === 'true' })
+    }
     if (choice?.follow && (accountKey(choice.follow.target) !== key || !catalog.projects.some(p => p.id === choice.projectId))) {
       return fail({ kind: 'denied', message: 'The destination project is no longer accessible.' })
     }
@@ -204,10 +214,15 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     const before = inspection.current?.issue
     const after = before && rows.value.find(row => row.id === before.id)
     const unchanged = after && keep(before, after) === before
-    if (!unchanged) inspection.current = null
+    const jump = choice?.issue
+    const found = jump && rows.value.some(row => row.id === jump.id)
+    if (!unchanged || jump) inspection.current = null
+    if (found) scroll.current = { top: 0, issueId: jump.id, offset: -56 }
     set(old => ({
-      ...old, issues: rows.value, loading: false, error: null, updatedAt,
-      inspection: unchanged ? old.inspection : null,
+      ...old, issues: rows.value, loading: false, updatedAt,
+      error: jump && !found ? { kind: 'transient', message: jump.key + ' is no longer in this project.' } : null,
+      inspection: unchanged && !jump ? old.inspection : null,
+      view: found ? { ...old.view, query: '', jump: { id: jump.id } } : old.view,
     }))
   }, [bridge, clear, fail, preference, save])
 
@@ -241,7 +256,7 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     const { issueId, offset, top } = query ? searchScroll.current : scroll.current
     const row = issueId && el.querySelector<HTMLElement>(`[data-issue-id="${issueId}"]`)
     el.scrollTop = row ? row.offsetTop + (offset ?? 0) : top
-  }, [visible, ready, query])
+  }, [visible, ready, query, view.jump])
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el || !visible || !ready || !key) return
@@ -297,17 +312,24 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     set(old => ({ ...old, draft, loading: old.loading && !cancelFollow }))
   }
 
-  function change(all: boolean, folds: TreeView['folds']) {
+  function change(all: boolean, folds: TreeView['folds'], dismissJump = false) {
     if (key) save(key + '.view', JSON.stringify({ all, folds }))
-    set(old => ({ ...old, view: { ...old.view, all, folds } }))
+    set(old => ({ ...old, view: { ...old.view, all, folds, jump: dismissJump ? undefined : old.view.jump } }))
   }
 
   const reveal = useCallback((revealed: Set<string>) => {
     if (revealed.size > view.revealed.size) set(old => old.view === view ? { ...old, view: { ...view, revealed } } : old)
   }, [view])
 
+  const account = state.catalog && accountKey(state.catalog.scope)
+  const mine = filter?.account === account && filter.mine
   return {
-    ...state, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail,
+    ...state, scroller, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, mine,
+    toggleMine: () => {
+      if (!account) return
+      setFilter({ account, mine: !mine })
+      save(account + '.mine', String(!mine))
+    },
     openDraft: target => {
       if (!selection || accountKey(selection) !== accountKey(target)) return
       const key = accountKey(target) + '.' + target.issueId
@@ -327,8 +349,8 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
       })
     },
     created: () => set(old => old.draft === state.draft ? { ...old, draft: null } : old),
-    select: projectId => {
-      if (state.catalog?.projects.some(p => p.id === projectId)) void load({ catalog: state.catalog, projectId })
+    select: (projectId, issue) => {
+      if (state.catalog?.projects.some(p => p.id === projectId)) void load({ catalog: state.catalog, projectId, issue })
     },
     refresh: () => void load(),
     search: query => {
@@ -336,6 +358,6 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
       set(old => ({ ...old, view: { ...old.view, query } }))
     },
     showAll: () => change(!view.all, view.folds),
-    fold: (id, expanded) => change(view.all, { ...view.folds, [id]: expanded }),
+    fold: (id, expanded, onPath) => change(view.all, { ...view.folds, [id]: expanded }, onPath),
   }
 }

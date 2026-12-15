@@ -49,6 +49,7 @@ beforeEach(() => {
   open()
   reader = {
     catalog: async () => ({ scope, projects: [project] }),
+    lookup: async () => [],
     issues: async () => [detail.issue],
     detail: async () => detail,
   }

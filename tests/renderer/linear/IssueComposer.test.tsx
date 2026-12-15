@@ -18,7 +18,10 @@ const pick = async (name: string) => act(async () => { fireEvent.click(screen.ge
 const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text = prompt) => fireEvent.change(box(), { target: { value: text } })
 const project = () => screen.getByRole('combobox', { name: 'Project' })
-const choose = async (value: string) => act(async () => { fireEvent.change(project(), { target: { value } }) })
+const choose = async (name: string) => {
+  fireEvent.focus(await screen.findByRole('combobox', { name: 'Project' }))
+  await act(async () => { fireEvent.click(screen.getByRole('option', { name })) })
+}
 const open = (n = 12) => click('Start session for ENG-' + n)
 
 async function setup() {
@@ -36,8 +39,7 @@ async function setup() {
   const read = await bridge.linear.preview(target)
   if (read.kind !== 'ok') throw new Error('Missing fixture preview')
   render(<App bridge={bridge} />)
-  await screen.findByRole('option', { name: second.name })
-  await choose(target.projectId)
+  await choose('Reporting infrastructure')
   await click('Expand ENG-8')
   return { bridge, target, start, deliver, preview: read.value }
 }
@@ -257,8 +259,8 @@ describe('Start a session in Linear', () => {
     await click('Use as default')
     expect(await bridge.settings.get('composer.folder')).toBe('/home')
     expect(await bridge.settings.get('linear.folder')).toBe('/override')
-    await choose(second.id)
-    await choose(target.projectId)
+    await choose(second.name)
+    await choose('Reporting infrastructure')
     await open()
     expect(button('Folder: override')).toBeVisible()
   })
@@ -280,7 +282,7 @@ describe('Start a session in Linear', () => {
     vi.spyOn(bridge.linear, 'issues').mockResolvedValueOnce({ kind: 'ok', value: [preview.detail.issue] })
     vi.spyOn(bridge.linear, 'preview').mockResolvedValueOnce({ kind: 'ok', value: { ...preview, review: { ...preview.review, target: other } } })
     await click('Retry')
-    await choose(target.projectId)
+    await choose('Reporting infrastructure')
     await open()
     expect(box()).toHaveValue('')
     await click('Refresh')
@@ -359,7 +361,7 @@ describe('Start a session in Linear', () => {
       type('Parent draft')
     }
     await act(async () => late.resolve(catalog))
-    expect(project()).toHaveValue(target.projectId)
+    expect(project()).toHaveValue('Reporting infrastructure')
     expect(await bridge.settings.get(`linear.${target.workspaceId}.${target.userId}.project`)).toBe(target.projectId)
     expect(button('Refresh')).toBeEnabled()
     if (action === 'close') expect(screen.queryByRole('combobox', { name: 'Message' })).toBeNull()
@@ -380,15 +382,15 @@ describe('Start a session in Linear', () => {
       ...preview, review: { ...preview.review, target: moved }, detail: { ...preview.detail, issue, project: second },
     } })
     await click('Follow issue')
-    expect(project()).toHaveValue(second.id)
+    expect(project()).toHaveValue(second.name)
     expect(box()).toHaveValue(prompt)
     await click('Send')
     expect(start.mock.calls[1]![0].review.target).toEqual(moved)
-    await choose(target.projectId)
+    await choose('Reporting infrastructure')
     await open(8)
     type('New selection')
     await act(async () => late.resolve({ kind: 'ok', value: { kind: 'created', runId: 'run-1' } }))
-    expect(project()).toHaveValue(target.projectId)
+    expect(project()).toHaveValue('Reporting infrastructure')
     expect(box()).toHaveValue('New selection')
   })
 })

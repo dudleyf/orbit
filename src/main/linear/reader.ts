@@ -1,6 +1,6 @@
 /** One short-lived Codex app-server per read. Only connector calls run on the thread, never a model turn. */
 import { isUuid, trimmedText } from '../../shared/guards'
-import type { Catalog, Detail, Issue, Project, Scope, Selection, Target } from '../../shared/linear'
+import type { Catalog, Detail, Issue, IssueMatch, Project, Scope, Selection, Target } from '../../shared/linear'
 import { openAppServer, type Rpc, startEphemeralThread } from '../providers/codex/appServer'
 import { allPages } from '../providers/codex/pages'
 import type { ListMcpServerStatusResponse } from '../providers/codex/protocol/v2/ListMcpServerStatusResponse'
@@ -12,6 +12,7 @@ export { LinearAccessError }
 
 export interface LinearReader {
   catalog(signal: AbortSignal): Promise<Catalog>
+  lookup(scope: Scope, number: string, signal: AbortSignal): Promise<IssueMatch[]>
   issues(at: Selection, signal: AbortSignal): Promise<Issue[]>
   detail(at: Target, signal: AbortSignal): Promise<Detail>
 }
@@ -70,7 +71,20 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
     }
   }
   return {
-    catalog: signal => read(null, signal, async (call, scope) => ({ scope, projects: await projects(call) })),
+    catalog: signal => read(null, signal, async (call, scope) => {
+      const [list, assigned] = await Promise.all([projects(call, undefined, scope.userId), assignedProjects(call, signal)])
+      return { scope, projects: list.map(project => ({
+        ...project, mine: assigned && (assigned.has(project.id) || project.mine),
+      })) }
+    }),
+    lookup: (scope, number, signal) => read(scope, signal, async call => {
+      const fields = ['id', 'uuid', 'title', 'projectId', 'archivedAt']
+      const rows = await allPages('Linear issue matches', async cursor => {
+        const result = await call('linear.list_issues', { query: number, fields, includeArchived: false, ...(cursor && { cursor }) })
+        return parse.page(result, 'issues', row => parse.issueMatch(row, number))
+      })
+      return parse.distinct(rows.filter(row => row !== null))
+    }),
     issues: (at, signal) => read(at, signal, async call => {
       if (!isUuid(at.projectId)) throw new Error('Invalid Linear project.')
       const args = { project: at.projectId, fields: ISSUE_FIELDS, includeArchived: false }
@@ -85,11 +99,29 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
   }
 }
 
-async function projects(call: Call, query?: string): Promise<Project[]> {
-  const args = { fields: ['id', 'uuid', 'name'], includeArchived: false, ...(query && { query }) }
+async function assignedProjects(call: Call, signal: AbortSignal): Promise<Set<string | null> | undefined> {
+  try {
+    return new Set(await allPages('Linear assignments', async cursor => {
+      const result = await call('linear.list_issues', {
+        assignee: 'me', fields: ['projectId'], includeArchived: false, limit: 250, ...(cursor && { cursor }),
+      })
+      return parse.page(result, 'issues', parse.assignedProject)
+    }))
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof LinearAccessError) throw error
+    // The full picker is still usable, but an incomplete filter must not look like a complete list.
+    return undefined
+  }
+}
+
+async function projects(call: Call, query?: string, userId?: string): Promise<Project[]> {
+  const fields = ['id', 'uuid', 'name']
+  if (userId) fields.push('lead', 'members')
+  const args = { fields, includeArchived: false, ...(query && { query }) }
   return parse.distinct(await allPages('Linear projects', async cursor => {
     const result = await call('linear.list_projects', { ...args, ...(cursor && { cursor }) })
-    return parse.page(result, 'projects', parse.project)
+    return parse.page(result, 'projects', row => userId ? parse.catalogProject(row, userId) : parse.project(row))
   }))
 }
 

@@ -1,0 +1,163 @@
+import { DropdownMenu, DropdownMenuList, Input, InputControlItem, MenuOption, Text } from '@orbit/design-system'
+import { ChevronDown, FolderKanban } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { isIssueNumber, type Catalog, type IssueMatch, type Project, type Read } from '../../shared/linear'
+import type { LinearState } from './useLinearProject'
+import styles from './LinearView.module.css'
+
+type Option = { project: Project; issue?: IssueMatch }
+type Answer = { number: string; result: Read<IssueMatch[]> }
+
+function issueNumber(text: string) {
+  // P-123 and P-TEAM-123 are Linear project keys.
+  if (/^P-/i.test(text)) return null
+  const url = /^https:\/\/linear\.app\/[^/]+\/issue\/([^/?#]+)/i.exec(text)
+  const value = (url?.[1] ?? text.replace(/^#/, '')).toUpperCase()
+  return isIssueNumber(value) ? value : null
+}
+
+function suggestions(projects: Project[], text: string, matches: IssueMatch[]): Option[] {
+  const options: Option[] = []
+  for (const issue of matches) {
+    const project = projects.find(p => p.id === issue.projectId)
+    if (project) options.push({ project, issue })
+  }
+  const words = text.toLowerCase().split(/\s+/)
+  const prefix = text.toUpperCase()
+  for (const project of projects) {
+    const name = project.name.toLowerCase()
+    if (words.every(word => name.includes(word)) || (prefix.startsWith('P-') && project.key.startsWith(prefix))) options.push({ project })
+  }
+  return options
+}
+
+export function ProjectPicker({ catalog, state }: { catalog: Catalog; state: LinearState }) {
+  const { scope, projects } = catalog
+  const { lookup, accessLost, mine } = state
+  const [input, setInput] = useState<string | null>(null)
+  const [answer, setAnswer] = useState<Answer>()
+  const [active, setActive] = useState<string>()
+  const field = useRef<HTMLInputElement>(null)
+  const submitted = useRef(false)
+  const list = useId()
+  const open = input !== null
+  const text = input?.trim() ?? ''
+  const number = issueNumber(text)
+  const current = projects.find(p => p.id === state.selection?.projectId)
+  const filtered = mine ? projects.filter(p => p.mine) : projects
+  const result = number && answer?.number === number ? answer.result : null
+  const waiting = !!number && !result
+  const matches = result?.kind === 'ok' ? result.value : []
+  const options = open ? suggestions(filtered, text, matches) : []
+  const id = (option: Option) => list + '-' + (option.issue ?? option.project).id
+  const index = Math.max(0, options.findIndex(option => id(option) === active))
+  const activeId = options[index] && id(options[index])
+
+  function edit(value: string | null) {
+    submitted.current = false
+    setInput(value)
+    setActive(undefined)
+    setAnswer(undefined)
+  }
+
+  function choose(option: Option) {
+    edit(null)
+    field.current?.blur()
+    state.select(option.project.id, option.issue)
+  }
+
+  useEffect(() => {
+    if (!number) return
+    let live = true
+    const timer = setTimeout(async () => {
+      const result = await lookup(scope, number)
+      if (!live) return
+      if (result.kind === 'denied' || result.kind === 'unavailable') return accessLost(result)
+      setAnswer({ number, result })
+    }, 300)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [number, input, scope, lookup, accessLost])
+
+  // A quick paste and Enter should work even before Codex answers. Multiple teams can share a number.
+  useEffect(() => {
+    if (!submitted.current || waiting) return
+    submitted.current = false
+    if (matches.length === 1 && options[0]?.issue) choose(options[0])
+  }, [result, waiting])
+
+  useLayoutEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeId])
+
+  function keys(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      edit(null)
+      event.currentTarget.blur()
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!options.length) return
+      submitted.current = false
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setActive(id(options[(index + step + options.length) % options.length]))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      if (waiting && !active) submitted.current = true
+      else if (options[index]) choose(options[index])
+    }
+  }
+
+  const message = waiting ? 'Looking up ' + number + '…'
+    : result?.kind === 'transient' ? result.message
+    : mine && projects.some(p => p.mine === undefined) ? 'Could not load all assignments. Refresh to retry.'
+    : options.length ? null
+    : matches.length && matches.every(i => !i.projectId) ? 'No project assigned to ' + number + '.'
+    : mine ? 'No matches in My projects. Turn off the filter to search all projects.'
+    : number ? 'No available project for ' + number + '.'
+    : 'No matching projects.'
+
+  return (
+    <>
+      <div className={styles.picker}>
+        <label className={styles.projectField}>
+          <Input ref={field} icon={<FolderKanban />} role="combobox" aria-label="Project" autoComplete="off" spellCheck={false}
+            aria-expanded={open} aria-controls={open ? list : undefined} aria-autocomplete="list" aria-activedescendant={activeId}
+            placeholder="Find a project or issue number" value={input ?? current?.name ?? ''}
+            onFocus={() => edit('')} onChange={e => edit(e.target.value)} onBlur={() => edit(null)} onKeyDown={keys} />
+        </label>
+        <ChevronDown aria-hidden size={16} />
+        {open && (
+          <DropdownMenu className={styles.projectMenu} onMouseDown={event => event.preventDefault()}>
+            <DropdownMenuList id={list} role="listbox" aria-label="Projects" aria-busy={waiting}>
+              {options.map((option, i) => {
+                const { project, issue } = option
+                const label = issue ? issue.key + ' · ' + issue.title : project.name
+                return (
+                  <MenuOption key={id(option)} id={id(option)} label={label} description={issue && project.name}
+                    count={project.key} aria-label={issue ? label + ' · ' + project.name : label}
+                    active={i === index} selected={i === index}
+                    onMouseMove={() => { submitted.current = false; setActive(id(option)) }} onClick={() => choose(option)} />
+                )
+              })}
+            </DropdownMenuList>
+            {message && <Text className={styles.pickerNote} variant="body-sm" tone="secondary" role="status">{message}</Text>}
+          </DropdownMenu>
+        )}
+      </div>
+      <InputControlItem variant="checkbox" className={styles.all} label="My projects"
+        title="Projects you lead, belong to or have an assigned issue in"
+        state={mine ? 'selected' : 'enabled'} onMouseDown={event => event.preventDefault()}
+        onToggle={() => {
+          submitted.current = false
+          setActive(undefined)
+          state.toggleMine()
+          field.current?.focus()
+        }} />
+    </>
+  )
+}

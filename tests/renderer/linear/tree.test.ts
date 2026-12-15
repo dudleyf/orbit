@@ -69,6 +69,15 @@ describe('projectTree', () => {
     expect(keys(projectTree(issues, idle, { ...view, query: 'unknown' }))).toEqual([])
   })
 
+  it('reveals a picker target through folded ancestors without rewriting the saved view', () => {
+    const leaf = issue('OPS-3', { parent: endpoints.id })
+    const folded = { ...view, folds: { [parent.id]: false, [endpoints.id]: false } }
+    const jumped = projectTree([...issues, leaf], new Map(), { ...folded, jump: { id: leaf.id } })
+    expect(jumped.rows.filter(r => r.onPath).map(r => r.issue.key)).toEqual(['ENG-8', 'ENG-10'])
+    expect(keys(jumped)).toContain('OPS-3')
+    expect(keys(projectTree([...issues, leaf], new Map(), folded))).toEqual(['ENG-8', 'ENG-20'])
+  })
+
   it('keeps paths through completed ancestors open after activity ends, until revisit', () => {
     const root = issue('ENG-1', { status: 'Done', statusType: 'completed' })
     const middle = issue('ENG-2', { parent: root.id, status: 'Done', statusType: 'completed' })

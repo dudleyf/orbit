@@ -3,7 +3,7 @@ import type { ShellRun } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
-import type { Catalog, Issue, Launch, Link, Outcome, Preview, Read, Selection, Target } from './linear'
+import type { Catalog, Issue, IssueMatch, Launch, Link, Outcome, Preview, Read, Scope, Selection, Target } from './linear'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
@@ -855,6 +855,7 @@ export interface OrbitBridge {
   }
   linear: {
     catalog(): Promise<Read<Catalog>>
+    lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
     issues(at: Selection): Promise<Read<Issue[]>>
     preview(at: Target): Promise<Read<Preview>>
     start(request: Launch): Promise<Read<Outcome>>

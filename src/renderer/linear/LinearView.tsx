@@ -10,6 +10,7 @@ import { FoldedRows, FoldToggle, SessionCard, SessionRow, SideRows, sideCount } 
 import { ticketLook } from '../board/TicketChip'
 import { PROVIDER_LABEL } from '../composer/send'
 import { OpenExternal } from '../openExternal'
+import { ProjectPicker } from './ProjectPicker'
 import { visibleSessions, type IssueSessions } from './sessions'
 import { projectTree, type Projection } from './tree'
 import type { LinearState } from './useLinearProject'
@@ -35,15 +36,10 @@ export function LinearView({ state, ...monitor }: { state: LinearState } & Monit
       <header className={styles.head}>
         <div className={styles.line}>
           {catalog?.projects.length ? (
-            <div className={styles.picker}>
+            <>
               <VisuallyHidden role="heading" aria-level={1}>Linear</VisuallyHidden>
-              <Text as="select" variant="body-emphasis-md" aria-label="Project" className={styles.project}
-                value={selection?.projectId ?? ''} onChange={event => state.select(event.target.value)}>
-                <option value="" disabled>Choose a project</option>
-                {catalog.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </Text>
-              <ChevronDown aria-hidden size={16} />
-            </div>
+              <ProjectPicker key={catalog.scope.workspaceId + catalog.scope.userId} catalog={catalog} state={state} />
+            </>
           ) : <Text as="h1" variant="heading-h3">Linear</Text>}
           <Button hierarchy="ghost" size="xs" disabled={loading} onClick={state.refresh}
             startIcon={<RefreshCw className={loading ? styles.spinning : undefined} />}>
@@ -99,11 +95,12 @@ function IssueRow({ row, state, ...monitor }: { row: Projection['rows'][number];
   const inspection = state.inspection?.issueId === issue.id ? state.inspection : null
   const compact = issue.statusType === 'completed' && !working && !waiting
   return (
-    <li data-issue-id={issue.id} aria-level={depth + 1} className={styles.item} style={{ marginInlineStart: `min(${depth * 18}px, 20%)` }}>
+    <li data-issue-id={issue.id} aria-current={state.view.jump?.id === issue.id ? 'location' : undefined}
+      aria-level={depth + 1} className={styles.item} style={{ marginInlineStart: `min(${depth * 18}px, 20%)` }}>
       <div className={styles.row} data-compact={compact || undefined}>
         {hasChildren && (
           <button className={styles.fold} aria-label={`${expanded ? 'Collapse' : 'Expand'} ${issue.key}`} aria-expanded={expanded}
-            disabled={state.view.all || !!state.view.query.trim()} onClick={() => state.fold(issue.id, !expanded)}>
+            disabled={state.view.all || !!state.view.query.trim()} onClick={() => state.fold(issue.id, !expanded, row.onPath)}>
             {expanded ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
           </button>
         )}

@@ -5,7 +5,7 @@ import { preview } from './context'
 import { startLinear } from './start'
 import { LinearAccessError, type LinearReader } from './reader'
 
-export type LinearBrowser = Pick<OrbitBridge['linear'], 'catalog' | 'issues' | 'preview'> & {
+export type LinearBrowser = Pick<OrbitBridge['linear'], 'catalog' | 'lookup' | 'issues' | 'preview'> & {
   start(deps: SessionsDeps, request: Launch): Promise<Read<Outcome>>
   dispose(): Promise<void>
 }
@@ -33,6 +33,7 @@ export function createBrowser(reader: LinearReader): LinearBrowser {
   }
   return {
     catalog: () => read(signal => reader.catalog(signal)),
+    lookup: (scope, number) => read(signal => reader.lookup(scope, number, signal)),
     issues: at => read(signal => reader.issues(at, signal)),
     preview: at => read(async signal => preview(at, await reader.detail(at, signal))),
     start: (deps, request) => track(startLinear(deps, reader, request, quit.signal)),
