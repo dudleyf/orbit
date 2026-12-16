@@ -4,7 +4,7 @@ import type { Issue, IssueMatch, Link } from '../../../src/shared/linear'
 import type { LinkBook, LinkEntry } from '../../../src/shared/linearLinks'
 import { familyOpens, RECENT_MS } from '../../../src/shared/outside'
 import type { OutsideRow } from '../../../src/shared/types'
-import { issueSessions, visibleSessions } from '../../../src/renderer/linear/sessions'
+import { emptySessions, stackSessions, visibleSessions } from '../../../src/renderer/linear/sessions'
 import { withLaunchLinks } from '../../../src/renderer/linear/linkDiscovery'
 import { fakeJobs } from '../../fakeJobs'
 import { outsideRow } from '../helpers'
@@ -27,12 +27,19 @@ const snapshot = (rows: OutsideRow[], known: IssueMatch[], entries: LinkBook['en
   scope: identity, issues: new Map(known.map(issue => [issue.id, issue])),
   book: withLaunchLinks({ entries, blocked: Object.keys(entries) }, identity, rows),
 })
+const catalogFor = (known: IssueMatch[], identity = scope) => ({
+  scope: identity,
+  projects: [...new Set(known.flatMap(issue => issue.projectId ? [issue.projectId] : []))]
+    .map(id => ({ id, name: id, key: id })),
+})
+const stack = (rows: OutsideRow[], known: IssueMatch[], entries: LinkBook['entries'] = {}) =>
+  stackSessions(catalogFor(known), rows, EMPTY_LAYOUT, now, snapshot(rows, known, entries))
 const project = (rows: OutsideRow[], issues = [issue], entries: LinkBook['entries'] = {}, known: IssueMatch[] = issues) =>
-  issueSessions(scope, issues, rows, EMPTY_LAYOUT, now, snapshot(rows, known, entries), [])
+  stack(rows, known, entries).byProject.get(issues[0]?.projectId ?? issue.projectId) ?? emptySessions()
 const manual = (primary: string | null, related: string[] = []): LinkEntry =>
   ({ primary, related, source: 'manual', startedAt: now - 100, revision: 1 })
 
-describe('issueSessions', () => {
+describe('stackSessions', () => {
   it('a waiting child counts only at the direct project', () => {
     const aProject = { id: issue.projectId, key: 'P-ENG-1', name: 'A' }
     const bProject = { id: 'other', key: 'P-OPS-2', name: 'B' }
@@ -44,11 +51,16 @@ describe('issueSessions', () => {
     const rows = [root, child, grandchild]
     const links = snapshot(rows, [issue, remote], { [root.cardKey]: { ...manual(null, [relatedId]), directProjectId: aProject.id } })
     const projects = [aProject, bProject]
-    const a = issueSessions(scope, [issue], rows, EMPTY_LAYOUT, now, links, projects, aProject.id)
-    const b = issueSessions(scope, [remote], rows, EMPTY_LAYOUT, now, links, projects, bProject.id)
+    const index = stackSessions({ scope, projects }, rows, EMPTY_LAYOUT, now, links)
+    expect([...index.active]).toEqual([aProject.id])
+    expect(index.working.size).toBe(0)
+    expect(index.totals.get(aProject.id)).toEqual({ working: 0, waiting: 1 })
+    expect(index.byProject.get(bProject.id)?.activity.size ?? 0).toBe(0)
+    expect(familyOpens(index.byProject.get(bProject.id)!.relatedByIssue.get(relatedId)![0].family)).toBe(grandchild)
+    const a = index.byProject.get(aProject.id)!
+    const b = index.byProject.get(bProject.id)!
 
     expect(a.projectActivity).toEqual({ working: 0, waiting: 1 })
-    expect(a.workingProjects.size).toBe(0)
     expect(b.activity.has(relatedId)).toBe(false)
     expect(familyOpens(b.relatedByIssue.get(relatedId)![0].family).id).toBe(grandchild.id)
     expect(b.relatedByIssue.get(relatedId)![0].primaryKey).toBe(aProject.key)
@@ -57,13 +69,12 @@ describe('issueSessions', () => {
     expect(b.projectCards.live).toEqual([])
     expect(b.projectActivity).toEqual({ working: 0, waiting: 0 })
 
-    const unavailable = issueSessions(scope, [remote], rows, EMPTY_LAYOUT, now, links, [bProject], aProject.id)
+    const unavailable = stackSessions({ scope, projects: [bProject] }, rows, EMPTY_LAYOUT, now, links).byProject.get(bProject.id)!
     expect(unavailable.projectCards.live).toEqual([])
     expect(unavailable.relatedByIssue.get(relatedId)![0].primaryKey).toBeNull()
     for (const foreign of [{ ...scope, userId: 'elsewhere' }, { ...scope, workspaceId: 'elsewhere' }]) {
-      const hidden = issueSessions(foreign, [remote], rows, EMPTY_LAYOUT, now, links, projects, aProject.id)
-      expect(hidden.relatedByIssue.size).toBe(0)
-      expect(hidden.projectCards.live).toEqual([])
+      const hidden = stackSessions({ scope: foreign, projects }, rows, EMPTY_LAYOUT, now, links)
+      expect(hidden.byProject.size).toBe(0)
     }
   })
 
@@ -82,7 +93,7 @@ describe('issueSessions', () => {
     const other = project(rows, [remote], entries, [issue, remote])
     expect(primary.activity.get(primaryId)).toEqual({ working: 0, waiting: 1 })
     expect(other.activity.has(relatedId)).toBe(false)
-    expect(other.workingIssues.size).toBe(0)
+    expect(stack(rows, [issue, sibling, remote], entries).working.size).toBe(0)
     expect(familyOpens(other.relatedByIssue.get(relatedId)![0].family).id).toBe(grandchild.id)
     expect(other.byIssue.size).toBe(0)
     expect([...primary.byIssue.keys()]).toEqual([primaryId])
@@ -103,18 +114,19 @@ describe('issueSessions', () => {
     const moved = { ...issue, id: 'new', key: 'NEW-2', projectId: 'destination' }
     const view = project(rows, [issue], changed, [issue, moved])
     expect(view.byIssue.size).toBe(0)
-    expect(view.workingIssues).toEqual(new Set([moved.id]))
+    expect(stack(rows, [issue, moved], changed).working).toEqual(new Set([moved.projectId]))
     expect(view.relatedByIssue.get(issueId)![0]).toMatchObject({ primaryKey: moved.key, state: 'working' })
-    const noProject = project(rows, [issue], changed, [issue, { ...moved, projectId: null }])
-    expect(noProject.workingIssues.size).toBe(0)
+    const noProject = stack(rows, [issue, { ...moved, projectId: null }], changed)
+    expect(noProject.working.size).toBe(0)
     const unavailable = project(rows, [issue], changed)
     expect(unavailable.relatedByIssue.get(issueId)![0].primaryKey).toBeNull()
     expect(unavailable.activity.size).toBe(0)
     const unlinked = project(rows, [issue], { [original.cardKey]: manual(null) })
-    expect(unlinked.byIssue.size + unlinked.relatedByIssue.size + unlinked.workingIssues.size).toBe(0)
+    expect(unlinked.byIssue.size + unlinked.relatedByIssue.size).toBe(0)
     for (const foreign of [{ ...scope, userId: 'other' }, { ...scope, workspaceId: 'other' }]) {
-      const hidden = issueSessions(foreign, [issue, moved], rows, EMPTY_LAYOUT, now, snapshot(rows, [issue, moved], changed), [])
-      expect(hidden.byIssue.size + hidden.relatedByIssue.size + hidden.workingIssues.size).toBe(0)
+      const hidden = stackSessions(catalogFor([issue, moved], foreign), rows, EMPTY_LAYOUT, now, snapshot(rows, [issue, moved], changed))
+      expect(hidden.byProject.size).toBe(0)
+      expect(hidden.working.size).toBe(0)
     }
     expect(original.linear?.issueId).toBe(issueId)
   })
@@ -130,13 +142,13 @@ describe('issueSessions', () => {
       row('mention', { ...working, title: 'ENG-1' }),
     ]
     const known = [issue, { ...issue, id: 'remote', projectId: 'other' }]
-    expect(project(rows, [], {}, known).workingIssues).toEqual(new Set(['remote']))
-    const selected = project(rows, [issue], {}, known)
-    expect(selected.workingIssues).toEqual(new Set(['remote']))
+    const index = stack(rows, known)
+    expect(index.working).toEqual(new Set(['other']))
+    const selected = index.byProject.get(issue.projectId)!
     expect(selected.byIssue.has('remote')).toBe(false)
     expect(selected.activity.get(issueId)).toEqual({ waiting: 1, working: 0 })
-    expect(project(rows.slice(0, 5), [issue], {}, known).workingIssues).toEqual(new Set(['remote']))
-    expect(project(rows.slice(0, 4), [issue], {}, known).workingIssues.size).toBe(0)
+    expect(stack(rows.slice(0, 5), known).working).toEqual(new Set(['other']))
+    expect(stack(rows.slice(0, 4), known).working.size).toBe(0)
   })
 
   it('counts one waiting family and one separate worker across providers, keeping the run over its native row', () => {
@@ -174,7 +186,14 @@ describe('issueSessions', () => {
     expect(view.byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual([mine.id])
     expect(view.activity).toEqual(new Map([[issueId, { working: 1, waiting: 0 }]]))
     const identity = { ...scope, workspaceId: 'elsewhere' }
-    const other = issueSessions(identity, [issue], rows, EMPTY_LAYOUT, now, snapshot(rows, [issue], {}, identity), [])
+    const catalog = { scope, projects: [{ id: issue.projectId, key: 'P-ENG-1', name: 'A' }] }
+    const inaccessible = { ...issue, id: 'uuid-2', projectId: 'inaccessible' }
+    const index = stackSessions(catalog, rows, EMPTY_LAYOUT, now, snapshot(rows, [issue, inaccessible]))
+    expect(index.totals.get(issue.projectId)).toEqual({ working: 1, waiting: 0 })
+    expect(index.byProject.get(issue.projectId)!.byIssue.get(issueId)!.live.map(family => family.row.id)).toEqual([mine.id])
+    expect(index.byProject.has(inaccessible.projectId)).toBe(false)
+    expect(stackSessions(catalog, rows, EMPTY_LAYOUT, now, snapshot(rows, [issue], {}, identity)).active.size).toBe(0)
+    const other = stackSessions(catalogFor([issue], identity), rows, EMPTY_LAYOUT, now, snapshot(rows, [issue], {}, identity)).byProject.get(issue.projectId)!
     expect(other.byIssue.get(issueId)!.live.map(f => f.row.id)).toEqual(['other-workspace'])
   })
 
@@ -194,7 +213,7 @@ describe('issueSessions', () => {
       groups: [{ id: 'g', label: 'Pinned' }], groupOf: { [pinned.cardKey]: 'g' }, pinned: [done.cardKey, 'group:g'],
     }
     const rows = [child, pinned, previous, done]
-    const view = issueSessions(scope, [issue], rows, layout, now, snapshot(rows, [issue]), [])
+    const view = stackSessions(catalogFor([issue]), rows, layout, now, snapshot(rows, [issue])).byProject.get(issue.projectId)!
     const cards = view.byIssue.get(issueId)!
     expect(cards.earlier.map(r => r.id)).toEqual([done.id, previous.id])
     expect(cards.idle.map(f => f.row.id)).toEqual([pinned.id])
@@ -219,7 +238,7 @@ describe('issueSessions', () => {
       jobs: [{ id: 'job', kind: 'loop', name: 'Check', startedAt: at(31), activity: null, until: at(-1) }],
     })
     expect(project([loop]).activity.get(issueId)).toEqual({ working: 1, waiting: 0 })
-    const expired = issueSessions(scope, [issue], [loop], EMPTY_LAYOUT, now + RECENT_MS, snapshot([loop], [issue]), [])
+    const expired = stackSessions(catalogFor([issue]), [loop], EMPTY_LAYOUT, now + RECENT_MS, snapshot([loop], [issue])).byProject.get(issue.projectId)!
     expect(expired.byIssue.get(issueId)!.earlier).toEqual([loop])
   })
 

@@ -322,7 +322,7 @@ describe('App', () => {
     expect(issues).not.toHaveBeenCalled()
     expect(preview).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('tab', { name: 'Linear' }))
-    fireEvent.focus(await screen.findByRole('combobox', { name: 'Project' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
     expect(issues).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('option', { name: 'Reporting infrastructure' }))
     await screen.findByText('Reporting pipeline')
@@ -377,7 +377,7 @@ describe('App', () => {
     fireEvent.click(tab(/Review handlers/))
     fireEvent.click(await button('Mark done'))
     expect(await screen.findByText('Migrate endpoints')).toBeVisible()
-    expect(screen.getByText(/1 of 5 issues done/)).toHaveTextContent('0 working · 0 needs you')
+    expect(screen.getByRole('region', { name: 'Linear project totals' })).toHaveTextContent('0 working · 0 needs you')
     fireEvent.click(await button(/Earlier sessions/))
     fireEvent.click(await button('Open Review handlers'))
     expect(await button('Linear')).toBeVisible()
@@ -401,6 +401,7 @@ describe('App', () => {
       settings: { ...SETTLED, 'ui.selected': 'linear', [`linear.${scope.workspaceId}.${scope.userId}.project`]: issue.projectId },
     })
     render(<App bridge={bridge} />)
+    await screen.findByRole('button', { name: 'Migrate endpoints' })
     fireEvent.click(await screen.findByRole('button', { name: 'Open Verify exports' }))
     const done = await screen.findByRole('button', { name: 'Mark done' })
     expect(screen.getByRole('tab', { name: /Report migration/ })).toHaveAttribute('aria-selected', 'false')
@@ -410,7 +411,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Report migration/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Linear' }))
     expect(await screen.findByText(/Earlier sessions/)).toBeVisible()
-    expect(screen.getByText(/1 of 5 issues done/)).toHaveTextContent('0 working · 0 needs you')
+    expect(screen.getByRole('region', { name: 'Linear project totals' })).toHaveTextContent('0 working · 0 needs you')
   })
 
   it('a stored view key that names no view opens the board, under Home, Linear, Tasks, Agents, Sites and Shifts', async () => {

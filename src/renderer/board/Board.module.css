@@ -257,6 +257,14 @@
 }
 
 /* A card's foot line: one run of text that wraps at spaces, inline parts (the git chip) flowing with its words. */
+.references {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--gap-xs);
+  white-space: nowrap;
+}
+
 .meta {
   display: block;
   min-width: 0;

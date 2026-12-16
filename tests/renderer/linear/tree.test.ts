@@ -33,6 +33,16 @@ describe('projectTree', () => {
     expect(search.rows[1]).toMatchObject({ expanded: false, hasChildren: false, working: 1, waiting: 1 })
   })
 
+  it('reveals an external match through folded ancestors without recording a fold', () => {
+    const folded = { ...view, folds: { [parent.id]: false } }
+    const searched = projectTree(issues, new Map(), {
+      ...folded, query: 'Review endpoint changes', matchingIssues: new Set([endpoints.id]),
+    })
+    expect(keys(searched)).toEqual(['ENG-8', 'ENG-10'])
+    expect(searched.revealed.size).toBe(0)
+    expect(keys(projectTree(issues, new Map(), folded))).toEqual(['ENG-8', 'ENG-20'])
+  })
+
   it('retains live paths and counts even when the search hides every active issue', () => {
     const working = new Map([[endpoints.id, { working: 1, waiting: 0 }]])
     const revealed = new Set(['earlier'])

@@ -15,7 +15,7 @@ import type { BoardActions } from './Board'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
-import { FoldedRows, FoldToggle, FRESH_MS, homeDestinationLabel, LinkButton, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine, type CardLinks } from './SessionCard'
+import { FoldedRows, FoldToggle, FRESH_MS, LinkButton, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine, type CardLinks } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 
 export interface GroupCardProps {
@@ -194,13 +194,14 @@ function MemberRow({
 }) {
   const { row, placement, ownPlacement, children } = member
   const line = rowTitle(row)
-  const destination = homeDestinationLabel(row, links)
   const [open, setOpen] = useState(false)
   return (
     <SessionRow
       rowProps={drag}
       label={line}
       row={row}
+      links={links}
+      showDestination
       placement={placement}
       ownPlacement={ownPlacement}
       opens={familyOpens(member)}
@@ -214,14 +215,11 @@ function MemberRow({
           <FoldToggle open={open} onToggle={() => setOpen(!open)} text={`+${children.length}`} aria-label={`+${sideCount(children.length)}`} title={sideCount(children.length)} />
         )
       }
-      below={<>
-        {destination && <Text variant="body-xs" tone="secondary">{destination}</Text>}
-        {open && children.length > 0 && (
-          <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
-            <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />
-          </ul>
-        )}
-      </>}
+      below={open && children.length > 0 && (
+        <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
+          <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />
+        </ul>
+      )}
       actions={
         <>
           {links && <LinkButton row={row} links={links} disabled={busy} />}

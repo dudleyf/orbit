@@ -1,68 +1,81 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { EMPTY_LAYOUT } from '../../shared/board'
 import { isRecord, isUuid } from '../../shared/guards'
-import type { Catalog, Issue, IssueMatch, Launch, Preview, ProjectLaunch, ProjectReview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
+import type { Catalog, Issue, IssueMatch, Launch, Preview, Project, ProjectLaunch, ProjectReview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
 import type { TreeView } from '../../shared/linearTree'
-import type { OrbitBridge, OutsideRow } from '../../shared/types'
+import type { BoardLayout, OrbitBridge, OutsideRow } from '../../shared/types'
 import { draftFor, useDrafts, type Draft } from '../composer/drafts'
 import { keep } from '../state/useOrbit'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import { useLinearLinks } from './useLinearLinks'
 import { read } from './linkDiscovery'
+import { readStack, visibleProjects, writeStack, type StackPrefs } from './projectStack'
+import { stackSessions, type StackSessions } from './sessions'
+import { useStackScroll } from './stackScroll'
+import { projectPagesAccountChanged, useProjectPages, type ProjectPage } from './useProjectPages'
 
 type Failure = Exclude<Read<never>, { kind: 'ok' }>
-type Anchor = { top: number; issueId?: string; offset?: number }
-export type IssueDraft = { kind: 'issue'; key: string; target: Target; message: Draft & { reviewed?: Review['hashes'] } }
+export type IssueDraft = { kind: 'issue'; key: string; target: Target; launcher: Target; issue: IssueMatch; message: Draft & { reviewed?: Review['hashes'] } }
 export type ProjectDraft = { kind: 'project'; key: string; target: Selection; message: Draft & { projectReview?: ProjectReview } }
 type LinearDraft = IssueDraft | ProjectDraft
 type Uncertain = { files: Draft['files'] } & ({ kind: 'issue'; request: Launch } | { kind: 'project'; request: ProjectLaunch })
+type SectionView = Omit<TreeView, 'all' | 'query' | 'matchingIssues' | 'includeUnmatched'> & { expandedHistory: Set<string>; projectSessionsOpen: boolean; open: boolean }
 type Snapshot = {
   draft: LinearDraft | null
   catalog: Catalog | null
-  selection: Selection | null
-  issues: Issue[]
-  view: TreeView & { expandedHistory: Set<string>; projectSessionsOpen: boolean }
   loading: boolean
   error: Failure | null
-  updatedAt: string | null
-  inspection: { issueId: string; result: Read<Preview> | null } | null
+  inspection: { target: Target; result: Read<Preview> | null } | null
 }
 
 export interface LinearState extends Snapshot {
   links: ReturnType<typeof useLinearLinks>
+  prefs: StackPrefs
+  projects: Project[]
+  pages: ReadonlyMap<string, ProjectPage>
+  sessions: StackSessions
+  togglePin(projectId: string): void
+  toggleActive(): void
   select(projectId: string, issue?: IssueMatch): void
+  retry(projectId: string): void
   lookup: OrbitBridge['linear']['lookup']
-  issueProjects: OrbitBridge['linear']['issueProjects']
   mine: boolean
   working: boolean
   toggleFilter(name: 'mine' | 'working'): void
   refresh(): void
   inspect(target: Target): void
   openDraft(target: Target): void
-  openProjectDraft(): void
-  projectDraftButton: RefObject<HTMLButtonElement>
-  closeDraft(): void
+  openProjectDraft(target: Selection): void
+  followIssue(draft: IssueDraft, target: Target): void
+  issueAt(target: Target): Issue | undefined
+  hasLoaded(target: Selection): boolean
+  restoreLauncher(target: Selection | Target): void
+  isDraftOpen(draft: LinearDraft): boolean
+  closeDraft(draft: LinearDraft): void
   accessLost(error: Failure): void
   uncertain?: Uncertain
-  remember(launch: Uncertain | null): void
-  created(): void
+  remember(draft: LinearDraft, launch: Uncertain): void
+  received(draft: LinearDraft, requestId: string): void
+  query: string
   search(query: string): void
   showAll(): void
-  fold(id: string, expanded: boolean, onPath?: boolean): void
-  showHistory(destinationId: string, open: boolean): void
-  foldProjectSessions(): void
-  reveal(ids: Set<string>): void
+  viewFor(projectId: string): SectionView & TreeView & { loaded: boolean }
+  foldProject(projectId: string): void
+  fold(projectId: string, id: string, expanded: boolean, onPath?: boolean): void
+  showHistory(projectId: string, destinationId: string, open: boolean): void
+  foldProjectSessions(projectId: string): void
+  reveal(projectId: string, ids: Set<string>): void
   restoreScroll(): void
   scroller: RefObject<HTMLDivElement>
   settingsError: boolean
 }
 
-const empty = (): Snapshot => ({
-  draft: null, catalog: null, selection: null, issues: [], view: preferences(null),
-  loading: true, error: null, updatedAt: null, inspection: null,
-})
+const empty = (): Snapshot => ({ draft: null, catalog: null, loading: true, error: null, inspection: null })
+const defaults: StackPrefs = { pins: [], includeActive: true, all: false }
 
 const accountKey = (s: Scope) => 'linear.' + s.workspaceId + '.' + s.userId
 const projectKey = (s: Selection) => accountKey(s) + '.' + s.projectId
+export const linearTargetKey = (at: Selection | Target) => projectKey(at) + ('issueId' in at ? '.' + at.issueId : '')
 
 function stored(raw: string | null): Record<string, unknown> {
   try {
@@ -74,36 +87,14 @@ function stored(raw: string | null): Record<string, unknown> {
   return {}
 }
 
-function preferences(raw: string | null): Snapshot['view'] {
-  const { all, folds, projectSessionsOpen } = stored(raw)
+function preferences(raw: string | null): SectionView {
+  const { folds, projectSessionsOpen, open } = stored(raw)
   const valid: Record<string, boolean> = {}
   if (isRecord(folds)) {
     for (const [id, open] of Object.entries(folds)) if (isUuid(id) && typeof open === 'boolean') valid[id] = open
   }
-  return { all: all === true, folds: valid, revealed: new Set(), expandedHistory: new Set(), query: '',
-    projectSessionsOpen: projectSessionsOpen !== false }
-}
-
-function anchor(raw: string | null): Anchor {
-  const { top, issueId, offset } = stored(raw)
-  if (typeof top !== 'number' || !Number.isFinite(top) || top < 0) return { top: 0 }
-  return isUuid(issueId) && typeof offset === 'number' && Number.isFinite(offset) ? { top, issueId, offset } : { top }
-}
-
-/** The scroller is the rows' offset parent. Find the top visible row without measuring the whole project. */
-function position(el: HTMLDivElement): Anchor {
-  const top = el.scrollTop
-  const rows = el.querySelector('[data-issue-rows]')?.children
-  if (!rows?.length || top < (rows[0] as HTMLElement).offsetTop) return { top }
-  let low = 0
-  let high = rows.length
-  while (low + 1 < high) {
-    const mid = Math.floor((low + high) / 2)
-    if ((rows[mid] as HTMLElement).offsetTop > top) high = mid
-    else low = mid
-  }
-  const row = rows[low] as HTMLElement
-  return { top, issueId: row.dataset.issueId, offset: top - row.offsetTop }
+  return { folds: valid, revealed: new Set(), expandedHistory: new Set(),
+    projectSessionsOpen: projectSessionsOpen !== false, open: open !== false }
 }
 
 export async function readPreview(bridge: OrbitBridge, at: Target): Promise<Read<Preview>> {
@@ -130,27 +121,43 @@ export function useLinearFolder(bridge: OrbitBridge) {
 
 const noRows: OutsideRow[] = []
 
-export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingThread = false, rows: OutsideRow[] = noRows): LinearState {
+type IdentityPrefs = {
+  account: string
+  stack?: StackPrefs
+  mine: boolean
+  working: boolean
+}
+
+const defaultView = preferences(null)
+const noSessions: StackSessions = { byProject: new Map(), totals: new Map(), active: new Set(), working: new Set() }
+const noProjects: Project[] = []
+
+export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingThread = false, rows: OutsideRow[] = noRows,
+  layout: BoardLayout = EMPTY_LAYOUT, now = Date.now()): LinearState {
   const [state, set] = useState(empty)
-  // A move changes the project, never the owner of an unsent message or an outstanding receipt.
+  const [accessLoss, setAccessLoss] = useState<{ failure: Failure }>()
+  const [identity, setIdentity] = useState<IdentityPrefs>()
+  const [views, setViews] = useState<Record<string, SectionView>>({})
+  const [query, setQuery] = useState('')
+  const [pendingJump, setPendingJump] = useState<{ projectId: string; issue: IssueMatch; follow?: IssueDraft }>()
   const drafts = useDrafts()
+  // Invalidate delayed composer work immediately, including before the replacement render commits.
+  const open = useRef<LinearDraft | null>(null)
+  const isDraftOpen = useCallback((draft: LinearDraft) => open.current === draft, [])
   const [uncertain, setUncertain] = useState<Record<string, Uncertain>>({})
   const [settingsError, setSettingsError] = useState(false)
-  const [filter, setFilter] = useState<{ account: string; mine: boolean; working: boolean }>()
   const lookup = useCallback((scope: Scope, number: string) => read(bridge.linear.lookup(scope, number)), [bridge])
-  const issueProjects = useCallback((scope: Scope, ids: string[]) => read(bridge.linear.issueProjects(scope, ids)), [bridge])
-  const selected = useRef<Selection | null>(null)
+  const catalogRef = useRef<Catalog | null>(null)
+  const preferenceAccount = useRef<string>()
+  const preferencesRef = useRef<IdentityPrefs>()
   const generation = useRef(0)
-  const following = useRef<number>()
-  // Each opening gets a distinct request, even if the same issue is closed and immediately reopened.
-  const inspection = useRef<{ issue: Issue } | null>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const projectDraftButton = useRef<HTMLButtonElement>(null)
-  const scroll = useRef<Anchor>({ top: 0 })
-  const searchScroll = useRef<Anchor>({ top: 0 })
-  // A successful read of the scroll position cannot clear a failed write of the project selection.
+  const inspected = useRef<{ target: Target; issue: Issue } | null>(null)
+  const viewLoads = useRef(new Map<string, Promise<SectionView | undefined>>())
+  const [viewRetry, setViewRetry] = useState(0)
   const failedSettings = useRef(new Set<string>())
   const preference = useCallback((key: string, ok: boolean) => {
+    const catalog = catalogRef.current
+    if (!catalog || !key.startsWith(accountKey(catalog.scope) + '.')) return
     if (ok) failedSettings.current.delete(key)
     else failedSettings.current.add(key)
     setSettingsError(failedSettings.current.size > 0)
@@ -158,101 +165,124 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
   const save = useCallback((key: string, value: string) => {
     void bridge.settings.set(key, value).then(() => preference(key, true), () => preference(key, false))
   }, [bridge, preference])
+  const get = useCallback((key: string) => bridge.settings.get(key).then(
+    value => { preference(key, true); return value },
+    () => { preference(key, false); return null },
+  ), [bridge, preference])
 
-  const clear = useCallback((catalog: Catalog | null, error: Failure | null = null) => {
-    selected.current = null
-    inspection.current = null
-    set({ ...empty(), catalog, error, loading: false })
+  const loadView = useCallback((key: string) => {
+    const cached = viewLoads.current.get(key)
+    if (cached) return cached
+    const name = key + '.view'
+    const pending = bridge.settings.get(name).then(
+      raw => { preference(name, true); return preferences(raw) },
+      () => {
+        if (viewLoads.current.get(key) === pending) viewLoads.current.delete(key)
+        preference(name, false)
+        return undefined
+      },
+    )
+    viewLoads.current.set(key, pending)
+    return pending
+  }, [bridge, preference])
+
+  const changeAccount = useCallback(() => {
+    preferenceAccount.current = undefined
+    preferencesRef.current = undefined
+    inspected.current = null
+    open.current = null
+    viewLoads.current.clear()
+    failedSettings.current.clear()
+    setSettingsError(false)
+    setIdentity(undefined)
+    setViews({})
+    setQuery('')
+    setPendingJump(undefined)
   }, [])
 
+  const clearCatalog = useCallback((error: Failure | null) => {
+    generation.current++
+    catalogRef.current = null
+    changeAccount()
+    set({ ...empty(), loading: false, error })
+  }, [changeAccount])
+
+  const verifyEditorAccount = useCallback((scope: Scope) => {
+    const prior = catalogRef.current
+    if (prior && accountKey(prior.scope) !== accountKey(scope)) clearCatalog(null)
+  }, [clearCatalog])
+
   const fail = useCallback((error: Failure) => {
+    // A verified account switch was already applied when installing the new catalog.
+    if (error === projectPagesAccountChanged) return
     if (error.kind === 'transient') {
       set(old => ({ ...old, loading: false, error }))
     } else {
-      // A preview can also discover lost access while a project refresh is in flight.
-      generation.current++
-      clear(null, error)
+      clearCatalog(error)
+      setAccessLoss({ failure: error })
     }
-  }, [clear])
+  }, [clearCatalog])
 
-  const load = useCallback(async (choice?: { catalog?: Catalog; projectId: string; follow?: IssueDraft; issue?: IssueMatch }) => {
+  const load = useCallback(async (retryPreferences = false) => {
     const request = ++generation.current
-    if (choice?.follow) following.current = request
-    const current = () => generation.current === request
-    const get = (key: string) => bridge.settings.get(key).then(
-      value => { if (current()) preference(key, true); return value },
-      () => { if (current()) preference(key, false); return null },
-    )
+    const current = () => request === generation.current
     set(old => ({ ...old, loading: true, error: null }))
-    // The catalog verifies identity and project membership on every refresh. A choice uses the already visible
-    // catalog, and the reader independently verifies the workspace and user before listing that project's issues.
-    const result = choice?.catalog ? { kind: 'ok' as const, value: choice.catalog } : await read(bridge.linear.catalog())
+    const result = await read(bridge.linear.catalog())
     if (!current()) return
-    following.current = undefined
     if (result.kind !== 'ok') return fail(result)
     const catalog = result.value
-    const key = accountKey(catalog.scope)
-    if (!choice?.catalog) {
-      const [mine, working] = await Promise.all([get(key + '.mine'), get(key + '.working')])
+    const account = accountKey(catalog.scope)
+    const previous = catalogRef.current
+    const switched = !!previous && accountKey(previous.scope) !== account
+    if (switched) changeAccount()
+    catalogRef.current = catalog
+    const accessible = (target: Selection) => catalog.projects.some(project => project.id === target.projectId)
+    if (inspected.current && !accessible(inspected.current.target)) inspected.current = null
+    if (open.current && !accessible(open.current.target)) open.current = null
+    set(old => ({ ...old, catalog, draft: open.current, inspection: inspected.current ? old.inspection : null }))
+    const key = account + '.stack'
+    if (preferenceAccount.current !== account || (retryPreferences && failedSettings.current.has(key))) {
+      const [stack, mine, working] = await Promise.all([
+        readStack(bridge.settings, catalog).then(prefs => {
+          if (current()) preference(key, true)
+          return prefs
+        }, () => {
+          if (current()) preference(key, false)
+          return undefined
+        }),
+        get(account + '.mine'),
+        get(account + '.working'),
+      ])
       if (!current()) return
-      setFilter(old => old?.account === key ? old : { account: key, mine: mine === 'true', working: working === 'true' })
+      preferenceAccount.current = account
+      const next = { account, stack, mine: mine === 'true', working: working === 'true' }
+      preferencesRef.current = next
+      setIdentity(next)
+    } else if (retryPreferences) {
+      const prior = preferencesRef.current
+      if (prior) {
+        const readFilter = (name: 'mine' | 'working') => failedSettings.current.has(account + '.' + name)
+          ? get(account + '.' + name).then(value => value === 'true') : Promise.resolve(prior[name])
+        const [mine, working] = await Promise.all([readFilter('mine'), readFilter('working')])
+        if (!current()) return
+        const latest = preferencesRef.current!
+        const next = { ...latest, mine, working }
+        preferencesRef.current = next
+        setIdentity(next)
+      }
     }
-    if (choice?.follow && (accountKey(choice.follow.target) !== key || !catalog.projects.some(p => p.id === choice.projectId))) {
-      return fail({ kind: 'denied', message: 'The destination project is no longer accessible.' })
-    }
-    const previous = selected.current
-    if (previous && (accountKey(previous) !== key || !catalog.projects.some(p => p.id === previous.projectId))) clear(catalog)
-    const projectId = choice?.projectId ?? selected.current?.projectId ?? await get(key + '.project')
-    if (!current()) return
-    if (!projectId || !catalog.projects.some(p => p.id === projectId)) return clear(catalog)
-
-    const at = { ...catalog.scope, projectId }
-    if (choice) save(key + '.project', projectId)
-    if (selected.current?.projectId !== projectId) {
-      inspection.current = null
-      // A visit interrupted during restoration must read these preferences again on return.
-      selected.current = null
-      set({ ...empty(), selection: at, catalog, draft: choice?.follow ?? null })
-      const [prefs, saved] = await Promise.all([get(projectKey(at) + '.view'), get(projectKey(at) + '.scroll')])
-      if (!current()) return
-      selected.current = at
-      scroll.current = anchor(saved)
-      set(old => ({ ...old, view: preferences(prefs) }))
-    } else {
-      set(old => ({ ...old, catalog }))
-    }
-    const rows = await read(bridge.linear.issues(at))
-    if (!current()) return
-    if (rows.kind !== 'ok') return fail(rows)
-    if (rows.value.some(row => row.projectId !== at.projectId)) {
-      return fail({ kind: 'transient', message: 'Linear returned issues from a different project.' })
-    }
-    const updatedAt = new Date().toISOString()
-    // Invalidate a moved or changed row before a late preview (including a denial) can affect this snapshot.
-    const before = inspection.current?.issue
-    const after = before && rows.value.find(row => row.id === before.id)
-    const unchanged = after && keep(before, after) === before
-    const jump = choice?.issue
-    const found = jump && rows.value.some(row => row.id === jump.id)
-    if (!unchanged || jump) inspection.current = null
-    if (found) scroll.current = { top: 0, issueId: jump.id, offset: -56 }
-    set(old => ({
-      ...old, issues: rows.value, loading: false, updatedAt,
-      error: jump && !found ? { kind: 'transient', message: jump.key + ' is no longer in this project.' } : null,
-      inspection: unchanged && !jump ? old.inspection : null,
-      view: found ? { ...old.view, query: '', jump: { id: jump.id } } : old.view,
-    }))
-  }, [bridge, clear, fail, preference, save])
+    set(old => ({ ...old, loading: false }))
+  }, [bridge, changeAccount, fail, get, preference])
 
   useEffect(() => {
     if (!visible) {
-      // Reading a linked thread pauses polling without ending the project visit.
-      set(old => {
-        const reset = !readingThread && (old.view.revealed.size > 0 || old.view.expandedHistory.size > 0)
-        if (!reset && !old.inspection) return old
-        const view = reset ? { ...old.view, revealed: new Set<string>(), expandedHistory: new Set<string>() } : old.view
-        return { ...old, inspection: null, view }
-      })
+      inspected.current = null
+      set(old => old.inspection ? { ...old, inspection: null } : old)
+      if (!readingThread) {
+        setViews(old => Object.fromEntries(Object.entries(old).map(([key, view]) => [
+          key, { ...view, revealed: new Set<string>(), expandedHistory: new Set<string>() },
+        ])))
+      }
       return
     }
     void load()
@@ -260,141 +290,285 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     return () => {
       clearInterval(timer)
       generation.current++
-      inspection.current = null
     }
   }, [visible, readingThread, load])
 
-  const { selection, view } = state
-  const key = selection && projectKey(selection)
-  const query = view.query.trim()
-  const ready = state.updatedAt !== null
-  // A result list has a temporary anchor of its own for Back. Restore by issue even if a branch above grew.
-  const restoreScroll = useCallback(() => {
-    const el = scroller.current
-    if (!el || !visible || !ready) return
-    const { issueId, offset, top } = query ? searchScroll.current : scroll.current
-    const row = issueId && el.querySelector<HTMLElement>(`[data-issue-id="${issueId}"]`)
-    el.scrollTop = row ? row.offsetTop + (offset ?? 0) : top
-  }, [visible, ready, query, view.jump])
-  useLayoutEffect(() => {
-    const el = scroller.current
-    if (!el || !visible || !ready || !key) return
-    // Save only after scrolling settles, or immediately when leaving the list. Search never writes this anchor.
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let pending: Anchor | null = null
-    const flush = () => {
-      clearTimeout(timer)
-      if (pending) save(key + '.scroll', JSON.stringify(pending))
-      pending = null
-    }
-    const remember = () => {
-      if (query) {
-        searchScroll.current = position(el)
-        return
+  const { catalog } = state
+  const account = catalog && accountKey(catalog.scope)
+  const stack = useProjectPages(bridge, catalog, visible, fail)
+  const scoped = account === identity?.account ? identity : undefined
+  const prefs = useMemo(() => {
+    if (!catalog || !scoped?.stack) return defaults
+    const accessible = new Set(catalog.projects.map(project => project.id))
+    return { ...scoped.stack, pins: scoped.stack.pins.filter(id => accessible.has(id)) }
+  }, [catalog, scoped])
+  const { displayed, fresh, pinned } = useMemo(() => {
+    const displayed: Issue[] = []
+    const fresh: ProjectPage[] = []
+    const pinned: Issue[] = []
+    const pins = new Set(prefs.pins)
+    for (const [id, page] of stack.pages) {
+      displayed.push(...page.issues)
+      if (!page.loading && !page.error) {
+        fresh.push(page)
+        if (pins.has(id)) pinned.push(...page.issues)
       }
-      pending = scroll.current = position(el)
-      clearTimeout(timer)
-      timer = setTimeout(flush, 200)
     }
-    el.addEventListener('scroll', remember)
-    return () => {
-      el.removeEventListener('scroll', remember)
-      flush()
+    return { displayed, fresh, pinned }
+  }, [stack.pages, prefs.pins])
+  const links = useLinearLinks(bridge, visible, rows, { catalog, issues: displayed, freshPages: fresh, pinnedIssues: pinned, accessLoss },
+    fail, verifyEditorAccount)
+  const { scope, book, issues: matches } = links
+  const sessions = useMemo(() => catalog ? stackSessions(catalog, rows, layout, now, { scope, book, issues: matches }) : noSessions,
+    [catalog, rows, layout, now, scope, book, matches])
+  const projects = useMemo(() => catalog && scoped ? visibleProjects(catalog.projects, prefs, sessions.active) : noProjects,
+    [catalog, scoped, prefs, sessions.active])
+  const included = projects.map(project => project.id).join(',')
+  const { setIncluded } = stack
+  useLayoutEffect(() => setIncluded(included ? included.split(',') : []), [account, included, setIncluded])
+
+  const duplicateIds = useMemo(() => {
+    const seen = new Set<string>()
+    const duplicate = new Set<string>()
+    for (const issue of displayed) {
+      if (seen.has(issue.id)) duplicate.add(issue.id)
+      seen.add(issue.id)
     }
-  }, [key, ready, visible, query, save])
+    return duplicate
+  }, [displayed])
+  // A verified owner takes precedence over any cached row, even when its destination did not load.
+  const pages = useMemo(() => new Map([...stack.pages].map(([id, page]) => {
+    const issues = page.issues.filter(issue => links.verified.has(issue.id)
+      ? links.verified.get(issue.id)?.projectId === id
+      : !duplicateIds.has(issue.id))
+    return [id, issues.length === page.issues.length ? page : { ...page, issues }]
+  })), [stack.pages, links.verified, duplicateIds])
+  const issueAt = (at: Target) => account === accountKey(at) ? pages.get(at.projectId)?.issues.find(row => row.id === at.issueId) : undefined
+  const hasLoaded = (at: Selection) => account === accountKey(at) && !!pages.get(at.projectId)?.updatedAt
+  const oldInspection = inspected.current
+  const after = oldInspection && issueAt(oldInspection.target)
+  const inspection = oldInspection && after && keep(oldInspection.issue, after) === oldInspection.issue ? state.inspection : null
+  useLayoutEffect(() => {
+    if (oldInspection && !inspection && inspected.current === oldInspection) inspected.current = null
+  }, [inspection, oldInspection])
+
+  const searchTerm = query.trim().toLowerCase()
+  const { scroller, restoreScroll, resetSearchScroll, jumpTo } = useStackScroll(
+    account && account + '.stackScroll', visible, searchTerm, get, save,
+  )
+  useEffect(() => {
+    if (!account || !included) return
+    let current = true
+    for (const id of included.split(',')) {
+      void loadView(account + '.' + id).then(view => {
+        if (!view || !current || !catalogRef.current || accountKey(catalogRef.current.scope) !== account) return
+        setViews(old => old[id] ? old : { ...old, [id]: view })
+      })
+    }
+    return () => { current = false }
+  }, [account, included, loadView, viewRetry])
+
+  useLayoutEffect(() => {
+    if (!pendingJump) return
+    const { issue, projectId, follow } = pendingJump
+    const page = pages.get(projectId)
+    if (!page?.updatedAt || page.loading || !views[projectId]) return
+    if (follow && !isDraftOpen(follow)) {
+      setPendingJump(undefined)
+      return
+    }
+    const destination = page.issues.find(row => row.id === issue.id)
+    if (destination) {
+      if (follow) {
+        open.current = { ...follow, target: { ...follow.target, projectId }, issue: destination }
+        set(old => ({ ...old, draft: open.current }))
+      }
+      jumpTo(projectId, issue.id)
+      setViews(old => {
+        const next = { ...old, [projectId]: { ...old[projectId]!, jump: { id: issue.id } } }
+        for (const [id, view] of Object.entries(old)) {
+          if (id !== projectId && view.jump) next[id] = { ...view, jump: undefined }
+        }
+        return next
+      })
+    } else if (!page.error && !duplicateIds.has(issue.id)) {
+      set(old => ({ ...old, error: { kind: 'transient', message: issue.key + ' is no longer in this project.' } }))
+    } else return
+    setPendingJump(undefined)
+  }, [pendingJump, pages, views, duplicateIds, isDraftOpen, jumpTo])
+
+  function restoreLauncher(at: Selection | Target) {
+    const el = scroller.current
+    const control = el?.querySelector<HTMLButtonElement>(`[data-linear-launcher="${linearTargetKey(at)}"]`)
+      ?? el?.closest('[data-linear-projects]')?.querySelector<HTMLButtonElement>('[data-linear-picker-trigger]')
+    control?.focus({ preventScroll: true })
+  }
 
   async function inspect(at: Target) {
-    const { issueId } = at
-    const issue = state.issues.find(row => row.id === issueId)
-    if (!selection || projectKey(at) !== key || !issue) return
-    if (state.inspection?.issueId === issueId && state.inspection.result?.kind !== 'transient') {
-      inspection.current = null
+    const issue = issueAt(at)
+    if (!issue) return
+    if (inspected.current && linearTargetKey(inspected.current.target) === linearTargetKey(at) &&
+      state.inspection?.result?.kind !== 'transient') {
+      inspected.current = null
       set(old => ({ ...old, inspection: null }))
       return
     }
-    const request = { issue }
-    inspection.current = request
-    set(old => ({ ...old, inspection: { issueId, result: null } }))
-    let result = await readPreview(bridge, at)
-    if (request !== inspection.current) return
+    const target = { ...at }
+    const request = { target, issue }
+    inspected.current = request
+    set(old => ({ ...old, inspection: { target, result: null } }))
+    let result = await readPreview(bridge, target)
+    if (request !== inspected.current) return
     if (result.kind === 'denied' || result.kind === 'unavailable') return fail(result)
-    if (result.kind === 'ok' && result.value.review.target.projectId !== at.projectId) {
+    if (result.kind === 'ok' && result.value.review.target.projectId !== target.projectId) {
       result = { kind: 'transient', message: 'This issue moved. Refresh the project.' }
     }
-    set(old => old.inspection?.issueId === issueId ? { ...old, inspection: { issueId, result } } : old)
+    set(old => old.inspection?.target === target ? { ...old, inspection: { target, result } } : old)
   }
 
   function showDraft(draft: LinearDraft | null) {
-    // Supersede only a pending follow, leaving ordinary refreshes and their access checks intact.
-    const cancelFollow = following.current === generation.current
-    if (cancelFollow) generation.current++
-    set(old => ({ ...old, draft, loading: old.loading && !cancelFollow }))
+    open.current = draft
+    set(old => ({ ...old, draft }))
   }
 
-  function change(preferences: Partial<Pick<Snapshot['view'], 'all' | 'folds' | 'projectSessionsOpen'>>, dismissJump = false) {
-    const { all, folds, projectSessionsOpen } = { ...view, ...preferences }
-    if (key) save(key + '.view', JSON.stringify({ all, folds, projectSessionsOpen: projectSessionsOpen ? undefined : false }))
-    set(old => ({ ...old, view: { ...old.view, ...preferences, jump: dismissJump ? undefined : old.view.jump } }))
+  function updatePrefs(change: (prior: StackPrefs) => StackPrefs, verifiedCatalog = catalog) {
+    const prior = preferencesRef.current
+    if (!verifiedCatalog || !prior?.stack || prior.account !== accountKey(verifiedCatalog.scope)) return
+    const stack = change(prior.stack)
+    if (stack === prior.stack) return
+    const next = { ...prior, stack }
+    preferencesRef.current = next
+    setIdentity(next)
+    void writeStack(bridge.settings, verifiedCatalog, stack).then(
+      () => preference(prior.account + '.stack', true), () => preference(prior.account + '.stack', false),
+    )
   }
 
-  const reveal = useCallback((revealed: Set<string>) => {
-    if (revealed.size > view.revealed.size) set(old => old.view === view ? { ...old, view: { ...view, revealed } } : old)
-  }, [view])
+  function togglePin(projectId: string) {
+    if (!catalog?.projects.some(project => project.id === projectId)) return
+    updatePrefs(old => ({ ...old, pins: old.pins.includes(projectId)
+      ? old.pins.filter(id => id !== projectId) : [...old.pins, projectId] }))
+  }
 
-  const showHistory = useCallback((destinationId: string, open: boolean) => set(old => {
-    if (old.view.expandedHistory.has(destinationId) === open) return old
-    const expandedHistory = new Set(old.view.expandedHistory)
-    if (open) expandedHistory.add(destinationId)
-    else expandedHistory.delete(destinationId)
-    return { ...old, view: { ...old.view, expandedHistory } }
+  function changeView(projectId: string, change: Partial<SectionView>) {
+    const prior = views[projectId]
+    if (!account || !prior) return
+    const view = { ...prior, ...change }
+    const { folds, open, projectSessionsOpen } = view
+    save(account + '.' + projectId + '.view', JSON.stringify({ folds, open, projectSessionsOpen }))
+    setViews(old => ({ ...old, [projectId]: view }))
+  }
+
+  const reveal = useCallback((projectId: string, revealed: Set<string>) => setViews(old => {
+    // Let persisted folds arrive before recording activity-driven expansion.
+    const view = old[projectId]
+    if (!view || revealed.size <= view.revealed.size) return old
+    return { ...old, [projectId]: { ...view, revealed } }
   }), [])
 
-  const account = state.catalog && accountKey(state.catalog.scope)
-  const links = useLinearLinks(bridge, visible, rows, state, fail)
-  const mine = filter?.account === account && filter.mine
-  const working = filter?.account === account && filter.working
+  const showHistory = useCallback((projectId: string, destinationId: string, open: boolean) => setViews(old => {
+    const view = old[projectId]
+    if (!view || view.expandedHistory.has(destinationId) === open) return old
+    const expandedHistory = new Set(view.expandedHistory)
+    if (open) expandedHistory.add(destinationId)
+    else expandedHistory.delete(destinationId)
+    return { ...old, [projectId]: { ...view, expandedHistory } }
+  }), [])
+
+  function select(projectId: string, issue?: IssueMatch, follow?: IssueDraft, verifiedCatalog = catalog) {
+    if (!verifiedCatalog?.projects.some(project => project.id === projectId)) return
+    if (!issue) return togglePin(projectId)
+    if (issue.projectId !== projectId || !preferencesRef.current?.stack) return
+    links.confirmIssue(issue, catalog?.projects.some(project => project.id === projectId) ? catalog : verifiedCatalog)
+    const previous = matches.get(issue.id)
+    const destination = pages.get(projectId)
+    const moved = follow || (previous && previous.projectId !== projectId)
+    if (moved || !destination?.issues.some(row => row.id === issue.id && row.key === issue.key)) stack.reload(projectId)
+    updatePrefs(old => old.pins.includes(projectId) ? old : { ...old, pins: [...old.pins, projectId] }, verifiedCatalog)
+    inspected.current = null
+    set(old => ({ ...old, inspection: null, error: null }))
+    setQuery('')
+    setPendingJump({ projectId, issue, follow })
+  }
+
+  const canOpen = (target: Selection) => catalog && account === accountKey(target)
+    && catalog.projects.some(project => project.id === target.projectId)
+
   return {
-    ...state, links, scroller, projectDraftButton, restoreScroll, settingsError, inspect, reveal, accessLost: fail, lookup, issueProjects, mine, working,
+    ...state, inspection, prefs, projects, pages, sessions, links, scroller, restoreScroll, settingsError,
+    inspect, reveal, accessLost: fail, lookup, issueAt, hasLoaded, restoreLauncher, isDraftOpen, togglePin, select,
+    retry: stack.retry, query, mine: !!scoped?.mine, working: !!scoped?.working,
     toggleFilter: name => {
-      if (!account || filter?.account !== account) return
-      setFilter({ ...filter, [name]: !filter[name] })
-      save(account + '.' + name, String(!filter[name]))
+      const prior = preferencesRef.current
+      if (!account || prior?.account !== account) return
+      const next = { ...prior, [name]: !prior[name] }
+      preferencesRef.current = next
+      setIdentity(next)
+      save(account + '.' + name, String(next[name]))
     },
-    openDraft: target => {
-      if (!selection || accountKey(selection) !== accountKey(target)) return
-      const key = accountKey(target) + '.' + target.issueId
-      const draft: IssueDraft = { kind: 'issue', key, target, message: draftFor(drafts, key) }
-      if (selection.projectId !== target.projectId) void load({ projectId: target.projectId, follow: draft })
-      else showDraft(draft)
+    openDraft: at => {
+      const issue = issueAt(at)
+      if (!canOpen(at) || !issue) return
+      const key = accountKey(at) + '.' + at.issueId
+      const target = { ...at }
+      showDraft({ kind: 'issue', key, target, launcher: target, issue, message: draftFor(drafts, key) })
     },
-    openProjectDraft: () => {
-      if (!selection) return
-      const key = projectKey(selection) + '.project-draft'
-      showDraft({ kind: 'project', key, target: { ...selection }, message: draftFor(drafts, key) })
+    openProjectDraft: at => {
+      if (!canOpen(at)) return
+      const key = projectKey(at) + '.project-draft'
+      showDraft({ kind: 'project', key, target: { ...at }, message: draftFor(drafts, key) })
     },
-    closeDraft: () => showDraft(null),
+    followIssue: async (draft, at) => {
+      if (!isDraftOpen(draft) || accountKey(draft.target) !== accountKey(at)
+        || draft.target.issueId !== at.issueId || draft.target.projectId === at.projectId) return
+      const request = generation.current
+      const result = await read(bridge.linear.catalog())
+      if (!isDraftOpen(draft) || generation.current !== request) return
+      if (result.kind !== 'ok') return fail(result)
+      if (accountKey(result.value.scope) !== accountKey(at) || !result.value.projects.some(project => project.id === at.projectId)) {
+        return fail({ kind: 'denied', message: 'The destination project is no longer accessible.' })
+      }
+      // Restore the destination folds before revealing the issue. The originating draft can close during this read.
+      await loadView(projectKey(at))
+      if (!isDraftOpen(draft) || generation.current !== request) return
+      const verified = result.value
+      if (!catalog?.projects.some(project => project.id === at.projectId)) {
+        catalogRef.current = verified
+        set(old => ({ ...old, catalog: verified }))
+      }
+      const issue = matches.get(at.issueId) ?? draft.issue
+      select(at.projectId, { ...issue, projectId: at.projectId }, draft, verified)
+    },
+    closeDraft: draft => {
+      if (!isDraftOpen(draft)) return
+      showDraft(null)
+      restoreLauncher(draft.kind === 'issue' ? draft.launcher : draft.target)
+    },
     uncertain: state.draft ? uncertain[state.draft.key] : undefined,
-    remember: launch => {
-      const key = state.draft!.key
-      setUncertain(old => {
-        const next = { ...old }
-        if (launch) next[key] = launch
-        else delete next[key]
-        return next
-      })
+    remember: ({ key }, launch) => setUncertain(old => old[key] ? old : { ...old, [key]: launch }),
+    received: ({ key }, requestId) => setUncertain(old => {
+      if (old[key]?.request.requestId !== requestId) return old
+      const next = { ...old }
+      delete next[key]
+      return next
+    }),
+    refresh: () => {
+      setViewRetry(n => n + 1)
+      void load(true)
     },
-    created: () => set(old => old.draft === state.draft ? { ...old, draft: null } : old),
-    select: (projectId, issue) => {
-      if (state.catalog?.projects.some(p => p.id === projectId)) void load({ catalog: state.catalog, projectId, issue })
-    },
-    refresh: () => void load(),
     search: query => {
-      if (query.trim() !== view.query.trim()) searchScroll.current = { top: 0 }
-      set(old => ({ ...old, view: { ...old.view, query } }))
+      if (query.trim().toLowerCase() !== searchTerm) resetSearchScroll()
+      setQuery(query)
     },
-    showAll: () => change({ all: !view.all }),
-    fold: (id, expanded, onPath) => change({ folds: { ...view.folds, [id]: expanded } }, onPath),
-    foldProjectSessions: () => change({ projectSessionsOpen: !view.projectSessionsOpen }),
+    toggleActive: () => updatePrefs(old => ({ ...old, includeActive: !old.includeActive })),
+    showAll: () => updatePrefs(old => ({ ...old, all: !old.all })),
+    viewFor: id => ({ ...(views[id] ?? defaultView), loaded: !!views[id], all: prefs.all, query }),
+    foldProject: id => changeView(id, { open: !views[id]?.open && !views[id]?.jump, jump: undefined }),
+    fold: (projectId, id, expanded, onPath) => {
+      const view = views[projectId] ?? defaultView
+      changeView(projectId, { folds: { ...view.folds, [id]: expanded }, ...(onPath && { jump: undefined }) })
+    },
+    foldProjectSessions: id => changeView(id, { projectSessionsOpen: views[id]?.projectSessionsOpen === false }),
     showHistory,
   }
 }

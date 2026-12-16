@@ -26,7 +26,6 @@ import { IssueComposer } from './linear/IssueComposer'
 import { LinearView } from './linear/LinearView'
 import { LinkEditor } from './linear/LinkEditor'
 import { ProjectComposer } from './linear/ProjectComposer'
-import { issueSessions } from './linear/sessions'
 import { useLinearProject } from './linear/useLinearProject'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
@@ -347,14 +346,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     setOpenedFrom({ destination: shiftRunView(shiftRunId), sessionId: runId })
     void orbit.viewSession({ type: 'run', id: runId })
   }
-  const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear, boardRows)
-  // Start from all retained rows, including sessions too old for Home.
-  const linearCatalog = view.kind === 'linear' ? linear.catalog : null
-  const selectedProjectId = linear.selection?.projectId
-  const { scope, book, issues: matches } = linear.links
-  const linked = useMemo(() => issueSessions(linearCatalog?.scope, linear.issues, boardRows, orbit.boardLayout, now,
-    { scope, book, issues: matches }, linearCatalog?.projects ?? [], selectedProjectId),
-    [linearCatalog, linear.issues, boardRows, orbit.boardLayout, now, scope, book, matches, selectedProjectId])
+  const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear, boardRows, orbit.boardLayout, now)
   const openLinearSession = (row: OutsideRow, card?: SessionFamily) => {
     const retained = card ? familyMembers(card).filter(m => !sessionPlacement(m.row, now)).map(m => m.row.cardKey) : []
     setOpenedFrom({ destination: LINEAR, sessionId: row.id, retained })
@@ -519,7 +511,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'linear' ? (
                     <div className={styles.boardView}>
                       <div className={styles.boardScroll}>
-                        <LinearView state={linear} sessions={linked} now={now} onView={openLinearSession} />
+                        <LinearView state={linear} now={now} onView={openLinearSession} />
                       </div>
                       {linear.draft && (
                         <div className={styles.dock}>

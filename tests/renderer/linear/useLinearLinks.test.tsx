@@ -1,8 +1,12 @@
 import { act, renderHook } from '@testing-library/react'
+import { useMemo } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
+import { stackSessions } from '../../../src/renderer/linear/sessions'
+import { useLinearLinks } from '../../../src/renderer/linear/useLinearLinks'
 import { useLinearProject } from '../../../src/renderer/linear/useLinearProject'
-import type { IssueMatch, LinkSnapshot, Read } from '../../../src/shared/linear'
+import { EMPTY_LAYOUT } from '../../../src/shared/board'
+import type { Catalog, Issue, IssueMatch, LinkSnapshot, Read } from '../../../src/shared/linear'
 import type { LinkBook } from '../../../src/shared/linearLinks'
 import type { OutsideRow } from '../../../src/shared/types'
 import { deferred } from '../../deferred'
@@ -58,8 +62,7 @@ describe('Linear session discovery', () => {
     expect(result.current.links.candidates.get(cardKey)?.suggestions[0].key).toBe('ENG-8')
     rerender(rows.map(item => ({ ...item })))
     await settled()
-    expect(resolve).not.toHaveBeenCalledWith(scope, ['UNKNOWN-7'])
-    expect(resolve).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [local.id])
     expect(links).not.toHaveBeenCalled()
     expect(saveLinks).toHaveBeenCalledExactlyOnceWith(scope, [{
       cardKey, primary: local.id, related: [], source: 'title', expectedRevision: 0, candidate: { key: local.key, scoped: false },
@@ -109,6 +112,75 @@ describe('Linear session discovery', () => {
     expect(saveLinks).not.toHaveBeenCalled()
   })
 
+  it('clears verified Home links and metadata if a project read denies access after Linear is hidden', async () => {
+    const direct = outsideRow({ id: 'direct' })
+    const rows = [row, direct]
+    const manual = { source: 'manual' as const, related: [], revision: 1, startedAt: 1 }
+    const entries = {
+      [cardKey]: { ...manual, primary: local.id },
+      [direct.cardKey]: { ...manual, primary: null, directProjectId: project.id },
+    }
+    const { result, bridge, links, resolve, rerender } = setup(rows, true, { entries, blocked: Object.keys(entries) })
+    const pending = deferred<Read<Issue[]>>()
+    const issueRead = bridge.linear.issues
+    vi.spyOn(bridge.linear, 'issues').mockImplementation(at => at.projectId === other.id ? pending.promise : issueRead(at))
+    const catalogRead = vi.spyOn(bridge.linear, 'catalog')
+    await settled()
+    await act(async () => result.current.select(other.id))
+    await act(async () => rerender(rows, false))
+    expect(result.current.links.homeIssues?.get(local.id)?.title).toBe(local.title)
+    expect(result.current.links.projectNames.get(project.id)).toBe(project.name)
+    expect(result.current.links.book.entries).toEqual(entries)
+    const existingReads = [links.mock.calls.length, resolve.mock.calls.length, catalogRead.mock.calls.length]
+
+    await act(async () => pending.resolve({ kind: 'denied', message: 'Access lost on Home' }))
+    expect(result.current.catalog).toBeNull()
+    expect(result.current.links.scope).toBeUndefined()
+    expect(result.current.links.book.entries).toEqual({})
+    expect(result.current.links.projectNames.size).toBe(0)
+    expect(result.current.links.verified.size).toBe(0)
+    expect(result.current.links.homeIssues).toBeUndefined()
+    expect([links.mock.calls.length, resolve.mock.calls.length, catalogRead.mock.calls.length]).toEqual(existingReads)
+  })
+
+  it('discards the old stack when the Home editor verifies a new account and keeps the editor usable', async () => {
+    const rows = [row]
+    const { result, bridge, links, rerender } = setup(rows, true, { entries: {}, blocked: [] })
+    await settled()
+    const previous = result.current.catalog
+    await act(async () => result.current.openDraft({ ...scope, projectId: project.id, issueId: local.id }))
+    const draft = result.current.draft!
+    expect(result.current.pages.has(project.id)).toBe(true)
+    expect(draft).toMatchObject({ issue: { title: local.title } })
+
+    const next = { ...scope, userId: crypto.randomUUID() }
+    links.mockClear().mockResolvedValueOnce({
+      kind: 'ok', value: { scope: next, workspaceSlug: 'example', book: { entries: {}, blocked: [] } },
+    })
+    await act(async () => rerender(rows, false))
+    expect(result.current.catalog).toBe(previous)
+    await act(async () => result.current.links.openLinks(row))
+    expect(result.current.links.scope).toEqual(next)
+    expect(result.current.links.editing).toEqual(row)
+    expect(links).toHaveBeenCalledExactlyOnceWith(undefined)
+    expect(result.current.catalog).toBeNull()
+    expect(result.current.pages.size).toBe(0)
+    expect(result.current.draft).toBeNull()
+    expect(result.current.isDraftOpen(draft)).toBe(false)
+
+    const pending = deferred<Read<Catalog>>()
+    vi.spyOn(bridge.linear, 'catalog').mockReturnValueOnce(pending.promise)
+    await act(async () => result.current.links.closeLinks())
+    await act(async () => rerender(rows, true))
+    expect(result.current.projects).toEqual([])
+    expect(result.current.draft).toBeNull()
+    await act(async () => pending.resolve({ kind: 'transient', message: 'Try again' }))
+    expect(result.current.error?.message).toBe('Try again')
+    expect(result.current.catalog).toBeNull()
+    expect(result.current.pages.size).toBe(0)
+    expect(result.current.draft).toBeNull()
+  })
+
   it('prioritizes live families, skips blocked sessions and never borrows URL evidence for a bare key', async () => {
     const blocked = outsideRow({ id: 'blocked', title: 'ENG-10' })
     const live = outsideRow({ id: 'live', firstMessage: 'https://linear.app/example/issue/OPS-9', needsYou: true })
@@ -122,12 +194,108 @@ describe('Linear session discovery', () => {
     expect(resolve).toHaveBeenCalledOnce()
   })
 
-  it('keeps a projectless Home label when another editor closes and rechecks it only on explicit opens', async () => {
+  it('discovers active projects before their trees arrive and only matches a bare title after pinning', async () => {
+    const bare = outsideRow({ id: 'bare', title: 'OPS-7' })
+    const unlinked = outsideRow({ id: 'unlinked', title: 'OPS-7' })
+    const linked = outsideRow({ id: 'linked', processRunning: true, lastTurn: 'in_progress' })
+    const scoped = outsideRow({ id: 'scoped', title: 'https://linear.app/example/issue/NOT-99' })
+    const rows = [linked, bare, unlinked, scoped]
+    const book = {
+      entries: {
+        [linked.cardKey]: { primary: moved.id, related: [], source: 'manual' as const, revision: 1, startedAt: 1 },
+        [unlinked.cardKey]: { primary: null, related: [], source: 'manual' as const, revision: 1, startedAt: 1 },
+      },
+      blocked: [linked.cardKey, unlinked.cardKey],
+    }
+    const workspace = { ...catalog, projects: [project, other], workspaceSlug: 'example', book }
+    const bridge = createFixtureBridge({ outside: rows, linear: { catalog: workspace, issues: [moved], details: [] } })
+    const saveLinks = vi.spyOn(bridge.linear, 'saveLinks')
+    const resolve = vi.spyOn(bridge.linear, 'resolve')
+    const initialProps = { rows, issues: [] as Issue[], pinnedIssues: [] as Issue[] }
+    const accessLost = vi.fn()
+    const { result, rerender } = renderHook(props => {
+      const freshPages = useMemo(() => [{ issues: props.issues }], [props.issues])
+      return useLinearLinks(bridge, true, props.rows, {
+        catalog: workspace, issues: props.issues, freshPages, pinnedIssues: props.pinnedIssues,
+      }, accessLost)
+    }, { initialProps })
+    const now = Date.now()
+    const index = (rows: OutsideRow[]) => stackSessions(workspace, rows, EMPTY_LAYOUT, now, result.current)
+
+    await settled()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [moved.id, 'NOT-99'])
+    expect(index(rows).active).toEqual(new Set([other.id]))
+    expect(index(rows).working).toEqual(new Set([other.id]))
+    const stale = { ...moved, projectId: project.id }
+    rerender({ ...initialProps, issues: [stale] })
+    await settled()
+    expect(index(rows).active).toEqual(new Set([other.id]))
+
+    rerender({ ...initialProps, issues: [moved] })
+    await settled()
+    expect(result.current.issues.get(moved.id)).toEqual(moved)
+    expect(saveLinks).not.toHaveBeenCalled()
+
+    const waiting = [{ ...linked, needsYou: true }, bare, unlinked, scoped]
+    rerender({ ...initialProps, rows: waiting, issues: [moved] })
+    await settled()
+    expect(index(waiting).active).toEqual(new Set([other.id]))
+    expect(index(waiting).working.size).toBe(0)
+    expect(index(waiting).totals.get(other.id)).toEqual({ working: 0, waiting: 1 })
+    const idle = [{ ...linked, processRunning: false, lastTurn: 'completed' as const }, bare, unlinked, scoped]
+    rerender({ ...initialProps, rows: idle, issues: [moved] })
+    await settled()
+    expect(index(idle).active.size).toBe(0)
+    expect(index(idle).byProject.get(other.id)?.byIssue.get(moved.id)?.idle[0].row.id).toBe(linked.id)
+    expect(resolve.mock.calls).toEqual([[scope, [moved.id, 'NOT-99']], [scope, [moved.id]]])
+
+    rerender({ ...initialProps, rows: idle, issues: [moved], pinnedIssues: [moved] })
+    await settled()
+    expect(saveLinks).toHaveBeenCalledExactlyOnceWith(scope, [{
+      cardKey: bare.cardKey, primary: moved.id, related: [], source: 'title', expectedRevision: 0, candidate: { key: moved.key, scoped: false },
+    }])
+    expect(result.current.book.entries[unlinked.cardKey].primary).toBeNull()
+    expect(resolve.mock.calls).toEqual([[scope, [moved.id, 'NOT-99']], [scope, [moved.id]]])
+  })
+
+  it('keeps verifying a linked UUID when an old project tree arrives during resolution', async () => {
+    const linked = outsideRow({ id: 'linked', processRunning: true, lastTurn: 'in_progress' })
+    const rows = [linked]
+    const book = {
+      entries: { [linked.cardKey]: { primary: moved.id, related: [], source: 'manual' as const, revision: 1, startedAt: 1 } },
+      blocked: [linked.cardKey],
+    }
+    const workspace = { ...catalog, projects: [project, other], book }
+    const bridge = createFixtureBridge({ outside: rows, linear: { catalog: workspace, issues: [moved], details: [] } })
+    const pending = deferred<Read<IssueMatch[]>>()
+    const resolve = vi.spyOn(bridge.linear, 'resolve').mockReturnValueOnce(pending.promise)
+    const accessLost = vi.fn()
+    const pinnedIssues: Issue[] = []
+    const { result, rerender } = renderHook(({ issues }) => {
+      const freshPages = useMemo(() => [{ issues }], [issues])
+      return useLinearLinks(bridge, true, rows, {
+        catalog: workspace, issues, freshPages, pinnedIssues,
+      }, accessLost)
+    }, { initialProps: { issues: [] as Issue[] } })
+    await settled()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [moved.id])
+
+    rerender({ issues: [{ ...moved, projectId: project.id }] })
+    await settled()
+    await act(async () => pending.resolve({ kind: 'ok', value: [moved] }))
+
+    expect(result.current.issues.get(moved.id)?.projectId).toBe(other.id)
+    expect(stackSessions(workspace, rows, EMPTY_LAYOUT, Date.now(), result.current).active).toEqual(new Set([other.id]))
+    expect(resolve).toHaveBeenCalledOnce()
+  })
+
+  it('keeps verified projectless references on Home and rechecks them only on explicit opens', async () => {
+    const verified = { ...remote, url: 'https://linear.app/example/issue/OPS-7', status: 'Ready to review', statusType: 'started' as const }
     const second = outsideRow({ id: 'second' })
     const { result, links, resolve, rerender } = setup([row, second], false)
     await act(async () => result.current.links.openLinks(row))
     await act(async () => {
-      await result.current.links.save({ cardKey, expectedRevision: 0, primary: remote.id, related: [] }, [remote])
+      await result.current.links.save({ cardKey, expectedRevision: 0, primary: remote.id, related: [] }, [verified])
       result.current.links.closeLinks()
     })
     const pending = deferred<Read<IssueMatch[]>>()
@@ -136,22 +304,59 @@ describe('Linear session discovery', () => {
     expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [remote.id])
     expect(result.current.links.issues.has(remote.id)).toBe(false)
     expect(result.current.links.homeLabels?.get(remote.id)).toBe(remote.key)
+    expect(result.current.links.homeIssues?.get(remote.id)).toEqual(verified)
     await act(async () => result.current.links.closeLinks())
     expect(result.current.links.homeLabels?.get(remote.id)).toBe(remote.key)
+    expect(result.current.links.homeIssues?.get(remote.id)).toEqual(verified)
     await act(async () => pending.resolve({ kind: 'ok', value: [] }))
     rerender([{ ...row, title: 'Another name' }, second])
     await settled()
     expect(links).toHaveBeenCalledTimes(2)
     expect(resolve).toHaveBeenCalledOnce()
     expect(result.current.links.homeLabels?.get(remote.id)).toBe(remote.key)
-    resolve.mockResolvedValueOnce({ kind: 'ok', value: [remote] })
+    expect(result.current.links.homeIssues?.get(remote.id)).toEqual(verified)
+    resolve.mockResolvedValueOnce({ kind: 'ok', value: [verified] })
     await act(async () => result.current.links.openLinks(second))
     await act(async () => result.current.links.closeLinks())
-    expect(result.current.links.issues.get(remote.id)).toEqual(remote)
+    expect(result.current.links.issues.get(remote.id)).toEqual(verified)
     resolve.mockResolvedValueOnce({ kind: 'ok', value: [] })
     await act(async () => result.current.links.openLinks(second))
     expect(result.current.links.issues.has(remote.id)).toBe(false)
     expect(result.current.links.homeLabels?.has(remote.id)).toBe(false)
+    expect(result.current.links.homeIssues?.has(remote.id)).toBe(false)
+  })
+
+  it('accepts a newer Home editor resolution after the project picker verified the old owner', async () => {
+    const entry = { primary: local.id, related: [], source: 'manual' as const, revision: 1, startedAt: 1 }
+    const { result, resolve, rerender } = setup([row], true, { entries: { [cardKey]: entry }, blocked: [cardKey] })
+    await settled()
+    await act(async () => result.current.select(project.id, local))
+    const previousCatalog = result.current.catalog
+    const destination = { ...local, projectId: other.id, key: 'OPS-10', title: 'Moved while on Home' }
+    resolve.mockClear().mockResolvedValueOnce({ kind: 'ok', value: [destination] })
+
+    await act(async () => rerender([row], false))
+    expect(result.current.catalog).toBe(previousCatalog)
+    expect(result.current.links.homeIssues?.get(local.id)).toEqual(local)
+    await act(async () => result.current.links.openLinks(row))
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [local.id])
+    expect(result.current.links.issues.get(local.id)).toEqual(destination)
+    expect(result.current.links.verified.get(local.id)).toEqual(destination)
+    await act(async () => result.current.links.closeLinks())
+    expect(result.current.links.homeIssues?.get(local.id)).toEqual(destination)
+  })
+
+  it('uses a newer manual choice even if the project picker already confirmed the same UUID', async () => {
+    const { result } = setup([outsideRow({ ...row, firstMessage: 'Review the migration' })])
+    await settled()
+    await act(async () => result.current.select(project.id, local))
+    const choice = { ...local, projectId: other.id, key: 'OPS-10', title: 'Verified by the link editor' }
+    await act(async () => {
+      const saved = await result.current.links.save({ cardKey, primary: local.id, related: [], expectedRevision: 0 }, [choice])
+      expect(saved.kind).toBe('ok')
+    })
+    expect(result.current.links.issues.get(local.id)).toEqual(choice)
+    expect(result.current.links.verified.get(local.id)).toEqual(choice)
   })
 
   it('keeps Home labels through a canceled verification without reusing them for a new account', async () => {
@@ -175,20 +380,23 @@ describe('Linear session discovery', () => {
     expect(result.current.links.scope).toEqual(next)
     expect(result.current.links.issues.has(remote.id)).toBe(false)
     expect(result.current.links.homeLabels).toBeUndefined()
+    expect(result.current.links.homeIssues?.has(remote.id)).not.toBe(true)
     expect(resolve).not.toHaveBeenCalled()
   })
 
-  it('reconciles a new project locally and ignores a late denial from the prior project', async () => {
+  it('retains a shared lookup while a second project is pinned', async () => {
     const { result, resolve, saveLinks } = setup()
     const pending = deferred<Read<IssueMatch[]>>()
     resolve.mockReturnValueOnce(pending.promise)
     await settled()
     await act(async () => result.current.select(other.id))
+    expect(result.current.projects.map(project => project.id)).toEqual([project.id, other.id])
+    // The newly pinned tree supplies local evidence while the already-started lookup is outstanding.
     expect(result.current.links.book.entries[cardKey].primary).toBe(moved.id)
-    await act(async () => pending.resolve({ kind: 'denied', message: 'No access' }))
-    expect(result.current.selection?.projectId).toBe(other.id)
+    await act(async () => pending.resolve({ kind: 'ok', value: [moved] }))
+    expect(result.current.links.book.entries[cardKey].primary).toBe(moved.id)
     expect(result.current.links.error).toBeNull()
-    expect(resolve).toHaveBeenCalledOnce()
+    expect(resolve.mock.calls).toEqual([[scope, ['OPS-7']], [scope, [moved.id]]])
     expect(saveLinks).toHaveBeenCalledOnce()
   })
 
@@ -219,7 +427,7 @@ describe('Linear session discovery', () => {
     await act(async () => onChange.mock.calls[0][0]({ kind: 'board', rekey: true }))
     expect(links).toHaveBeenCalledExactlyOnceWith(scope)
     expect(result.current.links.book.entries[cardKey].primary).toBeNull()
-    expect(resolve).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [local.id])
   })
 
   it('deduplicates scoped URLs through repeated session events, and saves only unchanged candidates', async () => {
@@ -335,7 +543,8 @@ describe('Linear session discovery', () => {
     const entries = { [cardKey]: { source: 'title' as const, startedAt: 1, revision: 1, primary: local.id, related: [] } }
     const { result, bridge, resolve, saveLinks, rerender } = setup([row], true, { entries, blocked: [cardKey] })
     await settled()
-    expect(resolve).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(scope, [local.id])
+    resolve.mockClear()
     const moved = { ...local, key: 'MOVED-8', projectId: other.id }
     vi.spyOn(bridge.linear, 'issues').mockResolvedValueOnce({ kind: 'ok', value: issues.filter(issue => issue.id !== local.id) })
     resolve.mockResolvedValueOnce({ kind: 'ok', value: [moved] })

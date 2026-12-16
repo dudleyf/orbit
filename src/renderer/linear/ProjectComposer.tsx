@@ -30,7 +30,7 @@ function verify(target: Selection, preview: ProjectPreview): Failure | null {
 
 export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge; state: LinearState; draft: ProjectDraft }): JSX.Element {
   const { target, message } = draft
-  const { accessLost } = state
+  const { accessLost, isDraftOpen } = state
   const uncertain = state.uncertain?.kind === 'project' ? state.uncertain : undefined
   const sending = useDraftValue(message, 'sending')
   const files = useDraftValue(message, 'files')
@@ -47,25 +47,28 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
   // A receipt retry replays the original review. A new preview only applies to a fresh send.
   const preview = uncertain ? undefined : context.preview
   const project = state.catalog?.projects.find(item => item.id === target.projectId)
-  const active = useRef<Selection | null>(null)
+  const mounted = useRef(false)
   const codexAvailable = useRef(available)
 
   useLayoutEffect(() => {
     codexAvailable.current = available
   }, [available])
   useLayoutEffect(() => {
-    active.current = target
+    mounted.current = true
+    expand(false)
     dock.current?.querySelector('textarea')?.focus()
-    return () => { active.current = null }
-  }, [target])
+    return () => { mounted.current = false }
+  }, [draft])
 
-  useEffect(() => {
+  const isActive = () => mounted.current && isDraftOpen(draft)
+
+  useLayoutEffect(() => {
     let current = true
     setContext({})
     // A draft keeps its reviewed revision. Read the body again when reopened.
     if (!message.text && !message.files.length && !message.extraFolders && !message.reading.count) delete message.projectReview
     void read(bridge.linear.projectPreview(target)).then(result => {
-      if (!current || active.current !== target) return
+      if (!current || !isActive()) return
       if (result.kind === 'transient') return setContext({ error: result })
       if (result.kind !== 'ok') return accessLost(result)
       const fresh = result.value
@@ -78,40 +81,39 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
       setContext({ preview: fresh, changed })
     })
     return () => { current = false }
-  }, [bridge, target, message, attempt, accessLost])
+  }, [bridge, draft, target, message, attempt, accessLost, isDraftOpen])
 
   useEffect(() => {
     if (preview) message.projectReview = preview.review
   }, [message, preview])
 
   async function send(request: ProjectLaunch) {
-    if (active.current !== target || !codexAvailable.current) return HELD
+    if (!isActive() || !codexAvailable.current) return HELD
     let result: Read<ProjectOutcome>
     try {
       result = await bridge.linear.startProject(request)
     } catch {
-      if (!uncertain) state.remember({ kind: 'project', request, files })
+      if (!uncertain) state.remember(draft, { kind: 'project', request, files })
       return HELD
     }
     if (result.kind !== 'ok') {
-      if (active.current === target) {
+      if (isActive()) {
         if (result.kind === 'transient') setContext({ error: result })
         else accessLost(result)
       }
       return HELD
     }
-    if (uncertain) state.remember(null)
+    if (uncertain) state.received(draft, request.requestId)
     const outcome = result.value
     if (outcome.kind === 'invalid') {
-      updateDraft(message, { problem: outcome.message })
+      if (isActive()) updateDraft(message, { problem: outcome.message })
       return HELD
     }
     if (outcome.kind === 'created') {
-      state.created()
-      if (active.current === target) state.projectDraftButton.current?.focus()
+      if (isActive()) state.closeDraft(draft)
       return outcome.runId
     }
-    if (active.current !== target) return HELD
+    if (!isActive()) return HELD
     const failure = verify(target, outcome.preview)
     if (failure?.kind === 'transient') setContext({ error: failure })
     else if (failure) accessLost(failure)
@@ -152,10 +154,7 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
               aria-controls={preview && expanded ? contextId : undefined}
               onClick={() => expand(!expanded)}>{preview && expanded ? 'Hide context' : 'View context'}</Button>
           )}
-          <Button hierarchy="ghost" size="xs" onClick={() => {
-            state.closeDraft()
-            state.projectDraftButton.current?.focus()
-          }}>Close</Button>
+          <Button hierarchy="ghost" size="xs" onClick={() => state.closeDraft(draft)}>Close</Button>
         </div>
         {preview && changed && <Text role="status" variant="body-sm">Changed in Linear · {changed.join(', ')}</Text>}
         {preview && expanded && <>

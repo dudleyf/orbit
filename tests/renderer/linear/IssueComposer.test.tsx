@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../../src/renderer/App'
 import { createFixtureBridge, DOT_PREVIEWS, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
@@ -17,9 +17,9 @@ const click = async (name: string | RegExp) => act(async () => { fireEvent.click
 const pick = async (name: string) => act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })) })
 const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text = prompt) => fireEvent.change(box(), { target: { value: text } })
-const project = () => screen.getByRole('combobox', { name: 'Project' })
+const project = () => screen.getByRole('button', { name: 'Projects' })
 const choose = async (name: string) => {
-  fireEvent.focus(await screen.findByRole('combobox', { name: 'Project' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
   await act(async () => { fireEvent.click(screen.getByRole('option', { name })) })
 }
 const open = (n = 12) => click('Start session for ENG-' + n)
@@ -87,6 +87,7 @@ describe('Start a session in Linear', () => {
     expect(session.thread?.items[0]).toMatchObject({ text: '/model\n\n' + preview.body, files: ['report.txt'] })
     expect(screen.getByRole('tab', { name: 'Linear' })).toHaveAttribute('aria-selected', 'true')
     expect(homeStart).not.toHaveBeenCalled()
+    expect(button('Start session for ENG-12')).toHaveFocus()
     expect(await screen.findByText('Working')).toBeVisible()
     await open()
     expect(box()).toHaveValue('')
@@ -260,6 +261,9 @@ describe('Start a session in Linear', () => {
     expect(await bridge.settings.get('composer.folder')).toBe('/home')
     expect(await bridge.settings.get('linear.folder')).toBe('/override')
     await choose(second.name)
+    await click('Unpin Reporting infrastructure')
+    expect(box()).toBeVisible()
+    expect(button('Folder: override')).toBeVisible()
     await choose('Reporting infrastructure')
     await open()
     expect(button('Folder: override')).toBeVisible()
@@ -283,6 +287,7 @@ describe('Start a session in Linear', () => {
     vi.spyOn(bridge.linear, 'preview').mockResolvedValueOnce({ kind: 'ok', value: { ...preview, review: { ...preview.review, target: other } } })
     await click('Retry')
     await choose('Reporting infrastructure')
+    if (screen.queryByRole('button', { name: 'Expand ENG-8' })) await click('Expand ENG-8')
     await open()
     expect(box()).toHaveValue('')
     await click('Refresh')
@@ -361,11 +366,99 @@ describe('Start a session in Linear', () => {
       type('Parent draft')
     }
     await act(async () => late.resolve(catalog))
-    expect(project()).toHaveValue('Reporting infrastructure')
-    expect(await bridge.settings.get(`linear.${target.workspaceId}.${target.userId}.project`)).toBe(target.projectId)
+    expect(screen.getByRole('region', { name: 'Reporting infrastructure' })).toBeVisible()
+    expect(JSON.parse((await bridge.settings.get(`linear.${target.workspaceId}.${target.userId}.stack`))!).pins).toEqual([target.projectId])
     expect(button('Refresh')).toBeEnabled()
     if (action === 'close') expect(screen.queryByRole('combobox', { name: 'Message' })).toBeNull()
     else expect(box()).toHaveValue('Parent draft')
+  })
+
+  it('keeps the new draft when a follow is waiting for destination folds', async () => {
+    const { bridge, start, target } = await setup()
+    const account = `linear.${target.workspaceId}.${target.userId}`
+    const folds = deferred<string | null>()
+    const destination = account + '.' + second.id + '.view'
+    const get = bridge.settings.get
+    const settings = vi.spyOn(bridge.settings, 'get').mockImplementation(key => key === destination ? folds.promise : get(key))
+    start.mockResolvedValueOnce({ kind: 'ok', value: { kind: 'moved', target: { ...target, projectId: second.id } } })
+    await open()
+    type()
+    await click('Send')
+    await click('Follow issue')
+    expect(settings).toHaveBeenCalledWith(destination)
+    await open(8)
+    type('Parent draft')
+    await act(async () => folds.resolve(null))
+    expect(box()).toHaveValue('Parent draft')
+    expect(screen.getByRole('region', { name: 'Reporting infrastructure' })).toBeVisible()
+    expect(JSON.parse((await bridge.settings.get(account + '.stack'))!).pins).toEqual([target.projectId])
+    expect(button('Refresh')).toBeEnabled()
+  })
+
+  it('keeps the second issue open with its unsent text after the first issue loses its receipt', async () => {
+    const { bridge, start, deliver } = await setup()
+    const lost = deferred<Read<Outcome>>()
+    start.mockImplementationOnce(async request => { await deliver(request); return lost.promise })
+    await open()
+    type()
+    await click('Send')
+    await open(8)
+    type('Parent draft')
+    await act(async () => lost.reject(new Error('Disconnected')))
+    expect(box()).toHaveValue('Parent draft')
+    expect(box()).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Retry send' })).toBeNull()
+    await open()
+    expect(box()).toHaveValue(prompt)
+    await click('Retry send')
+    expect(start.mock.calls[1]![0]).toEqual(start.mock.calls[0]![0])
+    expect(await bridge.sessions.list()).toHaveLength(1)
+    await open(8)
+    expect(box()).toHaveValue('Parent draft')
+    await click('Close')
+    expect(button('Start session for ENG-8')).toHaveFocus()
+  })
+
+  it('focuses the project picker when the launch row is no longer shown', async () => {
+    await setup()
+    await open()
+    type()
+    await click('Collapse ENG-8')
+    expect(screen.queryByRole('button', { name: 'Start session for ENG-12' })).toBeNull()
+    await click('Close')
+    expect(project()).toHaveFocus()
+    await click('Expand ENG-8')
+    await open()
+    expect(box()).toHaveValue(prompt)
+  })
+
+  it('reloads an already included destination when following a moved issue', async () => {
+    const { bridge, target, start, preview } = await setup()
+    await choose(second.name)
+    const destination = () => within(screen.getByRole('region', { name: second.name }))
+    expect(destination().getByText('No issues in this project.')).toBeVisible()
+    const moved = { ...target, projectId: second.id }
+    const issue = { ...preview.detail.issue, projectId: second.id, parent: null }
+    start.mockResolvedValueOnce({ kind: 'ok', value: { kind: 'moved', target: moved } })
+    await open()
+    type()
+    await click('Send')
+    const fresh = deferred<Read<typeof issue[]>>()
+    const issues = vi.spyOn(bridge.linear, 'issues').mockReturnValueOnce(fresh.promise)
+    const read = bridge.linear.preview
+    vi.spyOn(bridge.linear, 'preview').mockImplementation(at => at.issueId === moved.issueId ? Promise.resolve({ kind: 'ok', value: {
+      ...preview, review: { ...preview.review, target: moved }, detail: { ...preview.detail, issue, project: second },
+    } }) : read(at))
+    await click('Follow issue')
+    const { issueId: _issueId, ...project } = moved
+    expect(issues).toHaveBeenCalledExactlyOnceWith(project)
+    expect(screen.queryByText(/no longer in this project/)).toBeNull()
+    expect(box()).toHaveValue(prompt)
+    await act(async () => fresh.resolve({ kind: 'ok', value: [issue] }))
+    expect(destination().getByRole('button', { name: 'Update exports' }).closest('li')).toHaveAttribute('aria-current', 'location')
+    expect(screen.getAllByRole('button', { name: 'Start session for ENG-12' })).toHaveLength(1)
+    expect(box()).toHaveValue(prompt)
+    expect(button('Send')).toBeEnabled()
   })
 
   it('follows a move with the original draft and a late send never pulls the user away from another project', async () => {
@@ -378,19 +471,21 @@ describe('Start a session in Linear', () => {
     type()
     await click('Send')
     vi.spyOn(bridge.linear, 'issues').mockResolvedValueOnce({ kind: 'ok', value: [issue] })
-    vi.spyOn(bridge.linear, 'preview').mockResolvedValueOnce({ kind: 'ok', value: {
+    vi.spyOn(bridge.linear, 'resolve').mockResolvedValueOnce({ kind: 'ok', value: [issue] })
+    const read = bridge.linear.preview
+    vi.spyOn(bridge.linear, 'preview').mockImplementation(at => at.issueId === moved.issueId ? Promise.resolve({ kind: 'ok', value: {
       ...preview, review: { ...preview.review, target: moved }, detail: { ...preview.detail, issue, project: second },
-    } })
+    } }) : read(at))
     await click('Follow issue')
-    expect(project()).toHaveValue(second.name)
+    expect(screen.getByRole('region', { name: second.name })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Update exports' }).closest('li')).toHaveAttribute('aria-current', 'location')
     expect(box()).toHaveValue(prompt)
     await click('Send')
     expect(start.mock.calls[1]![0].review.target).toEqual(moved)
-    await choose('Reporting infrastructure')
     await open(8)
     type('New selection')
     await act(async () => late.resolve({ kind: 'ok', value: { kind: 'created', runId: 'run-1' } }))
-    expect(project()).toHaveValue('Reporting infrastructure')
+    expect(screen.getByRole('region', { name: 'Reporting infrastructure' })).toBeVisible()
     expect(box()).toHaveValue('New selection')
   })
 })

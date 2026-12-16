@@ -22,7 +22,7 @@ export interface LinearReader {
 }
 
 const ISSUE_FIELDS = ['id', 'uuid', 'title', 'projectId', 'parentId', 'url', 'status', 'statusType', 'archivedAt']
-const MATCH_FIELDS = ['id', 'uuid', 'title', 'projectId', 'archivedAt']
+const MATCH_FIELDS = ['id', 'uuid', 'title', 'projectId', 'url', 'status', 'statusType', 'archivedAt']
 type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.get_project' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
 type Call = (tool: Tool, args: Row) => Promise<Row>
 
@@ -89,7 +89,7 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
         const result = await call('linear.list_issues', { query: number, fields: MATCH_FIELDS, includeArchived: false, ...(cursor && { cursor }) })
         return parse.page(result, 'issues', row => parse.issueMatch(row, number))
       })
-      return parse.distinct(rows.filter(row => row !== null))
+      return parse.distinctMatches(rows.filter(row => row !== null))
     }),
     resolve: (scope, identifiers, signal) => read(scope, signal, async call => {
       const ids = [...new Set(identifiers)]
@@ -107,7 +107,7 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
         }))
         for (const match of batch) if (match) matches.push(match)
       }
-      return parse.distinct(matches)
+      return parse.distinctMatches(matches)
     }),
     // A run keeps its issue UUID through project moves. Resolve just the working issues in one connection.
     issueProjects: (scope, issueIds, signal) => read(scope, signal, async call => {

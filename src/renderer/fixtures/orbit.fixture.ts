@@ -351,7 +351,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let standingFetchedAt = -Infinity
   const linear = seed.linear && clone(seed.linear)
   const matches = (test: (issue: IssueMatch) => boolean) => [...linear!.issues, ...(linear!.projectless ?? [])].filter(test)
-    .map(({ id, key, title, projectId }) => ({ id, key, title, projectId }))
+    .map(({ id, key, title, projectId, url, status, statusType }) => ({
+      id, key, title, projectId, ...(url && { url }), ...(status && { status }), statusType: statusType ?? null,
+    }))
   const sameAccount = (at: Catalog['scope']) => at.workspaceId === linear?.catalog.scope.workspaceId && at.userId === linear.catalog.scope.userId
   const linearBook = (): LinkBook => withLaunchLinks(linear!.catalog.book ?? { entries: {}, blocked: [] },
     linear!.catalog.scope, [...outside, ...runs.map(runRow)])
@@ -3054,11 +3056,21 @@ function sampleLinear(now: number): FixtureSeed['linear'] {
   return { catalog: { scope, workspaceSlug: 'example', projects: [{ ...project, mine: true }] }, issues, details, projectDetails }
 }
 
-/** The two agents on ENG-10 in the fixture preview, with a previous conversation to reopen. */
+/** The preview shows pinned and active projects, with a previous conversation to reopen. */
 export function withLinearPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
   const issue = seed.linear?.issues.find(row => row.key === 'ENG-10')
   if (name !== 'live' || !seed.linear || !issue) return seed
-  const { scope } = seed.linear.catalog
+  const { scope, projects } = seed.linear.catalog
+  const quiet = { id: '10000000-0000-4000-8000-000000000030', key: 'P-MOB-1', name: 'Mobile onboarding', mine: true }
+  const active = { id: '10000000-0000-4000-8000-000000000031', key: 'P-API-1', name: 'API rollout', mine: false }
+  const rollout: Issue = {
+    id: '10000000-0000-4000-8000-000000000032', key: 'API-21', title: 'Gateway rollout', parent: null,
+    projectId: active.id, url: 'https://linear.app/example/issue/API-21', status: 'In progress', statusType: 'started',
+  }
+  const onboarding: Issue = {
+    ...rollout, id: '10000000-0000-4000-8000-000000000033', key: 'MOB-4', title: 'Review welcome screen',
+    projectId: quiet.id, url: 'https://linear.app/example/issue/MOB-4', status: 'Todo', statusType: 'unstarted',
+  }
   const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
   const folder = '~/work/section'
   const session = (id: string, provider: 'codex' | 'claude', title: string, start: number, active: number): OutsideRow => ({
@@ -3076,21 +3088,52 @@ export function withLinearPreview(seed: FixtureSeed, name: string | null, now = 
       git: { ...git, branch: 'eng-10-handlers', state: 'uncommitted', changed: 2 },
     },
     {
-      ...session('review', 'claude', 'Review endpoints', 7, 2), needsYou: true, waitingReason: 'approval',
+      ...session('review', 'claude', 'ENG-10 — Review endpoint changes', 7, 2), needsYou: true, waitingReason: 'approval',
       git: { ...git, branch: 'eng-10-review', state: 'clean', changed: 0 },
     },
     session('mapping', 'codex', 'Map existing reports', old + 15, old),
+    {
+      ...session('plan-migration', 'codex', 'Plan the migration', 10, 0),
+      linear: { ...scope, directProjectId: issue.projectId, startedAt: Date.parse(ago(10)) },
+      lastTurn: 'in_progress', processRunning: true, step: { text: 'Reading rollout notes', tool: null, startedAt: ago(4) },
+    },
+    {
+      ...session('gateway-review', 'claude', 'API-21 — Check the gateway rollout', 8, 1),
+      linear: { ...scope, issueId: rollout.id, startedAt: Date.parse(ago(8)) },
+      needsYou: true, waitingReason: 'approval',
+    },
   ]
   const reason = 'Compare the weekly report with the previous response'
   return {
     ...seed,
-    settings: { ...seed.settings, 'ui.selected': 'linear' },
+    linear: {
+      ...seed.linear,
+      catalog: { ...seed.linear.catalog, projects: [...projects, quiet, active] },
+      issues: [...seed.linear.issues, onboarding, rollout],
+      details: [...seed.linear.details, ...([ [onboarding, quiet], [rollout, active] ] as const).map(([issue, project]): Detail => ({
+        issue, project, description: issue.title, parents: [], parentSummary: '', links: [], comments: [],
+        missing: [], blockers: [], moreComments: false,
+      }))],
+      projectDetails: [...(seed.linear.projectDetails ?? []), ...[quiet, active].map(project => ({
+        project, url: 'https://linear.app/example/projects/' + project.id, status: 'In progress',
+        description: project.name, milestones: [],
+      }))],
+    },
+    settings: {
+      ...seed.settings, 'ui.selected': 'linear',
+      [`linear.${scope.workspaceId}.${scope.userId}.stack`]: JSON.stringify({
+        pins: [issue.projectId, quiet.id], includeActive: true, all: false,
+      }),
+      [`linear.${scope.workspaceId}.${scope.userId}.${quiet.id}.view`]: JSON.stringify({ open: false }),
+    },
     outside: [...(seed.outside ?? []), ...rows],
     threads: {
       ...seed.threads,
       handlers: { items: [{ kind: 'user', id: 'handlers-1', text: 'Migrate the weekly report to the shared queries.', at: ago(12) }] },
       review: { items: [{ kind: 'user', id: 'review-1', text: reason, at: ago(7) }] },
       mapping: { items: [{ kind: 'user', id: 'mapping-1', text: 'Map the existing report handlers.', at: ago(old + 15) }] },
+      'plan-migration': { items: [{ kind: 'user', id: 'plan-1', text: 'Plan the reporting migration.', at: ago(10) }] },
+      'gateway-review': { items: [{ kind: 'user', id: 'gateway-1', text: 'Check the gateway rollout.', at: ago(8) }] },
     },
     outsideApprovals: [...(seed.outsideApprovals ?? []), {
       id: 'review-approval', provider: 'claude', sessionId: 'review', tool: 'Bash', reason, cwd: folder,

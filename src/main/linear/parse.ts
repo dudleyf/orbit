@@ -62,6 +62,29 @@ export function distinct<T extends { id: string; key: string }>(rows: T[]): T[] 
   return [...byId.values()]
 }
 
+function agreed<T>(values: (T | null | undefined)[]): T | undefined {
+  const available = new Set(values.filter(value => value != null))
+  return available.size === 1 ? available.values().next().value : undefined
+}
+
+/** Compare issue identities strictly, keeping optional fields only when the available copies agree. */
+export function distinctMatches(rows: IssueMatch[]): IssueMatch[] {
+  const byId = new Map<string, IssueMatch[]>()
+  const identities = distinct(rows.map(row => {
+    const copies = byId.get(row.id)
+    if (copies) copies.push(row)
+    else byId.set(row.id, [row])
+    return { id: row.id, key: row.key, title: row.title, projectId: row.projectId }
+  }))
+  return identities.map(identity => {
+    const copies = byId.get(identity.id)!
+    const url = agreed(copies.map(row => row.url))
+    const status = agreed(copies.map(row => row.status))
+    const statusType = agreed(copies.map(row => row.statusType))
+    return { ...identity, ...(url && { url }), ...(status && { status }), statusType: statusType ?? null }
+  })
+}
+
 export function identity(data: Row): string {
   if (data.isActive === false) throw new LinearAccessError('denied', 'The connected Linear account is inactive.')
   if (!isUuid(data.id)) throw new Error('Could not verify the Linear identity.')
@@ -120,6 +143,11 @@ export function issueProject(row: unknown): string | null {
   return row.projectId.toLowerCase()
 }
 
+function issueUrl(raw: unknown, key: string): string | undefined {
+  const url = typeof raw === 'string' && isEvidenceUrl(raw) ? httpUrl(raw) : null
+  if (url?.host === 'linear.app' && new RegExp('^/[^/]+/issue/' + key + '(?:/|$)').test(url.pathname)) return url.href
+}
+
 /** A workspace search also finds numbers mentioned in titles and descriptions. Never navigate by those. */
 export function issueMatch(row: unknown, number: string): IssueMatch | null {
   if (!isRecord(row) || !isTicketId(row.id)) throw new Error('Could not verify the Linear issue key.')
@@ -128,7 +156,13 @@ export function issueMatch(row: unknown, number: string): IssueMatch | null {
   if (!title || !isUuid(row.uuid) || row.archivedAt !== null || (row.projectId !== null && !isUuid(row.projectId))) {
     throw new Error('Could not verify the Linear issue match.')
   }
-  return { id: row.uuid.toLowerCase(), key: row.id, title, projectId: row.projectId?.toLowerCase() ?? null }
+  const url = issueUrl(row.url, row.id)
+  const status = trimmedText(row.status)
+  return {
+    id: row.uuid.toLowerCase(), key: row.id, title, projectId: row.projectId?.toLowerCase() ?? null,
+    ...(url && { url }), ...(status && { status }),
+    statusType: isTicketStateType(row.statusType) ? row.statusType : null,
+  }
 }
 
 export function exactMatch(row: Row, id: string): IssueMatch | null {
@@ -146,13 +180,11 @@ export function issue(row: unknown): Issue {
   const title = trimmedText(row.title)
   const status = trimmedText(row.status)
   if (!title || !status) throw new Error('Linear did not return the issue title and status.')
-  const url = typeof row.url === 'string' && isEvidenceUrl(row.url) ? httpUrl(row.url) : null
-  if (url?.host !== 'linear.app' || !new RegExp('^/[^/]+/issue/' + row.id + '(?:/|$)').test(url.pathname)) {
-    throw new Error('The Linear URL does not match the issue.')
-  }
+  const url = issueUrl(row.url, row.id)
+  if (!url) throw new Error('The Linear URL does not match the issue.')
   return {
     id: row.uuid.toLowerCase(), key: row.id, title, projectId: row.projectId.toLowerCase(), parent,
-    url: url.href, status, statusType: isTicketStateType(row.statusType) ? row.statusType : null,
+    url, status, statusType: isTicketStateType(row.statusType) ? row.statusType : null,
   }
 }
 

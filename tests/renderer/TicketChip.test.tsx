@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TicketChip, ticketLook } from '../../src/renderer/board/TicketChip'
+import { TicketChip, ticketForIssue, ticketLook } from '../../src/renderer/board/TicketChip'
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { STATUS_LOOK } from '../../src/renderer/board/look'
 import type { LinearTicket, TicketStateType } from '../../src/shared/tickets'
@@ -56,6 +56,24 @@ describe('TicketChip', () => {
   it('a ticket with no known state is named as such and stays tertiary', () => {
     render(<TicketChip tickets={[ticket('INT-8', null)]} />)
     expect(colorOf(screen.getByRole('button', { name: 'Linear ticket INT-8, state unknown' }))).toBe('var(--fg-tertiary)')
+  })
+
+  it('uses a neutral icon for a current named status without a type and preserves the URL fallback', () => {
+    const created = ticket('INT-8', 'completed')
+    const live = { id: 'issue', key: created.id, title: 'Updated title', projectId: null }
+    const open = vi.fn()
+    const { rerender } = render(
+      <OpenExternal.Provider value={open}>
+        <TicketChip tickets={[ticketForIssue({ ...live, status: 'In Review' }, created)]} />
+      </OpenExternal.Provider>,
+    )
+    const chip = screen.getByRole('button', { name: 'Linear ticket INT-8, In Review' })
+    expect(colorOf(chip)).toBe('var(--fg-tertiary)')
+    fireEvent.click(chip)
+    expect(open).toHaveBeenCalledExactlyOnceWith(created.url)
+    expect(ticketForIssue({ ...live, statusType: 'started' }, created)).toMatchObject({ status: null, statusType: 'started' })
+    rerender(<TicketChip tickets={[ticketForIssue(live, created)]} />)
+    expect(colorOf(screen.getByRole('button', { name: 'Linear ticket INT-8, Done' }))).toBe('var(--status-done)')
   })
 
   it('several show done/total and the aggregate color', () => {

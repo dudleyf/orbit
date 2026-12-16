@@ -1,8 +1,12 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../../src/renderer/App'
 import { createFixtureBridge, DOT_PREVIEWS, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
+import { ProjectComposer } from '../../../src/renderer/linear/ProjectComposer'
+import { useLinearProject } from '../../../src/renderer/linear/useLinearProject'
+import { AgentsProvider } from '../../../src/renderer/state/useAgents'
 import { LINEAR_CONTEXT_TOO_LARGE, type ProjectOutcome, type Read } from '../../../src/shared/linear'
+import type { OrbitBridge } from '../../../src/shared/types'
 import { deferred } from '../../deferred'
 
 vi.mock('@xterm/xterm', () => ({ Terminal: class {} }))
@@ -17,11 +21,11 @@ const box = () => screen.getByRole('combobox', { name: 'Message' })
 const type = (text = prompt) => fireEvent.change(box(), { target: { value: text } })
 const open = () => click('New session')
 const choose = async (name: string) => {
-  fireEvent.focus(await screen.findByRole('combobox', { name: 'Project' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
   await act(async () => { fireEvent.click(screen.getByRole('option', { name })) })
 }
 
-async function setup(options: { missingMilestones?: boolean; codexMissing?: boolean } = {}) {
+async function fixture(options: { missingMilestones?: boolean; codexMissing?: boolean } = {}) {
   const linear = sampleSeed().linear!
   linear.catalog.projects.push(second)
   linear.projectDetails!.push({ project: second, url: projectUrl, description: '', status: 'Planned', milestones: [] })
@@ -41,19 +45,49 @@ async function setup(options: { missingMilestones?: boolean; codexMissing?: bool
   if (result.kind !== 'ok') throw new Error('Missing fixture preview')
   const deliver = bridge.linear.startProject
   const startProject = vi.spyOn(bridge.linear, 'startProject')
-  render(<App bridge={bridge} />)
-  await choose(first)
   return { bridge, target, startProject, deliver, preview: result.value }
 }
 
+async function setup(options?: Parameters<typeof fixture>[0]) {
+  const result = await fixture(options)
+  render(<App bridge={result.bridge} />)
+  await choose(first)
+  return result
+}
+
+function ExplicitLaunchers({ bridge }: { bridge: OrbitBridge }) {
+  const state = useLinearProject(bridge, true)
+  const { catalog, projects, draft } = state
+  return (
+    <AgentsProvider bridge={bridge}>
+      {projects.map(project => <span key={project.id}>Visible project: {project.name}</span>)}
+      {catalog?.projects.map(({ id, name }) => (
+        <button key={id} onClick={() => state.openProjectDraft({ ...catalog.scope, projectId: id })}>Start in {name}</button>
+      ))}
+      {draft?.kind === 'project' && <ProjectComposer key={draft.key} bridge={bridge} state={state} draft={draft} />}
+    </AgentsProvider>
+  )
+}
+
 describe('Start a project session in Linear', () => {
+  it('opens the requested project draft while a different project is visible', async () => {
+    const { bridge, target } = await fixture()
+    await bridge.settings.set(`linear.${target.workspaceId}.${target.userId}.project`, target.projectId)
+    const { result } = renderHook(() => useLinearProject(bridge, true))
+    await waitFor(() => expect(result.current.pages.get(target.projectId)?.updatedAt).toBeTruthy())
+    act(() => { result.current.openProjectDraft({ ...target, projectId: second.id }) })
+    expect(result.current.projects[0]?.id).toBe(target.projectId)
+    expect(result.current.draft?.target.projectId).toBe(second.id)
+  })
+
   it('a late folder check cannot send the previous project', async () => {
-    const { bridge, startProject, preview } = await setup()
+    const { bridge, target, startProject, preview } = await fixture()
+    await bridge.settings.set(`linear.${target.workspaceId}.${target.userId}.project`, target.projectId)
+    render(<ExplicitLaunchers bridge={bridge} />)
+    await screen.findByText('Visible project: ' + first)
     const check = deferred<string | null>()
     const checkFolder = vi.spyOn(bridge.sessions, 'checkFolder').mockReturnValueOnce(check.promise)
-    await click('Project sessions')
-    expect(button('Project sessions')).toHaveAttribute('aria-expanded', 'false')
-    await open()
+    await click('Start in ' + first)
     expect(box()).toHaveFocus()
     expect(box()).toHaveValue('')
     await click('View context')
@@ -61,9 +95,8 @@ describe('Start a project session in Linear', () => {
     type()
     await click('Send')
     expect(checkFolder).toHaveBeenCalledWith('/section', prompt)
-    await choose(second.name)
-    expect(screen.getByText('No issues in this project.')).toBeVisible()
-    await open()
+    await click('Start in ' + second.name)
+    expect(screen.getByText('Visible project: ' + first)).toBeVisible()
     const editorB = box()
     await act(async () => check.resolve(null))
     expect(startProject).not.toHaveBeenCalled()
@@ -73,8 +106,7 @@ describe('Start a project session in Linear', () => {
     expect(startProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       review: expect.objectContaining({ target: expect.objectContaining({ projectId: second.id }) }),
     }))
-    await choose(first)
-    await open()
+    await click('Start in ' + first)
     const reopenedEditorA = box()
     expect(reopenedEditorA).toHaveValue('Review the rollout')
   })
@@ -110,13 +142,13 @@ describe('Start a project session in Linear', () => {
     expect(thread.thread?.items[0]).toMatchObject({ text: '/model\n\n' + preview.body })
     const section = within(screen.getByRole('region', { name: 'Project sessions' }))
     expect(section.getAllByText('Working')).toHaveLength(1)
-    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue(first)
+    expect(screen.getByRole('region', { name: first })).toBeVisible()
     expect(screen.queryByRole('combobox', { name: 'Message' })).toBeNull()
     expect(button('New session')).toHaveFocus()
     const card = section.getByRole('button', { name: 'Open /model' })
     await act(async () => { fireEvent.click(card) })
     await click('Linear')
-    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue(first)
+    expect(screen.getByRole('region', { name: first })).toBeVisible()
     await open()
     expect(box()).toHaveValue('')
     await click('Close')
@@ -201,7 +233,7 @@ describe('Start a project session in Linear', () => {
     vi.spyOn(bridge.linear, 'projectPreview').mockResolvedValueOnce(oversize)
     const link = vi.spyOn(bridge, 'openExternal').mockResolvedValue(undefined)
     await choose(second.name)
-    await open()
+    await act(async () => fireEvent.click(within(screen.getByRole('region', { name: second.name })).getByRole('button', { name: 'New session' })))
     type()
     expect(screen.getByText(LINEAR_CONTEXT_TOO_LARGE)).toBeVisible()
     expect(button('Send')).toBeDisabled()
@@ -243,7 +275,6 @@ describe('Start a project session in Linear', () => {
     await open()
     expect(box()).toHaveValue('')
     await click('Refresh')
-    await choose(first)
     await open()
     expect(box()).toHaveValue(prompt)
     expect((await bridge.linear.projectPreview(target)).kind).toBe('ok')

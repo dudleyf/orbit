@@ -4,6 +4,8 @@ export type Counts = { working: number; waiting: number }
 export type TreeView = {
   all: boolean
   query: string
+  matchingIssues?: ReadonlySet<string>
+  includeUnmatched?: boolean
   /** A picker jump opens just this path for the visit, independently of previously saved folds. */
   jump?: { id: string }
   /** Explicit choices by issue UUID. True means open, false means closed. */
@@ -83,6 +85,7 @@ function forest(branches: Branch[]): Branch[] {
 
 export function projectTree(issues: Issue[], activity: Map<string, Counts>, view: TreeView): Projection {
   const query = view.query.trim().toLowerCase()
+  const filter = !!query && !view.includeUnmatched
   const revealed = new Set(view.revealed)
   const branches: Branch[] = issues.map(issue => {
     const [team, number] = issue.key.split('-')
@@ -90,7 +93,8 @@ export function projectTree(issues: Issue[], activity: Map<string, Counts>, view
     return {
       issue, team, number: Number(number), children: [], missingParent: false,
       totals: { working, waiting, done: 0, total: 0 },
-      matches: !query || issue.key.toLowerCase().includes(query) || issue.title.toLowerCase().includes(query),
+      matches: !query || !!view.matchingIssues?.has(issue.id)
+        || issue.key.toLowerCase().includes(query) || issue.title.toLowerCase().includes(query),
     }
   })
   const roots = forest(branches)
@@ -127,12 +131,11 @@ export function projectTree(issues: Issue[], activity: Map<string, Counts>, view
   const stack = roots.reverse().map(node => ({ node, depth: 0 }))
   while (stack.length) {
     const { node, depth } = stack.pop()!
-    if (!node.matches) continue
+    if (filter && !node.matches) continue
     const { issue, children, missingParent } = node
     const hasChildren = children.length > 0
-    const expanded = hasChildren && (query
-      ? children.some(child => child.matches)
-      : view.all || node.onPath || (view.folds[issue.id] ?? revealed.has(issue.id)))
+    const open = view.all || node.onPath || (view.folds[issue.id] ?? revealed.has(issue.id))
+    const expanded = hasChildren && ((!!query && children.some(child => child.matches)) || (!filter && open))
     rows.push({ issue, depth, expanded, hasChildren, onPath: node.onPath, missingParent, ...node.totals })
     if (expanded) {
       for (const child of children.reverse()) stack.push({ node: child, depth: depth + 1 })

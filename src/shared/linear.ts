@@ -34,7 +34,8 @@ export type VerifiedScope = { scope: Scope; workspaceSlug: string | null }
 export type LinkSnapshot = VerifiedScope & { book: LinkBook }
 /** Main can attach the local link book to the same verified catalog read. */
 export type Catalog = { scope: Scope; projects: Project[]; workspaceSlug?: string | null; book?: LinkBook }
-export type IssueMatch = Pick<Issue, 'id' | 'key' | 'title'> & { projectId: string | null }
+export type IssueMatch = Pick<Issue, 'id' | 'key' | 'title'> & { projectId: string | null } &
+  Partial<Pick<Issue, 'url' | 'status' | 'statusType'>>
 
 /** Only send an issue identifier or a bare number to Linear. Project text stays local. */
 export function isIssueNumber(value: unknown): value is string {

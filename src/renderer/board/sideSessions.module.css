@@ -73,13 +73,13 @@
    (CardIcon in status.tsx) and the row's gap. */
 .nested {
   padding-top: var(--padding-xs);
-  padding-left: calc(14px + var(--gap-md));
+  padding-left: calc(14px + var(--gap-sm));
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: var(--gap-md);
+  gap: var(--gap-sm);
   min-width: 0;
 }
 

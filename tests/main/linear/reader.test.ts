@@ -81,10 +81,11 @@ describe('Linear through Codex', () => {
     })
     expect((await reader.catalog(signal)).workspaceSlug).toBe('our-space')
     expect(await reader.resolve(scope, ['ENG-10', 'ENG-10', parentUuid, 'ENG-20', 'ENG-21'], signal)).toEqual([
-      { id: childUuid, key: child.id, title: child.title, projectId },
-      { id: parentUuid, key: parent.id, title: parent.title, projectId: null },
+      { id: childUuid, key: child.id, title: child.title, projectId, url: child.url, status: child.status, statusType: child.statusType },
+      { id: parentUuid, key: parent.id, title: parent.title, projectId: null, url: parent.url, status: parent.status, statusType: parent.statusType },
     ])
     expect(calls['linear.get_issue'].map(call => call.id)).toEqual(['ENG-10', parentUuid, 'ENG-20', 'ENG-21'])
+    expect(calls['linear.get_issue'][0].fields).toEqual(expect.arrayContaining(['url', 'status', 'statusType']))
     expect(calls['linear.get_user']).toHaveLength(2)
     expect(close).toHaveBeenCalledTimes(2)
     await expect(reader.resolve({ ...scope, workspaceId: otherId }, [childUuid], signal)).rejects.toMatchObject({ kind: 'denied' })
@@ -305,9 +306,9 @@ describe('Linear through Codex', () => {
       'linear.list_issues': () => json({ issues: [parent, child], hasNextPage: false }),
     })
     expect(await reader.lookup(scope, 'ENG-10', signal)).toEqual([
-      { id: childUuid, key: 'ENG-10', title: 'Railing', projectId },
+      { id: childUuid, key: 'ENG-10', title: 'Railing', projectId, url: child.url, status: child.status, statusType: child.statusType },
     ])
-    expect(calls['linear.list_issues']).toEqual([expect.objectContaining({ query: 'ENG-10', includeArchived: false })])
+    expect(calls['linear.list_issues']).toEqual([expect.objectContaining({ query: 'ENG-10', includeArchived: false, fields: expect.arrayContaining(['url', 'status', 'statusType']) })])
   })
 
   it('keeps exact numbers across teams and pages, including an unassigned issue', async () => {
@@ -317,8 +318,32 @@ describe('Linear through Codex', () => {
         : json({ issues: [child, parent, { ...child, id: 'OLD-10', archivedAt: '2026-01-01' }], hasNextPage: true, cursor: 'more' }),
     })
     expect(await reader.lookup(scope, '10', signal)).toEqual([
-      { id: childUuid, key: 'ENG-10', title: 'Railing', projectId },
-      { id: parentUuid, key: 'OPS-10', title: 'Frame', projectId: null },
+      { id: childUuid, key: 'ENG-10', title: 'Railing', projectId, url: child.url, status: child.status, statusType: child.statusType },
+      { id: parentUuid, key: 'OPS-10', title: 'Frame', projectId: null, status: parent.status, statusType: parent.statusType },
+    ])
+  })
+
+  it.each([parent.url, 'https://linear.app/example/issue/ENG-100',
+    'https://linear.app:8080/example/issue/ENG-10', 'https://linear.app@elsewhere.example/example/issue/ENG-10',
+  ])('keeps an exact match when optional metadata is invalid (%s)', async url => {
+    const { reader } = fake({ 'linear.get_issue': () => json({ ...child, url, status: ' ', statusType: 'unknown' }) })
+    const [match] = await reader.resolve(scope, [child.id], signal)
+    expect(match).toMatchObject({ id: childUuid, key: child.id, title: child.title, projectId })
+    expect(match?.url).toBeUndefined()
+    expect(match?.status).toBeUndefined()
+    expect(match?.statusType ?? null).toBeNull()
+  })
+
+  it('keeps exact matches across overlapping pages when optional metadata is unavailable or conflicts', async () => {
+    const peer = { ...parent, id: 'OPS-10', url: 'https://linear.app/example/issue/OPS-10' }
+    const { reader } = fake({
+      'linear.list_issues': ({ cursor }) => cursor
+        ? json({ issues: [child, { ...peer, url: peer.url + '/retitled', status: 'Ready for review' }], hasNextPage: false })
+        : json({ issues: [{ ...child, url: parent.url, status: undefined, statusType: 'unknown' }, peer], hasNextPage: true, cursor: 'more' }),
+    })
+    expect(await reader.lookup(scope, '10', signal)).toEqual([
+      { id: childUuid, key: child.id, title: child.title, projectId, url: child.url, status: child.status, statusType: child.statusType },
+      { id: parentUuid, key: peer.id, title: peer.title, projectId, statusType: peer.statusType },
     ])
   })
 

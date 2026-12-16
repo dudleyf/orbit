@@ -13,7 +13,13 @@ const click = (name: string | RegExp) => fireEvent.click(button(name))
 const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value } })
 const scroller = () => screen.getByRole('region', { name: 'Project issues' })
 const project = () => screen.getByRole('combobox', { name: 'Project' })
+const totals = () => screen.getByRole('region', { name: 'Linear project totals' })
+const region = (name: string) => screen.getByRole('region', { name })
+const openPicker = () => click('Projects')
 const related = /Open related session Migrate handlers/
+const bounds = (el: Element, top: () => number, height: number) => {
+  vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, top(), 500, height))
+}
 
 async function setup() {
   vi.useFakeTimers({ now })
@@ -66,8 +72,7 @@ describe('Monitor Linear sessions', () => {
     const { bridge, worker, link, linear, other } = await setup()
     const owner = linear.catalog.projects.find(project => project.id !== other.id)!
     const remote = linear.issues.find(issue => issue.key === 'OPS-2')!
-    const section = () => screen.getByRole('region', { name: 'Project sessions' })
-    const totals = () => screen.getByText(/\d+ working · \d+ needs you · \d+ of \d+ issues done/)
+    const section = () => within(region(owner.name)).getByRole('region', { name: 'Project sessions' })
     expect(section()).toBeVisible()
     await act(async () => {
       bridge.addOutside({ ...worker, linear: undefined })
@@ -77,7 +82,7 @@ describe('Monitor Linear sessions', () => {
       expect(saved.kind).toBe('ok')
     })
     expect(within(section()).getByRole('listitem', { name: 'Migrate handlers' })).toBeVisible()
-    expect(totals()).toHaveTextContent('1 working · 0 needs you · 2 of 5 issues done')
+    expect(totals()).toHaveTextContent('1 working · 0 needs you')
     expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
 
     const child = outsideRow({ id: 'child', title: 'Verify output', parentId: worker.id, lastActivityAt: ago(31 * 86_400) })
@@ -90,37 +95,39 @@ describe('Monitor Linear sessions', () => {
       bridge.addOutside(grandchild)
       bridge.addOutside(projectWorker)
     })
-    expect(totals()).toHaveTextContent('1 working · 1 needs you · 2 of 5 issues done')
+    expect(totals()).toHaveTextContent('1 working · 1 needs you')
     expect(within(section()).getAllByRole('listitem').slice(0, 2).map(card => card.getAttribute('aria-label')))
       .toEqual(['Migrate handlers', 'Build release'])
     expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
 
-    const visit = async (open: string | RegExp, name: string) => {
+    const visit = async (control: HTMLElement, name: string) => {
       fireEvent.scroll(scroller(), { target: { scrollTop: 65 } })
-      await act(async () => { click(open) })
+      await act(async () => { fireEvent.click(control) })
       expect(screen.getByRole('tab', { name: /Approve migration/ })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByRole('tab', { name: /Verify output/ })).toBeVisible()
       await act(async () => { click('Linear') })
-      expect(project()).toHaveValue(name)
+      expect(region(name)).toBeVisible()
       expect(scroller().scrollTop).toBe(65)
     }
-    await visit('Open Approve migration', owner.name)
+    await visit(button('Open Approve migration'), owner.name)
     click('Project sessions')
     expect(button('Project sessions')).toHaveAttribute('aria-expanded', 'false')
-    expect(totals()).toHaveTextContent('1 working · 1 needs you · 2 of 5 issues done')
+    expect(totals()).toHaveTextContent('1 working · 1 needs you')
     await act(async () => bridge.addOutside(outsideRow({ id: 'issue-worker', title: 'Validate updates', linear: link,
       lastTurn: 'in_progress', processRunning: true })))
-    expect(totals()).toHaveTextContent('2 working · 1 needs you · 2 of 5 issues done')
+    expect(totals()).toHaveTextContent('2 working · 1 needs you')
     expect(button('Collapse ENG-8')).toHaveAttribute('aria-expanded', 'true')
 
-    act(() => project().focus())
+    openPicker()
     await act(async () => { fireEvent.click(screen.getByRole('option', { name: other.name })) })
-    expect(totals()).toHaveTextContent('0 working · 0 needs you · 0 of 2 issues done')
+    expect(totals()).toHaveTextContent('2 working · 1 needs you')
+    expect(within(region(other.name)).getByText('0/2 done')).toBeVisible()
     expect(button('Expand OPS-1')).toHaveAttribute('aria-expanded', 'false')
     search('OPS-2')
-    expect(button(related)).toHaveTextContent(owner.key)
-    expect(button(related)).toHaveTextContent('Needs you')
-    await visit(related, other.name)
+    const reference = within(region(other.name)).getByRole('button', { name: related })
+    expect(reference).toHaveTextContent(owner.key)
+    expect(reference).toHaveTextContent('Needs you')
+    await visit(reference, other.name)
     vi.spyOn(bridge.linear, 'catalog').mockImplementationOnce(async () => ({
       kind: 'ok', value: { ...linear.catalog, projects: [other] },
     }))
@@ -165,7 +172,8 @@ describe('Monitor Linear sessions', () => {
     await act(async () => bridge.addOutside(worker))
     await relate()
     expect(button(related)).toHaveTextContent(/Migrate handlers.*ENG-10.*Working/)
-    expect(screen.getByText(/1 working · 0 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('1 working · 0 needs you')
+    openPicker()
     const toggleFilter = (name: string) => act(async () => { fireEvent.click(screen.getByRole('checkbox', { name })) })
     await toggleFilter('My projects')
     await toggleFilter('Working sessions')
@@ -181,30 +189,31 @@ describe('Monitor Linear sessions', () => {
     expect(screen.queryByRole('option')).toBeNull()
     await toggleFilter('Working sessions')
     fireEvent.keyDown(project(), { key: 'Escape' })
-    expect(screen.getByText(/0 working · 1 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('0 working · 1 needs you')
     expect(button('Open Approve migration')).toBeVisible()
     const visit = async (name: string) => {
-      expect(button(related)).toHaveTextContent(/Migrate handlers.*ENG-10.*Needs you/)
+      const reference = within(region(name)).getByRole('button', { name: related })
+      expect(reference).toHaveTextContent(/Migrate handlers.*ENG-10.*Needs you/)
       fireEvent.scroll(scroller(), { target: { scrollTop: 65 } })
-      await act(async () => { click(related) })
+      await act(async () => { fireEvent.click(reference) })
       expect(screen.getByRole('tab', { name: /Approve migration/ })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByRole('tab', { name: /Verify output/ })).toBeVisible()
       expect(screen.getByRole('tab', { name: /Migrate handlers/ })).toBeVisible()
       await act(async () => { click('Linear') })
-      expect(project()).toHaveValue(name)
+      expect(region(name)).toBeVisible()
       expect(scroller().scrollTop).toBe(65)
     }
     await visit('Reporting infrastructure')
-    act(() => project().focus())
+    openPicker()
     await act(async () => { fireEvent.click(screen.getByRole('option', { name: 'Delivery' })) })
-    expect(screen.getByText(/0 working · 0 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('0 working · 1 needs you')
     expect(button('Expand OPS-1')).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('button', { name: related })).toBeNull()
+    expect(within(region('Delivery')).queryByRole('button', { name: related })).toBeNull()
     search('OPS-2')
     await visit('Delivery')
     expect(screen.getByRole('searchbox')).toHaveValue('OPS-2')
     search('')
-    expect(screen.queryByRole('button', { name: related })).toBeNull()
+    expect(within(region('Delivery')).queryByRole('button', { name: related })).toBeNull()
   })
 
   it('folds older references into history and restores them as idle or working alongside their primary', async () => {
@@ -228,7 +237,7 @@ describe('Monitor Linear sessions', () => {
       bridge.addOutside(worker)
     })
     expect(button(related)).toHaveTextContent(/ENG-10.*Working/)
-    expect(screen.getByText(/1 working · 0 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('1 working · 0 needs you')
   })
 
   it('reopens overflowing issue history before restoring scroll on return from a related thread', async () => {
@@ -275,8 +284,9 @@ describe('Monitor Linear sessions', () => {
       .mockResolvedValueOnce({ kind: 'ok', value: [{ id: link.issueId, key: 'OPS-5', title: 'Renamed issue', projectId: other.id }] })
       .mockResolvedValueOnce({ kind: 'ok', value: [] })
     await act(async () => { click('Refresh') })
-    expect(screen.getByText(/0 working · 0 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('1 working · 0 needs you')
     expect(button(related)).toHaveTextContent(/OPS-5.*Working/)
+    openPicker()
     const projects = vi.spyOn(bridge.linear, 'issueProjects')
     await act(async () => { fireEvent.click(screen.getByRole('checkbox', { name: 'Working sessions' })) })
     expect(screen.getByRole('option', { name: 'Delivery' })).toBeVisible()
@@ -285,14 +295,15 @@ describe('Monitor Linear sessions', () => {
     await act(async () => { click('Refresh') })
     expect(button(related)).toHaveTextContent(/Primary unavailable.*Working/)
     expect(scroller()).not.toHaveTextContent(/ENG-10|OPS-5|Renamed issue/)
-    expect(screen.getByText(/0 working · 0 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('0 working · 0 needs you')
   })
 
   it('a live step is readable without hover and one approval counts once, including in a folded completed parent', async () => {
     const { bridge, worker } = await setup()
     expect(screen.queryByText('Migrate endpoints')).toBeNull()
     await act(async () => bridge.addOutside(worker))
-    const header = screen.getByText(/2 of 5 issues done/)
+    const header = totals()
+    expect(region('Reporting infrastructure')).toHaveTextContent('2/5 done')
     expect(header).toHaveTextContent('1 working · 0 needs you')
     const card = screen.getByRole('listitem', { name: 'Migrate handlers' })
     expect(within(card).getByText('Codex')).toBeVisible()
@@ -328,7 +339,7 @@ describe('Monitor Linear sessions', () => {
       await bridge.outside.setDone(child.id, true)
       await bridge.outside.setDone(worker.id, true)
     })
-    expect(header).toHaveTextContent('0 working · 0 needs you · 2 of 5 issues done')
+    expect(header).toHaveTextContent('0 working · 0 needs you')
     expect(button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
   })
 
@@ -357,7 +368,7 @@ describe('Monitor Linear sessions', () => {
     const names = () => within(scroller()).getAllByRole('button', { name: /^Open (?!ENG-)/ }).map(el => el.textContent)
     expect(names()).toEqual(['Review endpoints', 'Migrate handlers'])
     expect(screen.getByText('Idle')).toBeVisible()
-    const all = screen.getByRole('checkbox', { name: 'Show all issues' })
+    const all = screen.getByRole('checkbox', { name: 'All issues' })
     fireEvent.click(all)
     expect(button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
     click(/Earlier sessions/)
@@ -368,7 +379,7 @@ describe('Monitor Linear sessions', () => {
     })
     expect(names()).toEqual(['Map dependencies', 'Review endpoints', 'Migrate handlers'])
     expect(screen.queryByText(/Earlier sessions/)).toBeNull()
-    expect(screen.getByText(/1 working · 1 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('1 working · 1 needs you')
     fireEvent.click(all)
     await act(async () => {
       await bridge.outside.setDone(history.id, true)
@@ -397,18 +408,155 @@ describe('Monitor Linear sessions', () => {
     expect(await bridge.sessions.list()).toMatchObject([{ kind: 'run', linear: { issueId: link.issueId } }])
     await act(async () => { click('Linear') })
     expect(screen.getAllByText('Old report')).toHaveLength(1)
-    expect(screen.getByText(/1 working · 0 needs you/)).toBeVisible()
+    expect(totals()).toHaveTextContent('1 working · 0 needs you')
     expect(screen.queryByText(/Earlier sessions/)).toBeNull()
+  })
+
+  it('Back restores search, clearing restores folds', async () => {
+    const { bridge, linear, link } = await setup()
+    const owner = linear.catalog.projects[0]!
+    await act(async () => {
+      bridge.addOutside(outsideRow({ id: 'review', title: 'ENG-10 — Review endpoint changes', linear: link }))
+      bridge.addOutside(outsideRow({ id: 'direct', title: 'Plan the API launch', linear: {
+        ...linear.catalog.scope, directProjectId: owner.id, startedAt: now,
+      } }))
+      bridge.addOutside(outsideRow({ id: 'history', title: 'Map existing reports', lastActivityAt: ago(31 * 86_400), linear: link }))
+    })
+    click('Expand ENG-8')
+    click('Collapse ENG-8')
+    click('Project sessions')
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+    openPicker()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: 'Delivery' })) })
+    click('Collapse Delivery')
+    fireEvent.scroll(scroller(), { target: { scrollTop: 105 } })
+    search('Review endpoint changes')
+    await act(async () => { click('Open ENG-10 — Review endpoint changes') })
+    await act(async () => { click('Linear') })
+    expect(screen.getByRole('searchbox')).toHaveValue('Review endpoint changes')
+    expect(button('Open ENG-10 — Review endpoint changes')).toBeVisible()
+    search('ENG-10 — Review endpoint changes')
+    expect(button('Open ENG-10 — Review endpoint changes')).toBeVisible()
+    search('Plan the API launch')
+    expect(button('Open Plan the API launch')).toBeVisible()
+    search('Reporting infrastructure')
+    expect(region('Reporting infrastructure')).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Delivery' })).toBeNull()
+    search('ENG-12')
+    expect(button('Update exports')).toBeVisible()
+    search('Map existing reports')
+    expect(button('Earlier sessions (1)')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: 'Open Map existing reports' })).toBeNull()
+    search('')
+    expect(scroller().scrollTop).toBe(105)
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+    expect(button('Project sessions')).toHaveAttribute('aria-expanded', 'false')
+    expect(button('Expand Delivery')).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'All issues' }))
+    expect(button('Expand Delivery')).toHaveAttribute('aria-expanded', 'false')
+    expect(button('Earlier sessions (1)')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('clears a scrolled search to the top when the normal stack was unscrolled', async () => {
+    const { bridge, link } = await setup()
+    await act(async () => {
+      for (let i = 0; i < 15; i++) bridge.addOutside(outsideRow({
+        id: 'endpoint-' + i, title: 'Check endpoints ' + i, linear: link,
+      }))
+    })
+    expect(scroller().scrollTop).toBe(0)
+    search('Check endpoints')
+    expect(button('Open Check endpoints 14')).toBeVisible()
+    fireEvent.scroll(scroller(), { target: { scrollTop: 200 } })
+    click('Clear search')
+    expect(scroller().scrollTop).toBe(0)
+  })
+
+  it('reveals folded matching sessions even when the project name also matches', async () => {
+    const { bridge, linear, link } = await setup()
+    const owner = linear.catalog.projects[0]!
+    await act(async () => {
+      bridge.addOutside(outsideRow({ id: 'issue-report', title: 'Reporting infrastructure plan', linear: link }))
+      bridge.addOutside(outsideRow({ id: 'direct-report', title: 'Reporting infrastructure review', linear: {
+        ...linear.catalog.scope, directProjectId: owner.id, startedAt: now,
+      } }))
+    })
+    click('Expand ENG-8')
+    click('Collapse ENG-8')
+    click('Project sessions')
+    search('Reporting infrastructure')
+    expect(button('Open Reporting infrastructure plan')).toBeVisible()
+    expect(button('Open Reporting infrastructure review')).toBeVisible()
+    expect(button('Prepare rollout')).toBeVisible()
+    search('')
+    expect(button('Expand ENG-8')).toHaveAttribute('aria-expanded', 'false')
+    expect(button('Project sessions')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it.each([false, true])('finds a side session by title in its primary and related disclosures (working=%s)', async working => {
+    const { bridge, worker, relate, other } = await setup()
+    await act(async () => {
+      bridge.addOutside(working ? worker : { ...worker, lastTurn: 'completed', processRunning: false })
+      bridge.addOutside(outsideRow({ id: 'child', title: 'Check stamped exports', parentId: worker.id }))
+    })
+    await relate()
+    openPicker()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: other.name })) })
+    search('Check stamped exports')
+    const primary = within(region('Reporting infrastructure'))
+    const relatedProject = within(region(other.name))
+    const primaryIssue = within(primary.getByText('Migrate endpoints').closest('li')!)
+    const remoteIssue = within(relatedProject.getByText('Rollout notes').closest('li')!)
+    expect(primaryIssue.getByRole('button', { name: 'Open Migrate handlers' })).toBeVisible()
+    expect(remoteIssue.getByRole('button', { name: related })).toBeVisible()
+    for (const issue of [primaryIssue, remoteIssue]) {
+      const disclosure = issue.getByRole('button', { name: '1 side session' })
+      expect(disclosure).toHaveAttribute('aria-expanded', 'false')
+      fireEvent.click(disclosure)
+      expect(issue.getByRole('button', { name: 'Open Check stamped exports' })).toBeVisible()
+    }
+    expect(totals()).toHaveTextContent(working ? '1 working · 0 needs you' : '0 working · 0 needs you')
+  })
+
+  it('keeps a card still when a project above arrives', async () => {
+    const { bridge, linear, other } = await setup()
+    const owner = linear.catalog.projects[0]!
+    openPicker()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: other.name })) })
+    await act(async () => bridge.addOutside(outsideRow({ id: 'lower', title: 'Lower card', linear: {
+      ...linear.catalog.scope, directProjectId: other.id, startedAt: now,
+    } })))
+    const scrollerEl = scroller()
+    const upper = region(owner.name)
+    const lower = region(other.name)
+    const added = () => screen.queryByRole('button', { name: 'Open Upper card' }) ? 120 : 0
+    bounds(scrollerEl, () => 0, 280)
+    bounds(upper, () => -scrollerEl.scrollTop, 250)
+    bounds(upper.querySelector('header')!, () => -scrollerEl.scrollTop, 40)
+    bounds(lower, () => 250 + added() - scrollerEl.scrollTop, 500)
+    bounds(lower.querySelector('header')!, () => Math.max(0, 250 + added() - scrollerEl.scrollTop), 40)
+    bounds(button('Open Lower card').closest('li')!, () => 310 + added() - scrollerEl.scrollTop, 100)
+    fireEvent.scroll(scrollerEl, { target: { scrollTop: 300 } })
+    await act(async () => bridge.addOutside(outsideRow({ id: 'upper', title: 'Upper card', linear: {
+      ...linear.catalog.scope, directProjectId: owner.id, startedAt: now,
+    } })))
+    expect(scrollerEl.scrollTop).toBe(420)
   })
 
   it('keeps the visible issue anchored when work expands another branch above it', async () => {
     const { bridge, worker, linear, other } = await setup()
     const last = screen.getByText('Prepare rollout').closest('li')!
-    // jsdom has no layout. Give the anchored row a different offset once the three children appear.
-    Object.defineProperty(last, 'offsetTop', { get: () => {
+    // Give the anchored issue a different position once the three children appear.
+    const el = scroller()
+    const section = region('Reporting infrastructure')
+    bounds(el, () => 0, 280)
+    bounds(section, () => -el.scrollTop, 700)
+    bounds(section.querySelector('header')!, () => 0, 20)
+    bounds(last, () => {
       const tree = last.parentElement!.childElementCount === 2 ? 40 : 250
-      return screen.queryByText('Direct project worker') ? tree + 64 : tree
-    } })
+      const direct = screen.queryByText('Direct project worker') ? 64 : 0
+      return tree + direct - el.scrollTop
+    }, 85)
     fireEvent.scroll(scroller(), { target: { scrollTop: 48 } })
     await act(async () => bridge.addOutside(worker))
     expect(scroller().scrollTop).toBe(258)

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, withLinearPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import type { Launch, ProjectLaunch } from '../../src/shared/linear'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 
@@ -79,4 +79,19 @@ it('the fixture launches Codex with the complete project reference and prevents 
   const issue = await bridge.linear.preview({ ...target, issueId: linear.issues[0].id })
   if (issue.kind !== 'ok') throw new Error(issue.message)
   expect(await bridge.linear.start({ ...request, review: issue.value.review })).toMatchObject({ kind: 'denied' })
+})
+
+it('the live preview seeds a quiet pin, a direct worker, and a waiting issue in an automatic project', () => {
+  const seed = withLinearPreview(sampleSeed(), 'live')
+  const { catalog, issues } = seed.linear!
+  const { workspaceId, userId } = catalog.scope
+  const prefs = JSON.parse(seed.settings![`linear.${workspaceId}.${userId}.stack`]!)
+  const [reporting, quiet, auto] = catalog.projects
+  expect(prefs).toMatchObject({ pins: [reporting.id, quiet.id], includeActive: true })
+  expect(seed.outside).toEqual(expect.arrayContaining([
+    expect.objectContaining({ processRunning: true, linear: expect.objectContaining({ directProjectId: reporting.id }) }),
+    expect.objectContaining({ needsYou: true, linear: expect.objectContaining({
+      issueId: issues.find(issue => issue.projectId === auto.id)?.id,
+    }) }),
+  ]))
 })

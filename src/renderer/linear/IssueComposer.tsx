@@ -1,7 +1,8 @@
 import { Button, Text } from '@orbit/design-system'
-import { useEffect, useRef, useState, type JSX } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type JSX } from 'react'
 import { compare, type Launch, type Preview, type Target } from '../../shared/linear'
 import type { OrbitBridge, Provider } from '../../shared/types'
+import { TicketMark, ticketForIssue } from '../board/TicketChip'
 import { HELD } from '../composer/ComposerShell'
 import { updateDraft, useDraftValue } from '../composer/drafts'
 import { PERMISSION_LABEL } from '../composer/PermissionPicker'
@@ -15,34 +16,39 @@ type Context = { preview?: Preview; moved?: Target; changed?: string[]; error?: 
 
 export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; state: LinearState; draft: IssueDraft }): JSX.Element {
   const { target, message } = draft
-  const { accessLost } = state
+  const { accessLost, isDraftOpen } = state
   const uncertain = state.uncertain?.kind === 'issue' ? state.uncertain : undefined
   const sending = useDraftValue(message, 'sending')
+  const files = useDraftValue(message, 'files')
   const dock = useRef<HTMLDivElement>(null)
   const [context, setContext] = useState<Context>({})
   const [expanded, expand] = useState(false)
   const [attempt, retry] = useState(0)
-  const row = state.issues.find(i => i.id === target.issueId)
-  const removed = !!state.updatedAt && !row
+  const row = state.issueAt(target)
+  const removed = state.hasLoaded(target) && !row
   const { preview, moved, changed, error } = context
   const issue = preview?.detail.issue ?? row
   const partial = !!preview?.missing.length
 
   const root = useLinearFolder(bridge)
 
-  useEffect(() => {
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    expand(false)
     dock.current?.querySelector('textarea')?.focus()
-  }, [target])
+    return () => { mounted.current = false }
+  }, [draft])
 
-  const active = useRef<Target | null>(null)
-  useEffect(() => {
-    active.current = target
+  const isActive = () => mounted.current && isDraftOpen(draft)
+
+  useLayoutEffect(() => {
     let current = true
     setContext({})
     // A send can finish while the composer is closed. Keep the review for any edits that survived it.
     if (!message.text && !message.files.length && !message.extraFolders && !message.reading.count) delete message.reviewed
     void readPreview(bridge, target).then(result => {
-      if (!current) return
+      if (!current || !isActive()) return
       if (result.kind === 'transient') return setContext({ error: result.message })
       if (result.kind !== 'ok') return accessLost(result)
       const fresh = result.value
@@ -52,11 +58,8 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
       if (changed) expand(true)
       setContext({ preview: fresh, changed })
     })
-    return () => {
-      current = false
-      active.current = null
-    }
-  }, [bridge, target, message, attempt, removed, accessLost])
+    return () => { current = false }
+  }, [bridge, draft, target, message, attempt, removed, accessLost, isDraftOpen])
 
   // Only the section hashes travel with an unsent draft. Always fetch the body again on return.
   useEffect(() => {
@@ -64,32 +67,33 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
   }, [message, preview])
 
   async function send(request: Launch) {
+    if (!isActive()) return HELD
     let result
     try {
       result = await bridge.linear.start(request)
     } catch {
       // IPC may have lost a committed receipt. Never substitute a new prompt or a new UUID for that send.
-      if (!uncertain) state.remember({ kind: 'issue', request, files: message.files.slice(0, request.input.images?.length ?? 0) })
+      if (!uncertain) state.remember(draft, { kind: 'issue', request, files })
       return HELD
     }
     if (result.kind !== 'ok') {
-      if (active.current === target) {
+      if (isActive()) {
         if (result.kind === 'transient') setContext({ ...context, error: result.message })
         else accessLost(result)
       }
       return HELD
     }
-    if (uncertain) state.remember(null)
+    if (uncertain) state.received(draft, request.requestId)
     const outcome = result.value
     if (outcome.kind === 'invalid') {
-      updateDraft(message, { problem: outcome.message })
+      if (isActive()) updateDraft(message, { problem: outcome.message })
       return HELD
     }
     if (outcome.kind === 'created') {
-      state.created()
+      if (isActive()) state.closeDraft(draft)
       return outcome.runId
     }
-    if (active.current !== target) return HELD
+    if (!isActive()) return HELD
     if (outcome.kind === 'moved') setContext({ moved: outcome.target })
     else {
       setContext({ preview: outcome.preview, changed: outcome.kind === 'changed' ? outcome.sections : undefined })
@@ -121,11 +125,12 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
     return (
       <>
         <div className={styles.heading}>
-          <Text variant="body-emphasis-sm">{issue?.key} {issue?.title}</Text>
+          <Text variant="body-emphasis-sm">{issue?.title}</Text>
+          {issue && <TicketMark tickets={[ticketForIssue(issue)]} variant="reference" />}
           <Text variant="body-sm" tone="secondary">{PROVIDER_LABEL[provider]}</Text>
           <Button hierarchy="ghost" size="xs" disabled={!preview} aria-expanded={expanded && !!preview}
             onClick={() => expand(!expanded)}>{expanded ? 'Hide context' : 'View context'}</Button>
-          <Button hierarchy="ghost" size="xs" onClick={state.closeDraft}>Close</Button>
+          <Button hierarchy="ghost" size="xs" onClick={() => state.closeDraft(draft)}>Close</Button>
         </div>
         {changed && <Text role="status" variant="body-sm">Changed in Linear · {changed.join(', ')}</Text>}
         {preview && expanded && <>
@@ -139,7 +144,7 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
             <Button hierarchy="link" size="xs" disabled={sending} onClick={reconcile}>Retry send</Button>
           </Text>
         ) : moved ? (
-          <Text role="status" variant="body-sm">This issue moved to another project. <Button hierarchy="link" size="xs" onClick={() => state.openDraft(moved)}>Follow issue</Button></Text>
+          <Text role="status" variant="body-sm">This issue moved to another project. <Button hierarchy="link" size="xs" onClick={() => state.followIssue(draft, moved)}>Follow issue</Button></Text>
         ) : (error || partial) && (
           <Text role="alert" variant="body-sm" tone="system-warning">
             {error ?? 'Unavailable from Linear · ' + preview!.missing.join(', ')}

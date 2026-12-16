@@ -112,7 +112,7 @@ function urlEnd(text: string, start: number, markdown: boolean): number {
   return text.length
 }
 
-function urlKey(url: string, workspaceSlug: string | null): string | null {
+export function scopedIssueKey(url: string, workspaceSlug: string | null): string | null {
   const match = /^https:\/\/linear\.app\/([^/?#]+)\/issue\/([^/?#]+)/i.exec(url.replace(/[.,;:!')\]]+$/, ''))
   if (!match || !workspaceSlug || match[1] !== workspaceSlug) return null
   return match[2].toUpperCase()
@@ -138,7 +138,7 @@ function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: bo
       if (url) {
         const start = tokens.lastIndex - url.length
         tokens.lastIndex = urlEnd(text, tokens.lastIndex, !!label && !label.endsWith('<'))
-        key = urlKey(text.slice(start, tokens.lastIndex), workspaceSlug)
+        key = scopedIssueKey(text.slice(start, tokens.lastIndex), workspaceSlug)
       } else key = match[0].toUpperCase()
       if (!isCandidateKey(key)) continue
       if (source === 'message' && (match.index === 0 || DIRECT.test(text.slice(0, match.index)))) direct = true
@@ -154,7 +154,7 @@ function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: bo
   if (row.git?.branch) scan(row.git.branch, 'branch', checkout)
   for (const ticket of row.tickets ?? []) {
     const key = ticket.id.toUpperCase()
-    if (isCandidateKey(key) && (!ticket.url || urlKey(ticket.url, workspaceSlug) === key)) {
+    if (isCandidateKey(key) && (!ticket.url || scopedIssueKey(ticket.url, workspaceSlug) === key)) {
       created.push({ key, source: 'created', scoped: !!ticket.url })
     }
   }

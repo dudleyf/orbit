@@ -111,7 +111,8 @@ it('creates one run after a lost project reply, even after the card is moved and
   const book = cardLinks(deps.db, scope)
   expect(book.entries[row.cardKey]).toMatchObject({ primary: null, directProjectId: project.id })
   expect(linkCandidates([row], 'example').get(row.cardKey)?.suggestions).toEqual([])
-  expect(discovery(book, linkCandidates([row], 'example'), projectDetail.issues, new Map(), true, undefined, [])).toMatchObject({ ids: [], edits: [] })
+  const pages = { displayed: projectDetail.issues, pinned: projectDetail.issues }
+  expect(discovery(book, linkCandidates([row], 'example'), pages, new Map(), true, undefined, [])).toMatchObject({ ids: [], edits: [] })
   const otherProject = randomUUID()
   saveCardLinks(deps.db, scope, {
     cardKey: row.cardKey, source: 'manual', primary: null, related: [], directProjectId: otherProject,
