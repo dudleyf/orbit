@@ -201,6 +201,40 @@ describe('registerIpc before the launch check finishes', () => {
     expect(await call('orbit:linear:links', scope)).toMatchObject({ value: { book: { entries: { [cardKey]: { primary: target.issueId } } } } })
   })
 
+  it('checks the current title, project key, UUID and pin together before saving an inferred project', async () => {
+    const key = 'P-ENG-10'
+    const destination = { id: project.projectId, key, name: 'Reports' }
+    const linear = {
+      catalog: vi.fn<() => Promise<Read<Catalog>>>().mockResolvedValue({ kind: 'ok', value: { scope, projects: [destination] } }),
+      verify: vi.fn(), resolve: vi.fn(), lookup: vi.fn(), issueProjects: vi.fn(), issues: vi.fn(), preview: vi.fn(),
+      start: vi.fn(), projectPreview: vi.fn(), startProject: vi.fn(),
+    }
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, linear })
+    const run = boardRun(db, { provider: 'codex' })
+    const cardKey = 'run:' + run.id
+    const edit = { cardKey, expectedRevision: 0, primary: null, directProjectId: destination.id, related: [],
+      source: 'title', candidate: { key, scoped: false } }
+    const save = () => call('orbit:linear:saveLinks', scope, [edit])
+    for (const bad of [{ source: 'message' }, { candidate: { key, scoped: true } }, { candidate: { key: 'ENG-10', scoped: false } },
+      { primary: target.issueId }, { related: [target.issueId] }]) {
+      await expect(call('orbit:linear:saveLinks', scope, [{ ...edit, ...bad }])).rejects.toThrow(/Invalid/)
+    }
+    const conflict = { kind: 'transient', candidateConflicts: [cardKey] }
+    setGeneratedTitle(db, run.id, 'P-ENG-10 Reports')
+    expect(await save()).toMatchObject(conflict)
+    await call('orbit:settings:set', 'linear.' + scope.workspaceId + '.' + scope.userId + '.stack', JSON.stringify({ pins: [destination.id] }))
+    linear.catalog.mockResolvedValueOnce({ kind: 'ok', value: { scope, projects: [{ ...destination, key: 'P-ENG-20' }] } })
+    expect(await save()).toMatchObject(conflict)
+    linear.catalog.mockResolvedValueOnce({ kind: 'ok', value: { scope, projects: [] } })
+    expect(await save()).toMatchObject(conflict)
+    setGeneratedTitle(db, run.id, 'P-ENG-12 Reports')
+    expect(await save()).toMatchObject(conflict)
+    setGeneratedTitle(db, run.id, 'P-ENG-10 Reports')
+    expect(await save()).toMatchObject({ kind: 'ok', value: { entries: {
+      [cardKey]: { primary: null, directProjectId: destination.id, source: 'title', revision: 1 },
+    } } })
+  })
+
   it('verifies manual project targets against a fresh same-account catalog and rejects stale edits atomically', async () => {
     const projects = [{ id: project.projectId, key: 'P-1', name: 'Current project' }]
     const fresh: Read<Catalog> = { kind: 'ok', value: { scope, workspaceSlug: 'example', projects } }

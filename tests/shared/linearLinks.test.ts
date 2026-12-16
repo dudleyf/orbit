@@ -51,7 +51,22 @@ describe('local Linear link candidates', () => {
     }
   })
 
-  it('rejects project keys, bare numbers and partial identifiers', () => {
+  it('matches one whole pinned project key only in an independent title and keeps issue titles more specific', () => {
+    const project = { key: 'P-ENG-10', id: 'project', name: 'Reports' }
+    const fromTitle = (title: string, over: Partial<OutsideRow> = {}) =>
+      linkCandidates([outsideRow({ id: 'one', title, ...over })], 'acme', [project]).get('claude:one')!
+    expect(fromTitle('P-ENG-10 Reports (p-eng-10)')).toMatchObject({ project, automatic: null, suggestions: [] })
+    expect(fromTitle('ENG-12 for P-ENG-10').automatic?.key).toBe('ENG-12')
+    expect(fromTitle('P-ENG-10 and P-OPS-2')).toEqual(empty)
+    expect(fromTitle('P-ENG-10', { instructionTitle: true })).toEqual(empty)
+    expect(fromTitle('P-ENG-10', { firstMessage: 'P-ENG-10' })).toEqual(empty)
+    for (const title of ['P-ENG-100', 'P-ENG-10a', 'P-OPS-ENG-10', 'https://example.org/P-ENG-10',
+      '[P-ENG-10](https://linear.app/other/project/reports)', 'Reports #10']) {
+      expect(fromTitle(title)).toEqual(empty)
+    }
+  })
+
+  it('never treats project keys, bare numbers or partial identifiers as issues', () => {
     expect(match({ title: 'P-ENG-10 P-123 #10 ENG-10beta 1ENG-10', firstMessage: 'fix p-eng-10' })).toEqual(empty)
     expect(match({ title: 'P-OPS-ENG-10 p-2-ops-eng-10', firstMessage: 'fix P-OPS-ENG-10' })).toEqual(empty)
     expect(match({ title: 'ENG-12 for P-OPS-ENG-10' }).automatic?.key).toBe('ENG-12')

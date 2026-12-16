@@ -74,11 +74,17 @@ export function discovery(book: LinkBook, candidates: Map<string, Candidates>,
       const current = issues.get(issue.id)
       if (current?.key === issue.key && current.projectId === issue.projectId) local.set(issue.key, issue)
     }
-    for (const [cardKey, { automatic: candidate }] of candidates) {
+    for (const [cardKey, { automatic: candidate, project }] of candidates) {
       const entry = book.entries[cardKey]
       // A primary can move or become projectless. A stack page may still list the old owner.
       if (entry?.primary) need(entry.primary, true)
-      if (blocked.has(cardKey) || entry || editing === cardKey || !candidate || candidate.source === 'created') continue
+      if (blocked.has(cardKey) || entry || editing === cardKey) continue
+      if (project) {
+        edits.push({ cardKey, primary: null, directProjectId: project.id, related: [], expectedRevision: 0,
+          source: 'title', candidate: { key: project.key, scoped: false } })
+        continue
+      }
+      if (!candidate || candidate.source === 'created') continue
       const { key, source, scoped } = candidate
       const issue = local.get(key) ?? (scoped && resolved.get(key))
       if (issue && issues.get(issue.id)?.key === key) {

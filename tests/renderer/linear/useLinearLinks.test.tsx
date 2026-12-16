@@ -38,6 +38,27 @@ function setup(rows: OutsideRow[] = [row], visible = true, book?: LinkBook) {
 }
 
 describe('Linear session discovery', () => {
+  it('uses the pinned project even with no issues, leaving other projects and explicit unlinks alone', async () => {
+    const named = outsideRow({ id: 'named', provider: 'codex', title: 'P-2 Rollout', firstMessage: 'Fix ENG-10',
+      lastTurn: 'in_progress', processRunning: true })
+    const unlinked = outsideRow({ id: 'unlinked', title: 'P-2 Rollout' })
+    const blocked = outsideRow({ id: 'other-account', title: 'P-2 Rollout' })
+    const unlink = { primary: null, related: [], source: 'manual' as const, revision: 1, startedAt: 1 }
+    const { result, resolve, bridge } = setup([named, unlinked, blocked], true, {
+      entries: { [unlinked.cardKey]: unlink }, blocked: [unlinked.cardKey, blocked.cardKey],
+    })
+    await settled()
+    expect(result.current.links.book.entries).toEqual({ [unlinked.cardKey]: unlink })
+    vi.spyOn(bridge.linear, 'issues').mockResolvedValue({ kind: 'ok', value: [] })
+    await act(async () => result.current.togglePin(other.id))
+    expect(result.current.links.book.entries).toEqual({
+      [unlinked.cardKey]: unlink,
+      [named.cardKey]: expect.objectContaining({ primary: null, directProjectId: other.id, source: 'title', revision: 1 }),
+    })
+    expect(result.current.sessions.working).toEqual(new Set([other.id]))
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
   it('rejects extra fields in fixture project edits just as the IPC handler does', async () => {
     const { bridge } = setup([row], false)
     const edit = { cardKey, expectedRevision: 0, source: 'manual' as const, primary: null, directProjectId: project.id, related: [] }

@@ -6,7 +6,7 @@ import { discovery, read, resolver, withLaunchLinks, type CheckedPages, type Fre
 
 type Failure = Exclude<Read<never>, { kind: 'ok' }>
 type Project = {
-  catalog: Catalog | null; issues: Issue[]; freshPages: FreshPage[]; pinnedIssues: Issue[]
+  catalog: Catalog | null; issues: Issue[]; freshPages: FreshPage[]; pinnedIssues: Issue[]; pinnedProjects?: Catalog['projects']
   accessLoss?: { failure: Failure }
 }
 type ConfirmedLocation = { catalog: Catalog; issue: IssueMatch }
@@ -143,8 +143,9 @@ export function useLinearLinks(bridge: OrbitBridge, visible: boolean, rows: Outs
   }, [])
   const projectCatalog = scope && verifiedProjects && sameAccount(scope, verifiedProjects.scope) ? verifiedProjects : null
   const projectNames = useMemo(() => new Map(projectCatalog?.projects.map(({ id, name }) => [id, name])), [projectCatalog])
-  const candidates = useMemo(() => active ? linkCandidates(rows, workspaceSlug) : new Map<string, Candidates>(),
-    [rows, active, workspaceSlug])
+  const pinnedProjects = visible ? project.pinnedProjects : undefined
+  const candidates = useMemo(() => active ? linkCandidates(rows, workspaceSlug, pinnedProjects) : new Map<string, Candidates>(),
+    [rows, active, workspaceSlug, pinnedProjects])
   const currentCandidates = useRef(candidates)
   useLayoutEffect(() => { currentCandidates.current = candidates }, [candidates])
   // Main can see a rename before the board update arrives. Pause just that evidence until the board catches up.

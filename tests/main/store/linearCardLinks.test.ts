@@ -119,7 +119,38 @@ it('rolls a project edit and the native ID back with a failed board move', () =>
   expect(saveCardLinks(db, scope, edit(key, { expectedRevision: 1 })).entries[key].revision).toBe(2)
 })
 
-it('only allows a direct project as a manual destination with distinct related issues', () => {
+it('upgrades manual-only project links without losing decisions and retains inferred projects across restarts', () => {
+  const directProjectId = randomUUID()
+  const previous = 'run:' + boardRun(db).id
+  const key = 'run:' + boardRun(db).id
+  const cleared = 'run:' + boardRun(db).id
+  db.exec(`
+    DROP TABLE linear_card_links;
+    CREATE TABLE linear_card_links (
+      card_key TEXT NOT NULL, workspace_id TEXT NOT NULL, user_id TEXT NOT NULL,
+      primary_id TEXT, project_id TEXT, related_ids TEXT NOT NULL, source TEXT NOT NULL,
+      started_at INTEGER NOT NULL, revision INTEGER NOT NULL,
+      PRIMARY KEY (card_key, workspace_id, user_id),
+      CHECK (source = 'manual' OR primary_id IS NOT NULL)
+    );
+  `)
+  const before = saveCardLinks(db, scope, [edit(previous, { primary: null, directProjectId, related: [originalId] }),
+    edit(cleared, { primary: null })])
+  reopen()
+  expect(cardLinks(db, scope)).toEqual(before)
+  const inferred = edit(key, { primary: null, directProjectId, source: 'title', candidate: { key: 'P-ENG-1', scoped: false } })
+  const saved = saveCardLinks(db, scope, inferred)
+  expect(saved.entries[key]).toMatchObject({ primary: null, directProjectId, source: 'title', revision: 1 })
+  reopen()
+  expect(cardLinks(db, scope)).toEqual(saved)
+  expect(() => saveCardLinks(db, other, inferred)).toThrow(/automatically/)
+  saveCardLinks(db, scope, edit(key, { primary: null, expectedRevision: 1 }))
+  reopen()
+  expect(cardLinks(db, scope).entries[key]).toMatchObject({ primary: null, source: 'manual', revision: 2 })
+  expect(() => saveCardLinks(db, scope, { ...inferred, expectedRevision: 2 })).toThrow()
+})
+
+it('only allows related issues on a direct project chosen manually and requires evidence for inference', () => {
   const key = 'run:' + boardRun(db).id
   const id = randomUUID()
   const directProjectId = randomUUID()

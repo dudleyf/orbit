@@ -68,6 +68,23 @@ async function setup() {
 afterEach(() => { vi.useRealTimers() })
 
 describe('Monitor Linear sessions', () => {
+  it('shows one working Codex card for a pinned project key without claiming the issue with the same suffix', async () => {
+    const { bridge, worker, other, linear } = await setup()
+    const title = 'Release notes [p-ops-2]'
+    await act(async () => bridge.addOutside({ ...worker, title, linear: undefined }))
+    expect(totals()).toHaveTextContent('0 working')
+    openPicker()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: other.name })) })
+
+    const section = within(region(other.name)).getByRole('region', { name: 'Project sessions' })
+    expect(within(section).getByRole('listitem', { name: title })).toHaveTextContent('Working')
+    expect(totals()).toHaveTextContent('1 working · 0 needs you')
+    expect(button('Expand OPS-1')).toHaveAttribute('aria-expanded', 'false')
+    expect(await bridge.linear.links(linear.catalog.scope)).toMatchObject({
+      value: { book: { entries: { [worker.cardKey]: { primary: null, directProjectId: other.id, source: 'title' } } } },
+    })
+  })
+
   it('counts the direct project card and opens its waiting grandchild from either project', async () => {
     const { bridge, worker, link, linear, other } = await setup()
     const owner = linear.catalog.projects.find(project => project.id !== other.id)!

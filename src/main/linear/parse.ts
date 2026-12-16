@@ -1,6 +1,6 @@
 /** Linear's connector returns JSON in a text block, or an MCP structured result. Keep only the fields Orbit uses. */
 import { isRecord, isUuid, trimmedText } from '../../shared/guards'
-import { matchesNumber, type Detail, type Issue, type IssueMatch, type Project, type ProjectDetail } from '../../shared/linear'
+import { isProjectKey, matchesNumber, type Detail, type Issue, type IssueMatch, type Project, type ProjectDetail } from '../../shared/linear'
 import { isTicketId, isTicketStateType } from '../../shared/tickets'
 import { httpUrl, isEvidenceUrl } from '../../shared/urls'
 import { parseJsonObject } from '../jsonl'
@@ -98,7 +98,7 @@ export function workspaceSlug(data: Row): string | null {
 
 export function project(row: unknown): Project {
   const name = isRecord(row) && trimmedText(row.name)
-  if (!isRecord(row) || !name || !isUuid(row.uuid) || typeof row.id !== 'string' || !/^P-(?:[A-Z0-9]+-)*\d+$/.test(row.id)) {
+  if (!isRecord(row) || !name || !isUuid(row.uuid) || !isProjectKey(row.id)) {
     throw new Error('Linear returned an invalid project.')
   }
   return { id: row.uuid.toLowerCase(), key: row.id, name }

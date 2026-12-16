@@ -238,7 +238,7 @@ CREATE TABLE IF NOT EXISTS linear_card_links (
   revision INTEGER NOT NULL CHECK (revision > 0),
   PRIMARY KEY (card_key, workspace_id, user_id),
   CHECK (primary_id IS NULL OR project_id IS NULL),
-  CHECK (source = 'manual' OR primary_id IS NOT NULL),
+  CHECK (source = 'manual' OR primary_id IS NOT NULL OR (source = 'title' AND project_id IS NOT NULL)),
   CHECK ((source = 'manual' AND (primary_id IS NOT NULL OR project_id IS NOT NULL)) OR json_array_length(related_ids) = 0)
 );
 

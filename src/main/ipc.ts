@@ -13,6 +13,7 @@ import { folderList, folderListJson } from '../shared/extraFolders'
 import { isRecord, isStrings, isUuid } from '../shared/guards'
 import { isIssueNumber, isLaunchInput, isProjectLaunch, launchMessage, type Selection, type Target } from '../shared/linear'
 import { candidateMatches, isCandidateKey, linkCandidates, validLinkEdits } from '../shared/linearLinks'
+import { savedPins } from '../shared/linearStack'
 import { cardLinks, saveCardLinks } from './store/linearCardLinks'
 import { isReviewHashes } from './linear/context'
 import type { LinearBrowser } from './linear/browse'
@@ -1177,15 +1178,17 @@ export function registerIpc(
   handle('orbit:linear:saveLinks', async (_e, scope: unknown, edits: unknown, ...args: unknown[]) => {
     if (args.length || !validLinkEdits(edits)) throw new Error('Invalid Linear link edits')
     const account = linearScope(scope)
-    const targets = edits.flatMap(edit => edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
-    const catalog = targets.length ? await linear?.catalog() : undefined
-    const result = targets.length ? catalog : await linear?.verify(account)
+    const needsCatalog = edits.some(edit => edit.directProjectId)
+    const catalog = needsCatalog ? await linear?.catalog() : undefined
+    const result = needsCatalog ? catalog : await linear?.verify(account)
     if (result?.kind !== 'ok') return result ?? noLinear
     const verified = result.value.scope
     if (verified.workspaceId !== account.workspaceId || verified.userId !== account.userId) {
       return { kind: 'denied', message: 'The Linear account changed.' }
     }
     if (catalog?.kind === 'ok') {
+      // A missing inferred project is a candidate conflict. Only manual choices need the picker error.
+      const targets = edits.flatMap(edit => edit.source === 'manual' && edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
       const available = new Set(catalog.value.projects.map(project => project.id.toLowerCase()))
       const projectIds = [...new Set(targets.filter(id => !available.has(id)))]
       if (projectIds.length) {
@@ -1195,7 +1198,8 @@ export function registerIpc(
     try {
       // A title, parent, or shared checkout can change during verification. No await between this read and the transaction.
       if (edits.some(edit => edit.source !== 'manual')) {
-        const candidates = linkCandidates(boardRows(db, outside.sources, rowOptions()), result.value.workspaceSlug ?? null)
+        const pins = catalog?.kind === 'ok' ? savedPins(catalog.value, key => getSetting(db, key)) : []
+        const candidates = linkCandidates(boardRows(db, outside.sources, rowOptions()), result.value.workspaceSlug ?? null, pins)
         const candidateConflicts = edits.filter(edit => !candidateMatches(edit, candidates)).map(edit => edit.cardKey)
         if (candidateConflicts.length) {
           return { kind: 'transient', candidateConflicts, message: 'The session changed before Orbit could link it. Try again.' }

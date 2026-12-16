@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey } from '../../shared/board'
 import { isUuid } from '../../shared/guards'
 import type { Scope } from '../../shared/linear'
-import { launchEntry, versionMatches, type LinkBook, type LinkEdit, type LinkEntry } from '../../shared/linearLinks'
+import { isProjectTitle, launchEntry, versionMatches, type LinkBook, type LinkEdit, type LinkEntry } from '../../shared/linearLinks'
 import { stmt, transaction } from './db'
 import { launchCards } from './linearSessions'
 
@@ -74,7 +74,10 @@ export function saveCardLinks(db: DatabaseSync, scope: Scope, edits: LinkEdit | 
       const directProjectId = edit.directProjectId?.toLowerCase()
       if (primary && directProjectId) throw new Error('Choose one Linear destination.')
       const related = Array.from(edit.related, issueId)
-      if (source !== 'manual' && (claimed.has(cardKey) || !primary || related.length)) throw new Error('Cannot automatically link this session.')
+      if (source !== 'manual') {
+        const projectTitle = directProjectId && isProjectTitle(source, edit.candidate)
+        if (claimed.has(cardKey) || (!primary && !projectTitle) || related.length) throw new Error('Cannot automatically link this session.')
+      }
       const destination = primary ?? directProjectId
       if (related.length && (!destination || related.includes(destination) || new Set(related).size !== related.length)) {
         throw new Error('Related issues require a destination and must be distinct from it and each other.')

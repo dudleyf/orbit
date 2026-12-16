@@ -1,13 +1,14 @@
 import { isSessionCardKey, oneRowPerCard } from './board'
 import { isRecord, isUuid } from './guards'
-import type { Link } from './linear'
+import { isProjectKey, PROJECT_KEY, type Link, type Project } from './linear'
 import { familyMembers, sessionFamilies } from './outside'
 import { isTicketId, TICKET_ID } from './tickets'
 import type { OutsideRow } from './types'
 
 export type CandidateSource = 'title' | 'message' | 'worktree' | 'branch' | 'created'
 export type Candidate = { key: string; source: CandidateSource; scoped: boolean }
-export type Candidates = { automatic: Candidate | null; suggestions: Candidate[] }
+/** Issue suggestions and project destinations stay separate. Never send a project key to issue lookup. */
+export type Candidates = { automatic: Candidate | null; suggestions: Candidate[]; project?: Project }
 
 export type LinkSource = 'launch' | 'manual' | Exclude<CandidateSource, 'created'>
 export type LinkEntry = {
@@ -50,11 +51,14 @@ function validLinkEdit(edit: unknown): edit is LinkEdit {
   const manual = source === 'manual'
   const hasProject = Object.hasOwn(edit, 'directProjectId')
   const hasLaunch = Object.hasOwn(edit, 'expectedLaunchRunId')
-  if (hasProject && (!manual || primary !== null || !isUuid(directProjectId))) return false
+  if (hasProject && (primary !== null || !isUuid(directProjectId))) return false
   if (hasLaunch && (!manual || !isUuid(expectedLaunchRunId))) return false
   if (Object.keys(edit).length !== 5 + Number(!manual || hasLaunch) + Number(hasProject)) return false
-  if (!manual && (expectedRevision !== 0 || !isRecord(candidate) || Object.keys(candidate).length !== 2 ||
-    !isCandidateKey(candidate.key) || typeof candidate.scoped !== 'boolean')) return false
+  if (!manual) {
+    if (expectedRevision !== 0 || !isRecord(candidate) || Object.keys(candidate).length !== 2) return false
+    const valid = hasProject ? isProjectTitle(source, candidate) : isCandidateKey(candidate.key) && typeof candidate.scoped === 'boolean'
+    if (!valid) return false
+  }
   if (typeof cardKey !== 'string' || !isSessionCardKey(cardKey) ||
     typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
     typeof source !== 'string' || !['manual', 'branch', 'worktree', 'message', 'title'].includes(source) ||
@@ -84,14 +88,15 @@ export function isLinkRoot(row: OutsideRow): boolean {
 
 export function candidateMatches(edit: LinkEdit, candidates: Map<string, Candidates>): boolean {
   if (edit.source === 'manual') return true
-  const current = candidates.get(edit.cardKey)?.automatic
+  const { project, automatic: current } = candidates.get(edit.cardKey) ?? {}
+  if (edit.directProjectId) return project?.id === edit.directProjectId.toLowerCase() && project.key === edit.candidate?.key
   return current?.source === edit.source && current.key === edit.candidate?.key && current.scoped === edit.candidate.scoped
 }
 
 // Consume the Markdown label and entire URL before looking for bare keys. Parentheses can be part of a path.
 // Consume whole project keys too, so P-OPS-ENG-10 cannot contribute ENG-10.
 const URL_START = /(\[[^\]]*\]\(\s*<?)?(\b[a-z]+:\/\/|\/\/|\blinear\.app\/)/
-const KEY_TOKEN = '(?<![A-Z0-9])(?:P-(?:[A-Z0-9]+-)*\\d+|' + TICKET_ID + ')(?![A-Z0-9])'
+const KEY_TOKEN = '(?<![A-Z0-9])(?:' + PROJECT_KEY + '|' + TICKET_ID + ')(?![A-Z0-9])'
 const REFERENCES = new RegExp(URL_START.source + '|' + KEY_TOKEN, 'gi')
 const DIRECT = /^(?:(?:can|could|would) you )?(?:please )?(?:implement|fix|review|work on)(?: (?:issue|ticket))?\s+$/i
 
@@ -122,8 +127,13 @@ export function isCandidateKey(key: unknown): key is string {
   return isTicketId(key) && key.length <= 64 && !key.startsWith('P-')
 }
 
-function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: boolean): Candidates {
+export function isProjectTitle(source: unknown, candidate: unknown): boolean {
+  return source === 'title' && isRecord(candidate) && candidate.scoped === false && isProjectKey(candidate.key)
+}
+
+function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: boolean, pins: Map<string, Project>): Candidates {
   const title: Candidate[] = []
+  const projectKeys: string[] = []
   const message: Candidate[] = []
   const checkout: Candidate[] = []
   const created: Candidate[] = []
@@ -139,7 +149,10 @@ function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: bo
         const start = tokens.lastIndex - url.length
         tokens.lastIndex = urlEnd(text, tokens.lastIndex, !!label && !label.endsWith('<'))
         key = scopedIssueKey(text.slice(start, tokens.lastIndex), workspaceSlug)
-      } else key = match[0].toUpperCase()
+      } else {
+        key = match[0].toUpperCase()
+        if (source === 'title' && key.startsWith('P-')) projectKeys.push(key)
+      }
       if (!isCandidateKey(key)) continue
       if (source === 'message' && (match.index === 0 || DIRECT.test(text.slice(0, match.index)))) direct = true
       group.push({ key, source, scoped: !!url })
@@ -159,7 +172,10 @@ function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: bo
     }
   }
 
-  const strongest = title.length ? title : direct ? message : dedicated ? checkout : []
+  // A specific issue in the title still wins. A project title rules out weaker evidence even before pinning.
+  const project = !title.length && projectKeys.length && projectKeys.every(key => key === projectKeys[0])
+    ? pins.get(projectKeys[0]) : undefined
+  const strongest = title.length || projectKeys.length ? title : direct ? message : dedicated ? checkout : []
   const automatic = strongest.length && strongest.every(c => c.key === strongest[0].key) ? strongest[0] : null
   // Keep the winning source, allowing a later URL to prove membership for that same key.
   const suggestions = new Map<string, Candidate>()
@@ -168,11 +184,12 @@ function candidates(row: OutsideRow, workspaceSlug: string | null, dedicated: bo
     if (prior) prior.scoped ||= candidate.scoped
     else suggestions.set(candidate.key, candidate)
   }
-  return { automatic, suggestions: [...suggestions.values()] }
+  return { automatic, suggestions: [...suggestions.values()], ...(project && { project }) }
 }
 
 /** Infer only from retained roots. A checkout used by two families is weak evidence even for its first user. */
-export function linkCandidates(rows: OutsideRow[], workspaceSlug: string | null): Map<string, Candidates> {
+export function linkCandidates(rows: OutsideRow[], workspaceSlug: string | null, pinnedProjects: Project[] = []): Map<string, Candidates> {
+  const pins = new Map(pinnedProjects.map(project => [project.key, project]))
   // Keep even the oldest families together, independent of Home's age limit.
   const families = sessionFamilies(oneRowPerCard(rows), Date.now(), () => true)
   const counts = new Map<string, number>()
@@ -187,7 +204,7 @@ export function linkCandidates(rows: OutsideRow[], workspaceSlug: string | null)
   for (const { row } of families) {
     if (!isLinkRoot(row)) continue
     const dedicated = !!row.worktree && counts.get(row.worktree.path) === 1
-    result.set(row.cardKey, candidates(row, workspaceSlug, dedicated))
+    result.set(row.cardKey, candidates(row, workspaceSlug, dedicated, pins))
   }
   return result
 }

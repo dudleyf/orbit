@@ -11,6 +11,11 @@ import { safeBlock, safeLine } from './untrusted'
 /** IDs persist through renames and moves. Keys are the human-readable identifiers Linear displays. */
 export type Scope = { workspaceId: string; userId: string }
 export type Project = { id: string; key: string; name: string; mine?: boolean }
+/** Project identifiers can include several segments or just a number after P-. */
+export const PROJECT_KEY = 'P-(?:[A-Z0-9]+-)*\\d+'
+const projectKeyPattern = new RegExp('^' + PROJECT_KEY + '$')
+export const isProjectKey = (value: unknown): value is string => typeof value === 'string' && projectKeyPattern.test(value)
+
 export type Selection = Scope & { projectId: string }
 export type Target = Selection & { issueId: string }
 export type Issue = {

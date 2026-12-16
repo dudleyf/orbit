@@ -79,6 +79,7 @@ import {
   type ProjectReview, type Read, type Selection, type Target,
 } from '../../shared/linear'
 import { candidateMatches, isLinkRoot, linkCandidates, validLinkEdits, versionMatches, type LinkBook } from '../../shared/linearLinks'
+import { savedPins } from '../../shared/linearStack'
 import { withLaunchLinks } from '../linear/linkDiscovery'
 import { isCliProvider, isPermissionProfile } from '../../shared/types'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
@@ -1776,7 +1777,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (!linear) return disconnected
         if (!sameAccount(scope)) return denied
         const available = new Set(linear.catalog.projects.map(project => project.id.toLowerCase()))
-        const targets = edits.flatMap(edit => edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
+        const targets = edits.flatMap(edit => edit.source === 'manual' && edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
         const projectIds = [...new Set(targets.filter(id => !available.has(id)))]
         if (projectIds.length) {
           return { kind: 'projectUnavailable', projectIds, message: 'The Linear project is no longer available. Choose another destination.' }
@@ -1785,7 +1786,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const blocked = new Set(book.blocked)
         const rows = oneRowPerCard([...outside, ...runs.map(runRow)])
         if (edits.some(edit => edit.source !== 'manual')) {
-          const candidates = linkCandidates(rows, linear.catalog.workspaceSlug ?? null)
+          const pins = savedPins(linear.catalog, key => settings.get(key))
+          const candidates = linkCandidates(rows, linear.catalog.workspaceSlug ?? null, pins)
           const candidateConflicts = edits.filter(edit => !candidateMatches(edit, candidates)).map(edit => edit.cardKey)
           if (candidateConflicts.length) return { kind: 'transient', candidateConflicts, message: 'The session changed. Try again.' }
         }

@@ -1,5 +1,6 @@
-import { isRecord, isUuid } from '../../shared/guards'
+import { isUuid } from '../../shared/guards'
 import type { Catalog, Project } from '../../shared/linear'
+import { accountKey, stored } from '../../shared/linearStack'
 import type { OrbitBridge } from '../../shared/types'
 
 export type StackPrefs = { pins: string[]; includeActive: boolean; all: boolean }
@@ -21,25 +22,13 @@ function serialize<T>(settings: Settings, key: string, operation: () => Promise<
   return pending
 }
 
-const baseKey = ({ workspaceId, userId }: Catalog['scope']) => 'linear.' + workspaceId + '.' + userId
-
-function stored(raw: string | null): Record<string, unknown> {
-  try {
-    const value: unknown = raw && JSON.parse(raw)
-    if (isRecord(value)) return value
-  } catch {
-    // Browsing can continue even when a local preference isn't valid JSON.
-  }
-  return {}
-}
-
 function pinsIn(projects: Project[], ids: readonly unknown[]): string[] {
   const allowed = new Set(projects.map(project => project.id))
   return [...new Set(ids.filter((id): id is string => isUuid(id) && allowed.has(id)))]
 }
 
 export function readStack(settings: Settings, catalog: Catalog): Promise<StackPrefs> {
-  const base = baseKey(catalog.scope)
+  const base = accountKey(catalog.scope)
   const key = base + '.stack'
   return serialize(settings, key, async () => {
     const raw = await settings.get(key)
@@ -60,7 +49,7 @@ export function readStack(settings: Settings, catalog: Catalog): Promise<StackPr
 }
 
 export function writeStack(settings: Settings, catalog: Catalog, prefs: StackPrefs): Promise<void> {
-  const key = baseKey(catalog.scope) + '.stack'
+  const key = accountKey(catalog.scope) + '.stack'
   const value = JSON.stringify({ ...prefs, pins: pinsIn(catalog.projects, prefs.pins) })
   return serialize(settings, key, () => settings.set(key, value))
 }

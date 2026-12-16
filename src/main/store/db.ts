@@ -266,15 +266,21 @@ function dropShiftsV1(db: DatabaseSync): void {
   })
 }
 
-/** Rebuild issue-only link tables to replace their destination constraints, preserving row order and the stored choices. */
+/** Rebuild older destination constraints, preserving row order, project links and explicit unlinks. */
 function applySchema(db: DatabaseSync): void {
-  const legacy = [
-    { table: 'linear_session_links', columns: 'run_id, request_id, workspace_id, user_id, issue_id' },
-    { table: 'linear_card_links', columns: 'card_key, workspace_id, user_id, primary_id, related_ids, source, started_at, revision' },
-  ].filter(({ table }) => {
-    const columns = columnNames(db, table)
-    return columns.size > 0 && !columns.has('project_id')
-  })
+  const legacy: { table: string; columns: string }[] = []
+  const sessions = columnNames(db, 'linear_session_links')
+  if (sessions.size && !sessions.has('project_id')) {
+    legacy.push({ table: 'linear_session_links', columns: 'run_id, request_id, workspace_id, user_id, issue_id' })
+  }
+  const cards = columnNames(db, 'linear_card_links')
+  // The manual-project version already has project_id, but its CHECK still requires an issue for every inference.
+  const manualOnly = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'linear_card_links' AND instr(sql, ?)")
+    .get("CHECK (source = 'manual' OR primary_id IS NOT NULL)")
+  if (cards.size && (!cards.has('project_id') || manualOnly)) {
+    const columns = 'card_key, workspace_id, user_id, primary_id, related_ids, source, started_at, revision'
+    legacy.push({ table: 'linear_card_links', columns: columns + (cards.has('project_id') ? ', project_id' : '') })
+  }
   if (!legacy.length) {
     db.exec(schema)
     return

@@ -3,6 +3,7 @@ import { EMPTY_LAYOUT } from '../../shared/board'
 import { isRecord, isUuid } from '../../shared/guards'
 import type { Catalog, Issue, IssueMatch, Launch, Preview, Project, ProjectLaunch, ProjectReview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
 import type { TreeView } from '../../shared/linearTree'
+import { accountKey, pinnedProjects, stored } from '../../shared/linearStack'
 import type { BoardLayout, OrbitBridge, OutsideRow } from '../../shared/types'
 import { draftFor, useDrafts, type Draft } from '../composer/drafts'
 import { keep } from '../state/useOrbit'
@@ -73,19 +74,8 @@ export interface LinearState extends Snapshot {
 const empty = (): Snapshot => ({ draft: null, catalog: null, loading: true, error: null, inspection: null })
 const defaults: StackPrefs = { pins: [], includeActive: true, all: false }
 
-const accountKey = (s: Scope) => 'linear.' + s.workspaceId + '.' + s.userId
 const projectKey = (s: Selection) => accountKey(s) + '.' + s.projectId
 export const linearTargetKey = (at: Selection | Target) => projectKey(at) + ('issueId' in at ? '.' + at.issueId : '')
-
-function stored(raw: string | null): Record<string, unknown> {
-  try {
-    const value: unknown = raw && JSON.parse(raw)
-    if (isRecord(value)) return value
-  } catch {
-    // A malformed local preference should never prevent browsing.
-  }
-  return {}
-}
 
 function preferences(raw: string | null): SectionView {
   const { folds, projectSessionsOpen, open } = stored(raw)
@@ -302,6 +292,7 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     const accessible = new Set(catalog.projects.map(project => project.id))
     return { ...scoped.stack, pins: scoped.stack.pins.filter(id => accessible.has(id)) }
   }, [catalog, scoped])
+  const selected = useMemo(() => catalog ? pinnedProjects(catalog, prefs.pins) : noProjects, [catalog, prefs.pins])
   const { displayed, fresh, pinned } = useMemo(() => {
     const displayed: Issue[] = []
     const fresh: ProjectPage[] = []
@@ -316,8 +307,9 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     }
     return { displayed, fresh, pinned }
   }, [stack.pages, prefs.pins])
-  const links = useLinearLinks(bridge, visible, rows, { catalog, issues: displayed, freshPages: fresh, pinnedIssues: pinned, accessLoss },
-    fail, verifyEditorAccount)
+  const links = useLinearLinks(bridge, visible, rows, {
+    catalog, issues: displayed, freshPages: fresh, pinnedIssues: pinned, pinnedProjects: selected, accessLoss,
+  }, fail, verifyEditorAccount)
   const { scope, book, issues: matches } = links
   const sessions = useMemo(() => catalog ? stackSessions(catalog, rows, layout, now, { scope, book, issues: matches }) : noSessions,
     [catalog, rows, layout, now, scope, book, matches])
