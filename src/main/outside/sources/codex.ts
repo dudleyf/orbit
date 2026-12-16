@@ -3,6 +3,7 @@ import { sessionRefKey } from '../../../shared/board'
 import { parseFileLines } from '../../../shared/attachments'
 import { startedIn } from '../../../shared/outside'
 import { isPlainRef, resumeCommand } from '../../../shared/runs'
+import { codexBinPath } from '../../providers/codex/binary'
 import { codexHome } from '../../providers/codex/lockdown'
 import { CODEX_CLIENT_NAME } from '../../providers/codex/adapter'
 import { findRollout, rolloutFinder, rolloutThreadSource, rolloutTurnSpans, type RolloutTurnsRead } from '../../providers/codex/rollout'
@@ -358,7 +359,7 @@ export function codexSource(deps: {
     parseThread: parseCodexThread,
     open: (s) => ({
       url: codexThreadLink(s.nativeRef),
-      resume: resumeCommand({ provider: 'codex' }, s.nativeRef),
+      resume: resumeCommand({ provider: 'codex' }, s.nativeRef, codexBinPath(env)),
     }),
   }
 }

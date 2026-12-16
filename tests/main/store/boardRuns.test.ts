@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fileOutsideSession, runRows, outsideRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath } from '../../../src/main/paths'
+import { codexBinPath } from '../../../src/main/providers/codex/binary'
 import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
@@ -159,7 +160,7 @@ describe('runRows', () => {
       firstMessage: 'Placeholder ask',
       lastTurn: 'completed',
       opensIn: 'codex',
-      resumeCommand: 'codex resume placeholder-thread-1',
+      resumeCommand: `${codexBinPath()} resume placeholder-thread-1`,
       seenAt: null,
     })
   })
