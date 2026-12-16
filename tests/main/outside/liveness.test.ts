@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ClaudeLiveness, HOST_PS_TTL_MS, hostSessionIds, pidAlive, readProcStarts, readRegistry } from '../../../src/main/outside/liveness'
+import { backgroundJob, ClaudeLiveness, HOST_PS_TTL_MS, hostSessionIds, pidAlive, readProcStarts, readRegistry } from '../../../src/main/outside/liveness'
 import type { LivenessDeps } from '../../../src/main/outside/liveness'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
@@ -54,6 +54,16 @@ function claudeSession(n: number, jobs = 0): string {
 }
 
 describe('readRegistry', () => {
+  it('only offers a verified background job with a plain short id for attachment', async () => {
+    record(11, REF(1), { kind: 'bg', jobId: 'a1234567' })
+    record(12, REF(2), { kind: 'bg', jobId: '--help' })
+    record(13, REF(3), { kind: 'interactive', jobId: 'b1234567' })
+    const rows = await readRegistry(registry)
+    const jobs = (verified: boolean) => rows.flatMap(r => backgroundJob({ ...r, verified }) ?? [])
+    expect(jobs(true)).toEqual(['a1234567'])
+    expect(jobs(false)).toEqual([])
+  })
+
   it('reads the pid records only, never a key file, skipping malformed ones', async () => {
     record(11, REF(1), { hostSessionId: 'local_placeholder' })
     writeFileSync(join(registry, '11.placeholderhash.key'), 'not json and never read')
@@ -121,6 +131,19 @@ describe('ClaudeLiveness', () => {
     })
     return { liveness, changes }
   }
+
+  it('reports a change of attachment even when the same session stays live', async () => {
+    const onChange = vi.fn()
+    const { liveness } = make({ onChange })
+    record(11, REF(1))
+    await liveness.refresh()
+    record(11, REF(1), { kind: 'bg', jobId: '01234567' })
+    await liveness.refresh()
+    await liveness.refresh()
+    record(11, REF(1))
+    await liveness.refresh()
+    expect(onChange.mock.calls).toEqual([[[REF(1)], [], false], [[], [], true], [[], [], true]])
+  })
 
   it('holds a session while its record names a running pid that started when the record says', async () => {
     record(11, REF(1))

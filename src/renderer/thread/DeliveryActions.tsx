@@ -8,7 +8,7 @@ import { useAction } from '../state/useAction'
  * `onResolve` is Chad's choice (absent: only the note). Without `canResend`, only Dismiss, and why. A failed choice says
  * why under the buttons.
  */
-export function DeliveryActions({ canResend, onResolve }: { canResend: boolean; onResolve?: (action: DeliveryAction) => Promise<unknown> }) {
+export function DeliveryActions({ canResend, inTerminal, onResolve }: { canResend: boolean; inTerminal?: boolean; onResolve?: (action: DeliveryAction) => Promise<unknown> }) {
   const { run, busy, error } = useAction()
   return (
     <>
@@ -19,7 +19,7 @@ export function DeliveryActions({ canResend, onResolve }: { canResend: boolean; 
       )}
       {onResolve && (
         <HStack gap="gap-sm">
-          {canResend && (
+          {canResend && !inTerminal && (
             <Button hierarchy="ghost" size="xs" disabled={busy} onClick={() => void run(() => onResolve('resend'))}>
               Send again
             </Button>

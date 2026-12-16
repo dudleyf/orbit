@@ -1,5 +1,5 @@
 /**
- * A session's terminal panel: up to one terminal of each kind per session. `agent` runs the session's provider in its
+ * A session's terminal panel: a shared Claude attachment (`attach`), a shell, or the agent. `agent` runs the session's provider in its
  * own interactive TUI on the same session Orbit drives (Codex shares the session live; Claude and Gemini take it over
  * while it runs); `shell` is Chad's login shell in the session's folder. What a terminal shows is never logged or kept:
  * it lives in memory while the terminal runs.
@@ -28,9 +28,10 @@ export const TERMINAL_RECHECK_MAX_MS = 5_000
  */
 export const TERMINAL_PROMPT_WAIT_MS = 30_000
 
-export type TerminalKind = 'agent' | 'shell'
+// An attachment never resumes a session or takes over its lifecycle, even if the holder exits during the open.
+export type TerminalKind = 'agent' | 'shell' | 'attach'
 
-export const isTerminalKind = (v: unknown): v is TerminalKind => v === 'agent' || v === 'shell'
+export const isTerminalKind = (v: unknown): v is TerminalKind => v === 'agent' || v === 'shell' || v === 'attach'
 
 /** One terminal as the panel shows it. */
 export interface TerminalInfo {

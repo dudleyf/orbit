@@ -32,10 +32,17 @@ export interface SessionHolder {
   peerProtocol: number | null
   /** 'interactive' for a session a person drives (desktop or terminal). */
   kind: string | null
+  /** Claude's short background job id, the argument to `claude attach`. */
+  jobId?: string
   /** When the process started, as `ps -o lstart` prints it in UTC; null when the record has none. */
   procStart: string | null
   /** Its pid runs now and started at procStart: the record is not left over from an exited process. */
   verified: boolean
+}
+
+// A terminal can share a background session with Orbit. A desktop host or a foreground CLI has no such attachment.
+export function backgroundJob(holder: SessionHolder | null): string | undefined {
+  return holder?.verified && holder.kind === 'bg' && !holder.hostSessionId ? holder.jobId : undefined
 }
 
 type HolderRecord = Omit<SessionHolder, 'verified'>
@@ -69,6 +76,7 @@ export async function readRegistry(dir: string): Promise<HolderRecord[]> {
       socketPath: str(raw['messagingSocketPath']),
       peerProtocol: typeof raw['peerProtocol'] === 'number' ? raw['peerProtocol'] : null,
       kind: str(raw['kind']),
+      ...(typeof raw['jobId'] === 'string' && /^[a-f0-9]{8}$/.test(raw['jobId']) ? { jobId: raw['jobId'] } : {}),
       procStart: str(raw['procStart']),
     }
   }
@@ -244,7 +252,7 @@ export interface LivenessDeps {
   /** The first registry read: the sessions it shows held (every other one is not). */
   onFirstRead?: (held: ReadonlySet<string>) => void
   /** Sessions a live process now holds (`started`) or no longer does (`gone`), by native ref. */
-  onChange: (started: string[], gone: string[]) => void
+  onChange: (started: string[], gone: string[], attachmentChanged: boolean) => void
   /**
    * The holders of the sessions a read found newly held, after onChange; the first read reports every session held
    * then. Optional.
@@ -358,12 +366,17 @@ export class ClaudeLiveness {
     if (!this.known) this.deps.onFirstRead?.(new Set(next.keys()))
     const started = [...next.keys()].filter((ref) => !this.holders.has(ref))
     const gone = this.known ? [...this.holders.keys()].filter((ref) => !next.has(ref)) : []
+    // The same session can move between a foreground CLI and a shared job between reads.
+    const attachmentChanged = [...next].some(([ref, holder]) => {
+      const previous = this.holders.get(ref)
+      return previous && backgroundJob(previous) !== backgroundJob(holder)
+    })
     const pids = new Set([...next.values()].map((h) => String(h.pid)))
     for (const k of this.verifiedStarts) if (!pids.has(k.slice(0, k.indexOf(':')))) this.verifiedStarts.delete(k)
     this.holders = next
     this.known = true
     this.arm()
-    if (started.length || gone.length) this.deps.onChange(started, gone)
+    if (started.length || gone.length || attachmentChanged) this.deps.onChange(started, gone, attachmentChanged)
     if (started.length) this.deps.onStarted?.(started.map((ref) => next.get(ref)!))
   }
 

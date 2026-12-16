@@ -9,6 +9,7 @@ import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { applyRecord } from '../../../src/main/outside/observe'
 import type { ProviderHistory } from '../../../src/main/providers/types'
+import { upsertExternalSession } from '../../../src/main/store/external'
 import { getRun } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { TerminalManager, type HostChannel } from '../../../src/main/terminal/manager'
@@ -84,6 +85,30 @@ function holdStepAside() {
 const spawns = () => posted.filter((m) => m.type === 'spawn')
 
 describe('SessionTerminals agent start', () => {
+  it('attaches directly to an outside job and never resumes it if the holder changes', async () => {
+    const nativeRef = 'acdb1234-0000-4000-8000-000000000022'
+    const { id } = upsertExternalSession(db, {
+      provider: 'claude', nativeRef, folder: root, title: null, firstMessage: 'Hello', lastActivityAt: Date.now(), startedIn: 'terminal',
+    })
+    const ref = { type: 'outside' as const, id }
+    const liveHolder = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(null).mockResolvedValue({ jobId: 'acdb1234', deliver: vi.fn() })
+    const panel = new SessionTerminals({ db, supervisor: sup, terminals, liveHolder })
+    vi.stubEnv('ORBIT_CLAUDE_BIN', process.execPath)
+    try {
+      await expect(panel.open(ref, 'attach', SIZE)).rejects.toThrow(/no longer sharing/)
+      await expect(panel.open(ref, 'attach', SIZE)).rejects.toThrow(/could not check/)
+      expect(spawns()).toEqual([])
+      const opened = await panel.open(ref, 'attach', SIZE)
+      expect(await panel.open(ref, 'attach', SIZE)).toEqual(opened)
+      expect(liveHolder).toHaveBeenCalledWith(nativeRef, null)
+      expect(spawns()).toHaveLength(1)
+      expect(spawns()[0]).toMatchObject({ file: process.execPath, args: ['attach', 'acdb1234'], cwd: root })
+      expect(claude.calls).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('cancelled while it starts: rejects with TERMINAL_CANCELLED, spawns nothing, and the session stays Orbit’s', async () => {
     const ref = await idleRun()
     const held = holdStepAside()

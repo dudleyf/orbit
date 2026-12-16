@@ -102,11 +102,13 @@ export interface SessionsDeps {
 
 /** What replying needs to know about live Claude sessions, and how a reply reaches one. */
 export interface LiveSessions {
+  /** Last registry reading, for display only. Opening the terminal checks again. */
+  backgroundJob?(nativeRef: string): string | undefined
   /**
    * Fresh: null when Orbit cannot read whether a live process holds the session; false when none does; else the way
    * into the process that does, from the same reading (resolving once its record shows the turn).
    */
-  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ deliver(message: UserMessage): Promise<{ seen: Promise<boolean> }> } | false | null>
+  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ jobId?: string | undefined; deliver(message: UserMessage): Promise<{ seen: Promise<boolean> }> } | false | null>
 }
 
 /** What a reply says when the Codex app holds the thread: its app-server refuses a second writer. */
@@ -125,7 +127,22 @@ export const openThere = (where: StartedIn): string =>
 export const LIVENESS_UNKNOWN = 'Orbit cannot tell whether this Claude session is open elsewhere, so it sends nothing'
 
 /** What the composer notes while a live process holds a Claude session: the reply goes into it, from Orbit. */
-export const liveNote = (where: StartedIn): string => `Sends into the session open in ${OUTSIDE_PLACE[where]}, as a message from Orbit`
+export const liveNote = (where: StartedIn): string =>
+  where === 'terminal'
+    ? 'Claude sees these replies as messages from another session. Give approvals in the terminal.'
+    : `Sends into the session open in ${OUTSIDE_PLACE[where]}, as a message from Orbit`
+
+const SHARED_PROMPT = 'Use the shared Claude terminal to reply directly.'
+
+/** A live terminal needs a different command from an idle session. Resuming alongside a foreground CLI risks two writers. */
+function threadReply(deps: SessionsDeps, session: ExternalSession | null, resumeCommand: string | null, reply: ReplyMode, key: string): Pick<SessionThread, 'resumeCommand' | 'reply' | 'claudeTerminal'> {
+  const result = { resumeCommand, reply: withDeliveryNote(reply, deps.deliveries?.note(key)) }
+  if (!session || !heldLive(session)) return result
+  const job = deps.live?.backgroundJob?.(session.nativeRef)
+  if (job) return { claudeTerminal: 'shared', resumeCommand: `claude attach ${job}`, reply: { mode: 'blocked', message: SHARED_PROMPT } }
+  if (whereStarted(session) !== 'terminal') return result
+  return { ...result, claudeTerminal: 'relay', resumeCommand: resumeCommand && `${resumeCommand} --bg` }
+}
 
 /** The thread view's note while a reply sent into a live session has not shown in its record yet. */
 export const SENT_WAITING = 'Sent into the session; waiting for it to pick it up'
@@ -860,6 +877,22 @@ async function deliverLive<T>(deps: SessionsDeps, what: string, fallback: string
   }
 }
 
+/** Before a send that bypasses normal live delivery, recheck the holder even if the thread still shows a composer. */
+async function checkSharedPrompt(deps: SessionsDeps, session: ExternalSession) {
+  const holder = await deps.live?.holderNow(session.nativeRef, session.desktopSessionId)
+  if (holder && holder.jobId) throw new Error(SHARED_PROMPT)
+  return holder
+}
+
+/** A retry goes through the supervisor, which would resume the CLI beside a live holder. Leave the delivery open. */
+export async function checkResend(deps: SessionsDeps, runId: string): Promise<void> {
+  const session = externalSessionOfRun(deps.db, runId)
+  if (session?.provider !== 'claude') return
+  const holder = await checkSharedPrompt(deps, session)
+  if (holder == null) throw new Error(LIVENESS_UNKNOWN)
+  if (holder) throw new Error(TERMINAL_HELD_ELSEWHERE)
+}
+
 /**
  * Before writing a Claude session's record: reads fresh whether a live process holds it (recorded, so the board and
  * thread view follow). Resolves to false when Orbit may write it; to true once the reply was delivered into the live
@@ -881,6 +914,7 @@ async function deliveredLive(
   // reading becomes unknown; any other session is known gone.
   setClaudeRunning(deps.db, [s.nativeRef], holder !== false ? true : drivenRun ? null : false)
   if (holder === false) return false
+  if (holder.jobId) throw new Error(SHARED_PROMPT)
   // Its inbox takes text, which would reach the model as typed: refused before posting, so the composer keeps it.
   if (message.command) throw new Error(commandRefusal({ to: 'live', where: whereStarted(s) }))
   // Refused only before it is posted; once posted it is sent, and its record confirms it in the background.
@@ -1064,11 +1098,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     pending,
     approvals,
     opensIn: ways.url ? run.provider : null,
-    resumeCommand: ways.resume,
-    reply: withDeliveryNote(
-      runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)),
-      deps.deliveries?.note(key),
-    ),
+    ...threadReply(deps, working ? null : filed, ways.resume, runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)), key),
     // Replies held for the session it was filed from go first (sent from there, in order), then what waits in Orbit's run.
     held: [...(own ? (deps.held?.list(own.id) ?? []) : []), ...(deps.waitingFor?.(run.id) ?? [])],
     shells,
@@ -1130,8 +1160,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     pending: [],
     approvals,
     opensIn: ways.url ? s.provider : null,
-    resumeCommand: ways.resume,
-    reply: withDeliveryNote(outsideReply(s, now), deps.deliveries?.note(sessionKey(ref))),
+    ...threadReply(deps, s, ways.resume, outsideReply(s, now), sessionKey(ref)),
     held: deps.held?.list(s.id) ?? [],
     shells,
     shellsKey,
@@ -1304,18 +1333,24 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
   // Replies already waiting for the session (or the one it was filed from) go first: this one waits behind them, in the
   // order typed, each keeping its own shell output, and the check that sends them runs now. Only a first one that
   // failed is replaced (Chad is trying again).
-  const queueBehind = (id: string): SessionRef => {
-    deps.held!.hold(id, toHold)
-    void deps.held!.sendDue()
+  if (own && deps.held?.waiting(own.id)) {
+    if ('outside' in resolved) {
+      const mode = outsideReply(own, (deps.now ?? Date.now)())
+      if (mode.mode === 'blocked') throw new Error(mode.message)
+    }
+    // A stale composer must keep its draft even when a previous reply is queued.
+    if (own.provider === 'claude') await checkSharedPrompt(deps, own)
+    deps.held.hold(own.id, toHold)
+    void deps.held.sendDue()
     return ref
   }
   if ('run' in resolved) {
     const run = resolved.run
-    if (own && deps.held?.waiting(own.id)) return queueBehind(own.id)
     // A turn Orbit runs in it now: the supervisor owns that process. Otherwise another live process holding it (the
     // registry never counts Orbit's own children, running or just stopped) takes the reply; Orbit's idle child never
     // writes beside it.
     const filed = filedLive(deps.db, run)
+    if (!filed && own?.provider === 'claude' && isObserved(run)) await checkSharedPrompt(deps, own)
     // Once the reply is sent (or recorded before a refusal), the held reply's commands went with it.
     const carriedHeld = () => {
       if (heldShells.length) deps.held?.dropShells(own!.id)
@@ -1330,12 +1365,6 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
     }
   }
   let s = resolved.outside
-  if (deps.held?.waiting(s.id)) {
-    // A record Orbit cannot read is refused now, not held to fail later.
-    const mode = outsideReply(s, (deps.now ?? Date.now)())
-    if (mode.mode === 'blocked') throw new Error(mode.message)
-    return queueBehind(s.id)
-  }
   if (s.provider === 'claude') {
     if (await deliveredLive(deps, s, message, ref)) {
       clearHeld(s.id)
@@ -1445,7 +1474,19 @@ export class HeldReplies {
 
   /** What waits for the session, each entry its own (a failed one with why), in the order they go. */
   list(id: string): HeldReply[] {
-    return this.queue(id).map(shownReply)
+    return this.queue(id).map((entry) => ({
+      ...shownReply(entry),
+      ...(entry.error === SHARED_PROMPT && entry.row !== null ? { failedId: entry.row } : {}),
+    }))
+  }
+
+  /** After replying in Claude, discard just that failed reply, never a newer one. */
+  dismiss(id: string, row: number): void {
+    const first = this.queue(id)[0]
+    if (first?.row !== row || first.error !== SHARED_PROMPT) return
+    this.drop(id, first)
+    this.broadcast({ kind: 'sessions' })
+    this.tick()
   }
 
   /** Whether a reply waits for the session to send it, or is being sent (not counting one that failed). */
@@ -1554,6 +1595,7 @@ export class HeldReplies {
           const recorded = err instanceof RecordedReplyError ? { message: { ...reply.message, shells: [], recorded: true as const } } : {}
           outbox.update(reply, { error: errorMessage(err), ...recorded })
           this.broadcast({ kind: 'thread', key })
+          if (s.runId) this.broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: s.runId }) })
           ;(deps.log ?? console.warn)(`[orbit] held reply to session ${id} failed: ${errorMessage(err)}`)
         } finally {
           sending.done()

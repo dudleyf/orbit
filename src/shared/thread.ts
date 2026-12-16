@@ -240,7 +240,7 @@ export type ReplyMode = { mode: 'blocked' | 'hold'; message: string } | { mode: 
 export type Reply = UserMessage & { shells?: ShellRun[] }
 
 /** A reply Orbit holds until the session's turn ends: its message (images saved under Orbit's attachments folder) and commands, and why sending it failed (`error`). */
-export type HeldReply = UserMessage & { shells: ShellRun[]; error: string | null }
+export type HeldReply = UserMessage & { shells: ShellRun[]; error: string | null; failedId?: number }
 
 /**
  * A reply held for a session, with another sent while it waits joined on: one reply, both texts as paragraphs, both
@@ -329,6 +329,8 @@ export interface SessionThread {
   /** The app the out-arrow opens it in, or null. */
   opensIn: Provider | null
   resumeCommand: string | null
+  /** A foreground terminal receives relayed text. A background session lets Orbit attach to the native prompt. */
+  claudeTerminal?: 'relay' | 'shared'
   reply: ReplyMode
   /**
    * What waits for this session, shown under its thread in the order it goes, each entry its own (a failed one with

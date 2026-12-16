@@ -1946,6 +1946,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       stopShell: async () => {},
       warmShell: async () => {},
       retryHeld: async () => {},
+      dismissHeld: async () => {},
       reply: async (ref, text, images) => {
         if (ref.type === 'run') {
           await bridge.runs.continue(ref.id, text, images)

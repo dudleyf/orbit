@@ -786,6 +786,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcast,
     onChange: () => {
       broadcast({ kind: 'outside' })
+      // Filed sessions also follow their terminal's attachment state.
+      broadcast({ kind: 'sessions' })
       void heldReplies.sendDue()
     },
     // A Claude rename queued while no process held the session goes out to the holder the read found (renamePush,

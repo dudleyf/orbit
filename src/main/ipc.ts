@@ -56,7 +56,7 @@ import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
@@ -539,10 +539,11 @@ export function registerIpc(
     return supervisor.setModel(runId, model)
   })
   // The supervisor claims the delivery before sending, so "Send again" sends once however many calls arrive.
-  handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown, deliverySeq: unknown) => {
+  handle('orbit:runs:resolveDelivery', async (_e, runId: unknown, action: unknown, deliverySeq: unknown) => {
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
     if (action !== 'resend' && action !== 'dismiss') throw new Error('Invalid delivery action')
     if (deliverySeq !== undefined && !Number.isSafeInteger(deliverySeq)) throw new Error('Invalid delivery')
+    if (action === 'resend') await checkResend(sessions, runId)
     return supervisor.resolveDelivery(runId, action, deliverySeq as number | undefined)
   })
   handle('orbit:runs:markSeen', (_e, runId: string) => {
@@ -1040,6 +1041,10 @@ export function registerIpc(
     const resolved = resolveSession(db, parseSessionRef(ref))
     const own = ownOutsideSession(db, resolved)
     if (own) held?.retry(own.id)
+  })
+  handle('orbit:sessions:dismissHeld', (_e, ref: unknown, row: unknown) => {
+    const own = ownOutsideSession(db, resolveSession(db, parseSessionRef(ref)))
+    if (own && typeof row === 'number') held?.dismiss(own.id, row)
   })
   // A `!` typed in a composer: the terminal's environment is read now, so the command does not wait on the shell profile.
   // A failure is reported by the command that needs it.

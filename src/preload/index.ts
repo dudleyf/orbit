@@ -128,6 +128,7 @@ const orbit: OrbitBridge = {
     openPreview: (ref, preview, https) => ipcRenderer.invoke('orbit:sessions:openPreview', ref, preview, https),
     stopShell: (ref, runId) => ipcRenderer.invoke('orbit:sessions:stopShell', ref, runId),
     warmShell: () => ipcRenderer.invoke('orbit:sessions:warmShell'),
+    dismissHeld: (ref, row) => ipcRenderer.invoke('orbit:sessions:dismissHeld', ref, row),
     retryHeld: (ref) => ipcRenderer.invoke('orbit:sessions:retryHeld', ref),
     rename: (ref, title) => ipcRenderer.invoke('orbit:sessions:rename', ref, title),
     setDone: (runId, done) => ipcRenderer.invoke('orbit:sessions:setDone', runId, done),

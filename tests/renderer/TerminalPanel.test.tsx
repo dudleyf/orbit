@@ -13,6 +13,7 @@ vi.mock('../../src/renderer/terminal/liveTerminals', () => ({
   hideTerminal: () => {},
   fitTerminal: () => {},
   focusTerminal: () => {},
+  reclaimSharedSize: () => {},
 }))
 
 /** A session with a folder, its own per test: which panels are open is kept for the window, across views. */
@@ -28,6 +29,26 @@ async function openOn(row: OutsideRow) {
 }
 
 describe('the thread view terminal panel', () => {
+  it('opens the live Claude prompt from the reply area without sending a peer message', async () => {
+    const row = inFolder()
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': `session:outside:${row.id}` }, outside: [row] })
+    const thread = bridge.sessions.thread
+    vi.spyOn(bridge.sessions, 'thread').mockImplementation(async (...args) => ({
+      ...await thread(...args), provider: 'claude', claudeTerminal: 'shared', resumeCommand: 'claude attach abcdef12',
+      reply: { mode: 'blocked', message: 'Use the shared prompt' },
+    }))
+    const open = vi.spyOn(bridge.terminals, 'open')
+    const reply = vi.spyOn(bridge.sessions, 'reply')
+    render(<App bridge={bridge} />)
+    const join = await screen.findByRole('button', { name: 'Reply in Claude' })
+    expect(screen.getByText('claude attach abcdef12')).toBeVisible()
+    expect(screen.queryByRole('combobox', { name: 'Message' })).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.click(join)
+    await waitFor(() => expect(open).toHaveBeenCalledWith({ type: 'outside', id: row.id }, 'attach', 80, 24))
+    expect(reply).not.toHaveBeenCalled()
+  })
+
   it('opens from the top row and starts the session’s shell, the only choice for a session Orbit does not drive', async () => {
     const bridge = await openOn(inFolder())
     const open = vi.spyOn(bridge.terminals, 'open')

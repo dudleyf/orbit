@@ -1,4 +1,4 @@
-import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
+import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
@@ -313,10 +313,12 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const newSession = useAction()
   // The session's terminal panel, open across leaving the session and coming back; offered once its folder is known.
   const [, redraw] = useReducer((n: number) => n + 1, 0)
-  const terminalOpen = openTerminals.has(key)
+  const shared = data?.claudeTerminal === 'shared'
+  const panelKey = shared ? `attach:${key}` : key
+  const terminalOpen = openTerminals.has(panelKey)
   const setTerminalOpen = (open: boolean) => {
-    if (open) openTerminals.add(key)
-    else openTerminals.delete(key)
+    if (open) openTerminals.add(panelKey)
+    else openTerminals.delete(panelKey)
     redraw()
   }
   const terminalReady = data?.folder != null
@@ -442,7 +444,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
 
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
   // The question the session's last turn ended on, while the composer replies to it (not while it starts a child).
-  const nextStep = child ? undefined : data?.thread?.ask
+  const nextStep = child || shared ? undefined : data?.thread?.ask
   // A link that does not open says why under the thread; each click tries again and clears the last failure.
   const [linkError, setLinkError] = useState<string | null>(null)
   const lastLink = useRef(0)
@@ -642,7 +644,12 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
                         : 'Sending'
               }
             >
-              {held.error && i === 0 && (
+              {held.failedId !== undefined && i === 0 && (
+                <Button hierarchy="ghost" size="xs" onClick={() => void bridge.sessions.dismissHeld(sessionRef, held.failedId!).catch(() => {})}>
+                  Dismiss
+                </Button>
+              )}
+              {held.error && !shared && i === 0 && (
                 <Button hierarchy="ghost" size="xs" onClick={() => void bridge.sessions.retryHeld(sessionRef).catch(() => {})}>
                   Send again
                 </Button>
@@ -663,6 +670,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
             >
               <DeliveryActions
                 canResend={data.delivery.canResend}
+                inTerminal={!!data.claudeTerminal}
                 onResolve={(action) => bridge.runs.resolveDelivery(data.run!.id, action, data.delivery!.seq)}
               />
             </PendingUserMessage>
@@ -715,17 +723,28 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
               </section>
             )}
             {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
-            <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
+            {shared && terminalReady && !child && !terminalOpen && (
+              <HStack gap="gap-sm" align="center" wrap>
+                <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
+                  Reply in Claude
+                </Button>
+                <Text variant="body-sm" tone="tertiary">Both windows share one prompt. Finish typing in one before switching.</Text>
+              </HStack>
+            )}
+            {(!shared || !terminalReady || child || draft?.text || !!draft?.files.length) && (
+              <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
+            )}
           </div>
         </div>
       )}
       {terminalOpen && terminalReady && data && (
         <TerminalPanel
-          key={key}
+          key={panelKey}
+          attach={shared}
           bridge={bridge}
           sessionRef={sessionRef}
           terminalKey={terminalKey(data.run?.id ?? null, sessionRef)}
-          agent={data.run?.nativeRef && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
+          agent={(shared || data.run?.nativeRef) && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
           onHide={() => setTerminalOpen(false)}
         />
       )}
@@ -820,7 +839,12 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
           </>
         )}
       </Text>
-      {command && <ResumeCommand command={command} lead="Resume it in a terminal:" />}
+      {command && (
+        <ResumeCommand
+          command={command}
+          lead={data.claudeTerminal === 'relay' ? 'Copy this first, then exit Claude and run it to share the prompt' : data.claudeTerminal === 'shared' ? 'Join from a terminal' : 'Resume it in a terminal:'}
+        />
+      )}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">
           {error}

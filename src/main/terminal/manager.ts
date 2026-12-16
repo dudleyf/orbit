@@ -184,7 +184,7 @@ export class TerminalManager {
   list(key: string): TerminalInfo[] {
     return [...this.recs.values()]
       .filter((r) => r.info.key === key)
-      .sort((a, b) => (a.info.kind === b.info.kind ? 0 : a.info.kind === 'agent' ? -1 : 1))
+      .sort((a, b) => a.info.kind.localeCompare(b.info.kind))
       .map((r) => ({ ...r.info }))
   }
 
@@ -245,7 +245,7 @@ export class TerminalManager {
     // again. Into an agent's TUI, only a prompt (a bare Enter; Option+Enter or a paste adds a line) starts a turn: its
     // run counts it (agentSubmit), not busyCount.
     if (rec.info.kind !== 'shell') {
-      if (data === '\r') this.events.agentSubmit?.(rec.info.key)
+      if (rec.info.kind === 'agent' && data === '\r') this.events.agentSubmit?.(rec.info.key)
       return
     }
     rec.unconfirmed = true

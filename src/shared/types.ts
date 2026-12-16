@@ -780,6 +780,7 @@ export interface OrbitBridge {
     warmShell(): Promise<void>
     /** Send again on the session's failed held reply: it goes once the session may be replied to, then those behind it. */
     retryHeld(ref: SessionRef): Promise<void>
+    dismissHeld(ref: SessionRef, row: number): Promise<void>
     /**
      * Renames the session (trimmed, 1 to 200 characters) and sends the name on to its provider app. `orbitOnly`: the
      * name stays in Orbit, `why` says why (the app takes no renames, or has no copy of it). Rejects an unknown session,

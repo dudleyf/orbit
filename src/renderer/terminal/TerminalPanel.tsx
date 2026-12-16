@@ -6,7 +6,7 @@ import { TERMINAL_CANCELLED, type TerminalInfo, type TerminalKind } from '../../
 import type { SessionRef } from '../../shared/thread'
 import type { OrbitBridge } from '../../shared/types'
 import { OpenExternal } from '../openExternal'
-import { fitTerminal, focusTerminal, hideTerminal, showTerminal } from './liveTerminals'
+import { fitTerminal, focusTerminal, hideTerminal, reclaimSharedSize, showTerminal } from './liveTerminals'
 import styles from './TerminalPanel.module.css'
 
 /** The panel's height across sessions and launches, as Chad last dragged it. */
@@ -46,6 +46,8 @@ export interface TerminalPanelProps {
   terminalKey: string
   /** The session's agent TUI by name ("Codex"), when it can open one; null offers only the shell. */
   agent: string | null
+  /** Connect to a live Claude job. This panel never starts a replacement CLI. */
+  attach?: boolean
   onHide(): void
 }
 
@@ -54,11 +56,11 @@ export interface TerminalPanelProps {
  * folder, switched in place. Opening the panel starts the chosen terminal when it is not running; a terminal that ended
  * stays on screen with how it ended until it is started again. The top edge drags to resize.
  */
-export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }: TerminalPanelProps) {
+export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, attach, onHide }: TerminalPanelProps) {
   const openUrl = useContext(OpenExternal)
   const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null)
   // Its agent when it has one, else its shell, which stays chosen when an agent becomes available (its first turn).
-  const [chosen, setChosen] = useState<TerminalKind>(() => lastKind.get(terminalKey) ?? (agent ? 'agent' : 'shell'))
+  const [chosen, setChosen] = useState<TerminalKind>(() => attach ? 'attach' : lastKind.get(terminalKey) ?? (agent ? 'agent' : 'shell'))
   /** The kinds this panel started on its own: each once, so one Orbit closed (marked done, worktree removed) stays closed. */
   const started = useRef(new Set<TerminalKind>())
   /**
@@ -119,12 +121,12 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
   // The shown kind starts once the session's terminals are known and it has none, once per panel; after that only Chad
   // starts it again.
   useEffect(() => {
-    lastKind.set(terminalKey, kind)
+    if (!attach) lastKind.set(terminalKey, kind)
     if (terminals === null || opening || error || started.current.has(kind)) return
     // One already running counts as the start: once Orbit closes it, it stays closed here too.
     started.current.add(kind)
     if (!shown) open(kind)
-  }, [terminals, kind, shown, opening, error, open, terminalKey])
+  }, [terminals, kind, shown, opening, error, open, terminalKey, attach])
 
   // The shown terminal's screen moves into this panel and takes the keyboard; it follows the panel's size.
   useEffect(() => {
@@ -134,7 +136,14 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
     if (shown.running) focusTerminal(shown.id)
     const observer = new ResizeObserver(() => fitTerminal(shown.id))
     observer.observe(el)
+    const reclaim = () => reclaimSharedSize(bridge, shown.id)
+    if (shown.running && shown.kind === 'attach') {
+      window.addEventListener('focus', reclaim)
+      el.addEventListener('focusin', reclaim)
+    }
     return () => {
+      window.removeEventListener('focus', reclaim)
+      el.removeEventListener('focusin', reclaim)
       observer.disconnect()
       hideTerminal(shown.id, el)
     }
@@ -183,7 +192,7 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
   // One Orbit closed and let go since this panel started it (the session marked done, its worktree removed).
   const gone = terminals !== null && !shown && !opening && started.current.has(kind)
   const status = gone ? 'Closed' : terminalStatus(shown)
-  const choices = [...(agent ? [{ value: 'agent', label: agent }] : []), { value: 'shell', label: SHELL_LABEL }]
+  const choices = [...(agent ? [{ value: attach ? 'attach' : 'agent', label: agent }] : []), { value: 'shell', label: SHELL_LABEL }]
 
   return (
     <section ref={panel} className={styles.panel} style={{ height: shownHeight }} aria-label="Terminal">
@@ -206,11 +215,11 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
         <Text variant="body-sm" tone={shown?.error || alarm ? 'system-destructive' : 'tertiary'} className={styles.status} role={alarm ? 'alert' : undefined}>
           {error ?? status ?? (opening ? 'Starting…' : '')}
         </Text>
-        {opening === 'agent' && kind === 'agent' && (
+        {opening === kind && kind !== 'shell' && (
           <Button
             hierarchy="ghost"
             size="xs"
-            onClick={() => void bridge.terminals.cancel(sessionRef).catch((err: unknown) => setFailure({ kind: 'agent', message: errorMessage(err) }))}
+            onClick={() => void bridge.terminals.cancel(sessionRef).catch((err: unknown) => setFailure({ kind, message: errorMessage(err) }))}
           >
             Cancel
           </Button>

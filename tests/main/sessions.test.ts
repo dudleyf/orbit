@@ -30,6 +30,7 @@ import { WriterHeldError } from '../../src/main/providers/types'
 import {
   CLAUDE_HANDOFF_BUSY,
   CLAUDE_HANDOFF_TERMINAL,
+  checkResend,
   claudeHandoffRefusal,
   CODEX_COMMAND_HELD,
   CODEX_WRITER_HELD,
@@ -1636,6 +1637,50 @@ describe('replyToSession', () => {
     held.bind(withHeld)
     return { deps: withHeld, held, events }
   }
+
+  it('distinguishes a relayed reply from a shared prompt and refuses stale sends into the latter', async () => {
+    const ref = '01234567-0000-4000-8000-0000000000b9'
+    finished(ref)
+    const id = outsideSession('claude', ref, { startedIn: 'terminal' })
+    const target = { type: 'outside' as const, id }
+    setAppStates(db, 'claude', new Map([[ref, { desktopSessionId: null, lastFocusedAt: null, awaitingPerson: false, parentRef: null, hostRunning: true }]]))
+    expect(await sessionThread(deps, target)).toMatchObject({
+      claudeTerminal: 'relay', resumeCommand: `claude --resume ${ref} --bg`, reply: { message: expect.stringContaining('another session') },
+    })
+    const deliver = vi.fn()
+    const jobId = '01234567'
+    const shared = { ...deps, live: { backgroundJob: () => jobId, holderNow: async () => ({ jobId, deliver }) } }
+    expect(await sessionThread(shared, target)).toMatchObject({
+      claudeTerminal: 'shared', resumeCommand: 'claude attach 01234567', reply: { mode: 'blocked' },
+    })
+    await expect(replyToSession(shared, target, msg('Yes'))).rejects.toThrow(/shared Claude terminal/)
+    const h = holding(shared)
+    h.held.hold(id, msg('Earlier'))
+    await expect(replyToSession(h.deps, target, msg('Yes'))).rejects.toThrow(/shared Claude terminal/)
+    await h.held.sendDue()
+    const failed = h.held.list(id)[0]!
+    expect(failed).toMatchObject({ text: 'Earlier', failedId: expect.any(Number) })
+    h.held.dismiss(id, failed.failedId! + 1)
+    expect(h.held.list(id)).toEqual([failed])
+    h.held.dismiss(id, failed.failedId!)
+    expect(h.held.list(id)).toEqual([])
+    h.held.dispose()
+    // Filing and observing an active turn must not close the attachment.
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(run.id)
+    const filed = { type: 'run' as const, id: run.id }
+    expect(await sessionThread(shared, filed)).toMatchObject({ claudeTerminal: 'shared' })
+    expect(await sessionThread(deps, filed)).toMatchObject({ claudeTerminal: 'relay', resumeCommand: `claude --resume ${ref} --bg` })
+    await expect(checkResend(shared, run.id)).rejects.toThrow(/shared Claude terminal/)
+    const active = holding(shared)
+    active.held.hold(id, msg('Before filing'))
+    await active.held.sendDue()
+    expect(active.held.list(id)[0]).toMatchObject({ failedId: expect.any(Number) })
+    expect(active.events).toContainEqual({ kind: 'thread', key: sessionKey(filed) })
+    active.held.dispose()
+    expect(deliver).not.toHaveBeenCalled()
+    expect(claude.calls).toEqual([])
+  })
 
   it('a Claude session working in background takes a reply into its live process; with none, its jobs died with it', async () => {
     const ref = '00000000-0000-4000-8000-0000000000b9'
