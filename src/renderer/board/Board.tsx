@@ -1,5 +1,5 @@
 import { Text } from '@orbit/design-system'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -32,6 +32,7 @@ export interface BoardProps {
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
+  sessionExtensions?(row: OutsideRow): ReactNode
   /** Shows a card's shift run on the Shifts tab; without it a card shows no shift line. */
   onViewShift?(shiftRunId: string): void
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
@@ -123,6 +124,7 @@ export function Board({
   onSetRowDone = ignore,
   onRenameRow,
   onViewSession = noop,
+  sessionExtensions,
   onViewShift,
   fold,
   order,
@@ -234,6 +236,7 @@ export function Board({
                         onNamed={() => setNaming(null)}
                         board={board}
                         onView={onViewSession}
+                        sessionExtensions={sessionExtensions}
                         onOpen={onOpenOutside}
                         onSetDone={onSetRowDone}
                         dropProps={target.props}
@@ -265,6 +268,7 @@ export function Board({
                       now={now}
                       onView={onViewSession}
                       onViewShift={onViewShift}
+                      sessionExtensions={sessionExtensions}
                       onOpen={onOpenOutside}
                       onSetDone={onSetRowDone}
                       onRename={onRenameRow}

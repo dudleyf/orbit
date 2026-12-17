@@ -8,10 +8,15 @@ import { macOSBlocks } from '../../../src/main/folderGrant'
 import { createBrowser } from '../../../src/main/linear/browse'
 import { preview } from '../../../src/main/linear/context'
 import { projectPreview } from '../../../src/main/linear/projectContext'
-import { LinearAccessError, type LinearReader } from '../../../src/main/linear/reader'
-import { startLinear, startProject } from '../../../src/main/linear/start'
+import { createReader, LinearAccessError, type LinearReader } from '../../../src/main/linear/reader'
+import { invalidatePluginLaunches, startLinear, startProject } from '../../../src/main/linear/start'
 import { runRows } from '../../../src/main/outside/file'
+import { installation, invalidatePluginReview, prepareReview } from '../../../src/main/plugins/review'
+import { PluginStore } from '../../../src/main/store/plugins'
+import { PROJECT_GRANTS } from '../../../src/shared/plugins/manifest'
+import { writeTestProfileTrust } from '../../../scripts/testProfileTrust'
 import { dbPath } from '../../../src/main/paths'
+import * as codexServer from '../../../src/main/providers/codex/appServer'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { startSession, type SessionsDeps } from '../../../src/main/sessions'
 import { openDb } from '../../../src/main/store/db'
@@ -343,4 +348,136 @@ it('opens the actual failed run after provider startup fails, without running it
   expect(getRun(deps.db, runId)?.status).toBe('failed')
   expect(await send()).toEqual(first)
   expect(claude.callsOf('start')).toHaveLength(1)
+})
+
+it('recovers a plugin request once after restart, preserving a manual correction and rejecting erased origins', async () => {
+  const { projectRecords } = await import('../../../src/main/plugins/records')
+  const { publicRef } = await import('../../../src/main/plugins/cards')
+  const source = '101:202:linear-for-orbit'
+  const owner = {}
+  writeTestProfileTrust(join(root, 'connector-trust'))
+  deps.db.prepare('INSERT INTO plugin_installations(plugin_id,state) VALUES(?,?)').run('linear-for-orbit',JSON.stringify({
+    enabled:true, active:{ source:{repositoryId:'101',ownerId:'202',pluginId:'linear-for-orbit'},manifest:{grants:PROJECT_GRANTS},digest:'a'.repeat(64) },
+  }))
+  const draft = {source,approvalRevision:'a'.repeat(64) + ':0',requestId:request.requestId,provider:request.input.provider,model:request.input.model}
+  const prepared = await prepareReview(deps.db, owner, draft, async () => ({kind:'ok',value:reviewed}))
+  expect(prepared.kind).toBe('ok')
+  const deliver = () => startLinear({...deps,pluginOwner:owner,pluginSource:source},reader,request,controller.signal)
+  const [first,retry] = await Promise.all([deliver(),deliver()])
+  expect(first).toMatchObject({kind:'ok',value:{kind:'created'}})
+  expect(retry).toEqual(first)
+  expect(claude.callsOf('start')).toHaveLength(1)
+  const rootRef = publicRef(source,rows()[0]!.cardKey)
+  const correction = {source:'manual',primary:null,directProjectId:randomUUID(),related:[],order:12,revision:1}
+  projectRecords(deps.db,source,scope).save({revision:0,book:{entries:{[rootRef]:correction}}},new Set([rootRef]),new Map())
+  deps.db.close()
+  open()
+  expect(await deliver()).toEqual(first)
+  expect(rows()).toHaveLength(1)
+  expect(projectRecords(deps.db,source,scope).current().book.entries[rootRef]).toEqual(correction)
+  expect(claude.callsOf('start')).toHaveLength(0)
+  new PluginStore(deps.db,join(root,'plugins')).remove('linear-for-orbit')
+  expect(await deliver()).toMatchObject({kind:'denied'})
+  expect(rows()).toHaveLength(1)
+})
+
+it('stops a reviewed Send held during account verification across revoke and reapproval', async () => {
+  const owner = {}
+  const store = new PluginStore(deps.db, join(root, 'plugins'))
+  const source = '101:202:linear-for-orbit'
+  writeTestProfileTrust(join(root, 'connector-trust'))
+  deps.db.prepare('INSERT INTO plugin_installations(plugin_id,state) VALUES(?,?)').run('linear-for-orbit', JSON.stringify({
+    enabled: true, active: { source: { repositoryId: '101', ownerId: '202', pluginId: 'linear-for-orbit' },
+      manifest: { grants: PROJECT_GRANTS }, digest: 'a'.repeat(64) }, approval: { kind: 'signed' },
+  }))
+  const original = store.list()[0]!
+  const approvalRevision = installation(deps.db, source)
+  const { provider, model } = request.input
+  const draft = { source, approvalRevision, requestId: request.requestId, provider, model }
+  expect(await prepareReview(deps.db, owner, draft, async () => ({ kind: 'ok', value: reviewed }))).toMatchObject({ kind: 'ok' })
+
+  const reached = deferred<AbortSignal>()
+  const verified = deferred<{ scope: typeof scope; workspaceSlug: string }>()
+  reader.verify = async (_scope, signal) => {
+    reached.resolve(signal)
+    return verified.promise
+  }
+  const startRun = vi.spyOn(deps.supervisor, 'startRun')
+  const pluginDeps = { ...deps, pluginSource: source, pluginOwner: owner, pluginApprovalRevision: approvalRevision }
+  const pending = startLinear(pluginDeps, reader, request, controller.signal)
+  const signal = await reached.promise
+  store.save({ ...original, approval: { kind: 'revoked' } })
+  invalidatePluginReview(deps.db, source)
+  expect(signal.aborted).toBe(true)
+  store.save(original)
+  verified.resolve({ scope, workspaceSlug: 'example' })
+  expect(await pending).toMatchObject({ kind: 'denied' })
+  expect(await startLinear(pluginDeps, reader, request, controller.signal)).toMatchObject({ kind: 'denied' })
+  expect(startRun).not.toHaveBeenCalled()
+  expect(rows()).toEqual([])
+})
+
+it('cancels a committed receipt lookup when trust is revoked before verifying the user', async () => {
+  const owner = {}
+  const source = '101:202:linear-for-orbit'
+  const store = new PluginStore(deps.db, join(root, 'plugins'))
+  writeTestProfileTrust(join(root, 'connector-trust'))
+  deps.db.prepare('INSERT INTO plugin_installations(plugin_id,state) VALUES(?,?)').run('linear-for-orbit', JSON.stringify({
+    enabled: true, active: {
+      source: { repositoryId: '101', ownerId: '202', pluginId: 'linear-for-orbit' },
+      manifest: { grants: PROJECT_GRANTS }, digest: 'a'.repeat(64),
+    },
+    approval: { kind: 'signed' },
+  }))
+  const original = store.list()[0]!
+  const approvalRevision = installation(deps.db, source)
+  const { requestId, input: { provider, model } } = request
+  await prepareReview(deps.db, owner, { source, approvalRevision, requestId, provider, model },
+    async () => ({ kind: 'ok', value: reviewed }))
+  const pluginDeps = { ...deps, pluginSource: source, pluginOwner: owner, pluginApprovalRevision: approvalRevision }
+  const startRun = vi.spyOn(deps.supervisor, 'startRun')
+  const sent = await startLinear(pluginDeps, reader, request, controller.signal)
+  expect(sent).toMatchObject({ kind: 'ok', value: { kind: 'created' } })
+  expect(startRun).toHaveBeenCalledTimes(1)
+
+  const reachedWorkspace = deferred()
+  const releaseWorkspace = deferred()
+  const calls: string[] = []
+  const rpc: codexServer.Rpc = async (method, params) => {
+    if (method === 'config/read') return { config: { mcp_servers: { linear: {} } } }
+    if (method === 'thread/start') return { thread: { id: 'receipt' } }
+    if (method === 'mcpServerStatus/list') return { data: [{
+      name: 'codex_apps', tools: { 'linear.get_workspace': {}, 'linear.get_user': {} },
+    }] }
+    const { tool } = params as { tool: string }
+    calls.push(tool)
+    if (tool === 'linear.get_workspace') {
+      reachedWorkspace.resolve()
+      await releaseWorkspace.promise
+    }
+    const id = tool === 'linear.get_workspace' ? scope.workspaceId : scope.userId
+    return { content: [{ type: 'text', text: JSON.stringify({ id }) }] }
+  }
+  const close = vi.fn(async () => {})
+  const appServer = vi.spyOn(codexServer, 'openAppServer').mockResolvedValue({ rpc, close, cwd: root })
+  const pending = startLinear(pluginDeps, createReader(async () => '/codex'), request, controller.signal)
+  try {
+    await reachedWorkspace.promise
+    const readSignal = appServer.mock.calls[0]![1]
+    store.save({ ...original, approval: { kind: 'revoked' } })
+    invalidatePluginReview(deps.db, source)
+    invalidatePluginLaunches(deps.db, source)
+    expect(readSignal.aborted).toBe(true)
+    store.save(original)
+    releaseWorkspace.resolve()
+    expect(await pending).toMatchObject({ kind: 'denied' })
+    expect(calls).toEqual(['linear.get_workspace'])
+    expect(close).toHaveBeenCalledOnce()
+    expect(startRun).toHaveBeenCalledTimes(1)
+    expect(rows()).toHaveLength(1)
+  } finally {
+    releaseWorkspace.resolve()
+    await pending
+    appServer.mockRestore()
+  }
 })

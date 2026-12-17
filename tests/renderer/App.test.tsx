@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import shortcut from '../../examples/session-shortcut/manifest.json'
+import { pluginKey, type InstalledPlugin } from '../../src/shared/plugins/install'
+import { ORBIT_PLUGIN_API_VERSION, parseManifest, PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
+import type { ProjectNotice } from '../../src/shared/plugins/projects'
+import type { ChangeEvent } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
@@ -606,4 +611,87 @@ describe('App: Add to a shift from every box', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Shifts' }))
     expect(await main().findByText('Draft the March changelog')).toBeInTheDocument()
   })
+})
+
+it('drops queued Home labels when trust changes and only accepts notices from the current revision', async () => {
+  const row = outsideRow({ id: 'plugin-home-row', title: 'Test Home references' })
+  const fixture = homeBridge()
+  fixture.addOutside(row)
+  const initial = 'a'.repeat(64) + ':1'
+  const approvedAgain = 'a'.repeat(64) + ':3'
+  let installed: InstalledPlugin = {
+    source: { repositoryId: '1', ownerId: '2', pluginId: 'fixture-linear' },
+    publisher: 'fixture', repository: 'fixture/linear', url: 'https://github.com/fixture/linear/releases/tag/v1.0.0',
+    manifest: parseManifest({
+      ...shortcut, id: 'fixture-linear', name: 'Projects fixture', orbitApi: '^1.1.0', grants: PROJECT_GRANTS,
+      contributes: { ...shortcut.contributes, tabs: [{ ...shortcut.contributes.tabs[0]!, label: 'Projects' }] },
+    }, ORBIT_PLUGIN_API_VERSION),
+    trust: { status: 'local', changes: [] }, enabled: true, rollbackVersion: null, hasSavedConnectorData: false,
+    approvalRevision: initial,
+  }
+  const changes = new Set<(event: ChangeEvent) => void>()
+  const notices = new Set<(event: ProjectNotice) => void>()
+  const bridge = {
+    ...fixture,
+    plugins: { ...fixture.plugins, list: vi.fn(async () => [installed]) },
+    pluginSurface: {
+      ...fixture.pluginSurface, open: vi.fn(async () => ({ returnAvailable: false })),
+      onProjects: (cb: (notice: ProjectNotice) => void) => {
+        notices.add(cb)
+        return () => { notices.delete(cb) }
+      },
+    },
+    onChange: (cb: (event: ChangeEvent) => void) => {
+      changes.add(cb)
+      const off = fixture.onChange(cb)
+      return () => { changes.delete(cb); off() }
+    },
+  }
+  await renderHome(bridge)
+  const source = pluginKey(installed.source)
+  const scope = { workspaceId: crypto.randomUUID(), userId: crypto.randomUUID() }
+  const issueId = crypto.randomUUID()
+  const sendLabel = (approvalRevision: string, key: string) => {
+    for (const notice of notices) notice({
+      kind: 'labels', source, approvalRevision, scope, workspaceSlug: 'fixture',
+      labels: [{ cardKey: row.cardKey, issue: {
+        id: issueId, key, title: key, url: 'https://linear.app/fixture/issue/' + key, projectId: null,
+        status: 'Todo', statusType: 'unstarted',
+      } }],
+    })
+  }
+  const projectTab = () => screen.findByRole('tab', { name: 'Projects' })
+  const change = () => { for (const listener of changes) listener({ kind: 'plugins', source }) }
+  const chip = (key: string) => screen.queryByRole('button', { name: new RegExp('Linear ticket ' + key) })
+
+  fireEvent.click(await projectTab())
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    sendLabel(initial, 'OLD-1')
+    change()
+    installed = { ...installed, approvalRevision: approvedAgain }
+    change()
+  })
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(2))
+  await backHome()
+  expect(chip('OLD-1')).not.toBeInTheDocument()
+
+  fireEvent.click(await projectTab())
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(3))
+  await act(async () => {
+    sendLabel(initial, 'OLD-2')
+    for (const notice of notices) notice({
+      kind: 'compose', source, approvalRevision: initial, scope,
+      project: { id: crypto.randomUUID(), key: 'OLD', name: 'Stale project draft' },
+    })
+  })
+  expect(screen.queryByRole('button', { name: 'View context' })).not.toBeInTheDocument()
+  await backHome()
+  expect(chip('OLD-2')).not.toBeInTheDocument()
+
+  fireEvent.click(await projectTab())
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(4))
+  await act(async () => { sendLabel(approvedAgain, 'NEW-1') })
+  await backHome()
+  expect(chip('NEW-1')).toBeVisible()
 })

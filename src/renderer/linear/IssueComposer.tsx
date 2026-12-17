@@ -9,7 +9,7 @@ import { PERMISSION_LABEL } from '../composer/PermissionPicker'
 import { recordSent } from '../composer/promptHistory'
 import { PROVIDER_LABEL } from '../composer/send'
 import { SessionComposer } from '../composer/SessionComposer'
-import { readPreview, useLinearFolder, type IssueDraft, type LinearState } from './useLinearProject'
+import { readPreview, useLinearFolder, usePluginReview, type IssueDraft, type LinearState } from './useLinearProject'
 import styles from './LinearView.module.css'
 
 type Context = { preview?: Preview; moved?: Target; changed?: string[]; error?: string }
@@ -24,8 +24,9 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
   const [context, setContext] = useState<Context>({})
   const [expanded, expand] = useState(false)
   const [attempt, retry] = useState(0)
+  const { review, recipient } = usePluginReview(draft, attempt)
   const row = state.issueAt(target)
-  const removed = state.hasLoaded(target) && !row
+  const removed = !draft.source && state.hasLoaded(target) && !row
   const { preview, moved, changed, error } = context
   const issue = preview?.detail.issue ?? row
   const partial = !!preview?.missing.length
@@ -45,9 +46,10 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
   useLayoutEffect(() => {
     let current = true
     setContext({})
+    if (draft.source && !review) return
     // A send can finish while the composer is closed. Keep the review for any edits that survived it.
     if (!message.text && !message.files.length && !message.extraFolders && !message.reading.count) delete message.reviewed
-    void readPreview(bridge, target).then(result => {
+    void readPreview(bridge, target, review).then(result => {
       if (!current || !isActive()) return
       if (result.kind === 'transient') return setContext({ error: result.message })
       if (result.kind !== 'ok') return accessLost(result)
@@ -59,7 +61,7 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
       setContext({ preview: fresh, changed })
     })
     return () => { current = false }
-  }, [bridge, draft, target, message, attempt, removed, accessLost, isDraftOpen])
+  }, [bridge, draft, target, message, attempt, review, removed, accessLost, isDraftOpen])
 
   // Only the section hashes travel with an unsent draft. Always fetch the body again on return.
   useEffect(() => {
@@ -70,7 +72,9 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
     if (!isActive()) return HELD
     let result
     try {
-      result = await bridge.linear.start(request)
+      result = await (draft.source
+        ? bridge.linear.start(request, { source: draft.source, approvalRevision: draft.approvalRevision })
+        : bridge.linear.start(request))
     } catch {
       // IPC may have lost a committed receipt. Never substitute a new prompt or a new UUID for that send.
       if (!uncertain) state.remember(draft, { kind: 'issue', request, files })
@@ -78,7 +82,7 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
     }
     if (result.kind !== 'ok') {
       if (isActive()) {
-        if (result.kind === 'transient') setContext({ ...context, error: result.message })
+        if (result.kind === 'transient') setContext({ ...(draft.source ? {} : context), error: result.message })
         else accessLost(result)
       }
       return HELD
@@ -86,7 +90,10 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
     if (uncertain) state.received(draft, request.requestId)
     const outcome = result.value
     if (outcome.kind === 'invalid') {
-      if (isActive()) updateDraft(message, { problem: outcome.message })
+      if (isActive()) {
+        updateDraft(message, { problem: outcome.message })
+        if (draft.source) retry(n => n + 1)
+      }
       return HELD
     }
     if (outcome.kind === 'created') {
@@ -165,12 +172,12 @@ export function IssueComposer({ bridge, state, draft }: { bridge: OrbitBridge; s
           kind: 'start', folders, chooseFolder, checkFolder, settings: bridge.settings,
           linear: {
             kind: 'issue',
-            heading, defaultFolder: root.value,
+            heading, recipient, defaultFolder: root.value,
             useAsDefault: root.useAsDefault,
             preview,
           },
           onStart: async input => preview && !uncertain
-            ? send({ requestId: crypto.randomUUID(), review: preview.review, acceptMissing: partial, input })
+            ? send({ requestId: review?.requestId ?? crypto.randomUUID(), review: preview.review, acceptMissing: partial, input })
             : HELD,
         }} />
     </div>

@@ -19,6 +19,7 @@ import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
 import { VoiceSettings } from './VoiceSettings'
 import type { Layout, NavLabels, ThreadWidth } from './views'
+import { PluginSettings } from './plugins/PluginSettings'
 import styles from './Settings.module.css'
 
 const LAYOUTS = [
@@ -50,6 +51,7 @@ const SECTIONS = [
   { value: 'appearance', label: 'Appearance', fill: true },
   { value: 'voice', label: 'Voice' },
   { value: 'export', label: 'Export' },
+  { value: 'plugins', label: 'Plugins', onlyShown: true },
   { value: 'experimental', label: 'Experimental' },
   { value: 'supported', label: 'Supported features' },
   { value: 'releases', label: 'Release notes', onlyShown: true },
@@ -93,6 +95,7 @@ export function SettingsPage({
   storage,
   updates,
   releaseNotes,
+  plugins,
   onInstallUpdate,
   section,
   onSection,
@@ -126,6 +129,7 @@ export function SettingsPage({
   /** The update's state and its changes, for the Updates row. */
   updates: Pick<OrbitBridge, 'updates' | 'onChange'>
   releaseNotes: OrbitBridge['releaseNotes']
+  plugins: Pick<OrbitBridge, 'plugins' | 'onChange'>
   /** Restarts into the downloaded update; a failure shows on the shell's error line. */
   onInstallUpdate(): Promise<void>
   /** The section showing. */
@@ -233,6 +237,8 @@ export function SettingsPage({
         return <VoiceSettings settings={settings} voice={voice} />
       case 'export':
         return <ExportSettings storage={storage} />
+      case 'plugins':
+        return <PluginSettings bridge={plugins} />
       case 'experimental':
         return <ExperimentalSettings settings={settings} />
       case 'supported':

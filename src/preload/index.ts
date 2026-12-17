@@ -6,6 +6,30 @@ import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
+  pluginSurface: {
+    onProjects(cb) {
+      const listener = (_e: unknown, notice: import('../shared/plugins/projects').ProjectNotice) => cb(notice)
+      ipcRenderer.on('orbit:projects', listener)
+      return () => { ipcRenderer.removeListener('orbit:projects', listener) }
+    },
+    open: (id, plugin, theme, session) => ipcRenderer.invoke('orbit:pluginSurface:open', id, plugin, theme, session),
+    openReference: (reference) => ipcRenderer.invoke('orbit:pluginSurface:openReference', reference),
+    layout: (id, bounds) => ipcRenderer.invoke('orbit:pluginSurface:layout', id, bounds),
+    close: (id) => ipcRenderer.invoke('orbit:pluginSurface:close', id),
+    returnToConversation: (id) => ipcRenderer.invoke('orbit:pluginSurface:return', id),
+  },
+  plugins: {
+    list: () => ipcRenderer.invoke('orbit:plugins:list'),
+    inspect: (url, id, useCli) => ipcRenderer.invoke('orbit:plugins:inspect', url, id, useCli),
+    cancel: () => ipcRenderer.invoke('orbit:plugins:cancel'),
+    reviewInstalled: (id) => ipcRenderer.invoke('orbit:plugins:reviewInstalled', id),
+    confirm: (token, mode) => ipcRenderer.invoke('orbit:plugins:confirm', token, mode),
+    revokeTrust: (id) => ipcRenderer.invoke('orbit:plugins:revokeTrust', id),
+    retryTrust: (id) => ipcRenderer.invoke('orbit:plugins:retryTrust', id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('orbit:plugins:enabled', id, enabled),
+    rollback: (id) => ipcRenderer.invoke('orbit:plugins:rollback', id),
+    remove: (id, retain) => ipcRenderer.invoke('orbit:plugins:remove', id, retain),
+  },
   commands: {
     list: (target, refreshPlugins) => ipcRenderer.invoke('orbit:commands:list', target, refreshPlugins),
   },
@@ -165,10 +189,10 @@ const orbit: OrbitBridge = {
     lookup: (scope, number) => ipcRenderer.invoke('orbit:linear:lookup', scope, number),
     issueProjects: (scope, issueIds) => ipcRenderer.invoke('orbit:linear:issueProjects', scope, issueIds),
     issues: (at) => ipcRenderer.invoke('orbit:linear:issues', at),
-    preview: (at) => ipcRenderer.invoke('orbit:linear:preview', at),
-    projectPreview: (at) => ipcRenderer.invoke('orbit:linear:projectPreview', at),
-    start: (request) => ipcRenderer.invoke('orbit:linear:start', request),
-    startProject: (request) => ipcRenderer.invoke('orbit:linear:startProject', request),
+    preview: (at, draft) => ipcRenderer.invoke('orbit:linear:preview', at, ...(draft ? [draft] : [])),
+    projectPreview: (at, draft) => ipcRenderer.invoke('orbit:linear:projectPreview', at, ...(draft ? [draft] : [])),
+    start: (request, access) => ipcRenderer.invoke('orbit:linear:start', request, ...(access ? [access] : [])),
+    startProject: (request, access) => ipcRenderer.invoke('orbit:linear:startProject', request, ...(access ? [access] : [])),
   },
   sites: {
     list: () => ipcRenderer.invoke('orbit:sites:list'),

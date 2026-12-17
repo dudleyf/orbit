@@ -1023,6 +1023,25 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   }
 
   const bridge: FixtureBridge = {
+    pluginSurface: {
+      openReference: async () => {},
+      open: async () => ({ returnAvailable: false }),
+      layout: async () => {},
+      close: async () => {},
+      returnToConversation: async () => null,
+    },
+    plugins: {
+      list: async () => [],
+      inspect: async () => { throw new Error('Plugin releases are unavailable in the browser preview') },
+      reviewInstalled: async () => { throw new Error('No plugin is installed in the browser preview') },
+      cancel: async () => {},
+      confirm: async () => [],
+      revokeTrust: async () => [],
+      retryTrust: async () => [],
+      setEnabled: async () => [],
+      rollback: async () => [],
+      remove: async () => [],
+    },
     fixture: true,
     // Every word as a case-insensitive substring, like the real index; dismissed decisions are left out.
     addOutside: (row) => {

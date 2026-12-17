@@ -11,7 +11,7 @@ import { SessionComposer } from '../composer/SessionComposer'
 import { OpenExternal } from '../openExternal'
 import { useAgents } from '../state/useAgents'
 import { read } from './linkDiscovery'
-import { useLinearFolder, type LinearState, type ProjectDraft } from './useLinearProject'
+import { useLinearFolder, usePluginReview, type LinearState, type ProjectDraft } from './useLinearProject'
 import styles from './LinearView.module.css'
 
 type Failure = Exclude<Read<never>, { kind: 'ok' }>
@@ -43,6 +43,7 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
   const [context, setContext] = useState<Context>({})
   const [expanded, expand] = useState(false)
   const [attempt, retry] = useState(0)
+  const { review, recipient } = usePluginReview(draft, attempt)
   const { changed, error } = context
   // A receipt retry replays the original review. A new preview only applies to a fresh send.
   const preview = uncertain ? undefined : context.preview
@@ -65,9 +66,10 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
   useLayoutEffect(() => {
     let current = true
     setContext({})
+    if (draft.source && !review) return
     // A draft keeps its reviewed revision. Read the body again when reopened.
     if (!message.text && !message.files.length && !message.extraFolders && !message.reading.count) delete message.projectReview
-    void read(bridge.linear.projectPreview(target)).then(result => {
+    void read(review ? bridge.linear.projectPreview(target, review) : bridge.linear.projectPreview(target)).then(result => {
       if (!current || !isActive()) return
       if (result.kind === 'transient') return setContext({ error: result })
       if (result.kind !== 'ok') return accessLost(result)
@@ -81,7 +83,7 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
       setContext({ preview: fresh, changed })
     })
     return () => { current = false }
-  }, [bridge, draft, target, message, attempt, accessLost, isDraftOpen])
+  }, [bridge, draft, target, message, attempt, review, accessLost, isDraftOpen])
 
   useEffect(() => {
     if (preview) message.projectReview = preview.review
@@ -91,7 +93,9 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
     if (!isActive() || !codexAvailable.current) return HELD
     let result: Read<ProjectOutcome>
     try {
-      result = await bridge.linear.startProject(request)
+      result = await (draft.source
+        ? bridge.linear.startProject(request, { source: draft.source, approvalRevision: draft.approvalRevision })
+        : bridge.linear.startProject(request))
     } catch {
       if (!uncertain) state.remember(draft, { kind: 'project', request, files })
       return HELD
@@ -106,7 +110,10 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
     if (uncertain) state.received(draft, request.requestId)
     const outcome = result.value
     if (outcome.kind === 'invalid') {
-      if (isActive()) updateDraft(message, { problem: outcome.message })
+      if (isActive()) {
+        updateDraft(message, { problem: outcome.message })
+        if (draft.source) retry(n => n + 1)
+      }
       return HELD
     }
     if (outcome.kind === 'created') {
@@ -193,9 +200,9 @@ export function ProjectComposer({ bridge, state, draft }: { bridge: OrbitBridge;
       <SessionComposer draft={message} placeholder="What would you like the agent to do?" blocked={blocked}
         mode={{
           kind: 'start', folders, chooseFolder, checkFolder, settings: bridge.settings,
-          linear: { kind: 'project', heading, defaultFolder: root.value, useAsDefault: root.useAsDefault, preview },
+          linear: { kind: 'project', heading, recipient, defaultFolder: root.value, useAsDefault: root.useAsDefault, preview },
           onStart: async input => preview && !uncertain && input.provider === 'codex' && !modelRoute(input.model, input.provider)
-            ? send({ requestId: crypto.randomUUID(), review: preview.review, acceptMissing: !!preview.missing.length, input })
+            ? send({ requestId: review?.requestId ?? crypto.randomUUID(), review: preview.review, acceptMissing: !!preview.missing.length, input })
             : HELD,
         }} />
     </div>

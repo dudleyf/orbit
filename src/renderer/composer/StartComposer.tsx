@@ -48,6 +48,10 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   const sending = action.busy
   useEndSessionVoice()
   const { linear } = mode
+  const recipient = linear?.recipient
+  useLayoutEffect(() => {
+    recipient?.(picks.choice.provider, picks.choice.model)
+  }, [recipient, picks.choice.provider, picks.choice.model])
   const child = linear ? null : mode.child ?? null
   const override = linear && picks.folder !== linear.defaultFolder ? picks.folder : null
   const [how, setHow] = useState<StartHow>('fresh')

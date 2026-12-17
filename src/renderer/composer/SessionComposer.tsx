@@ -60,6 +60,7 @@ export type ComposerMode =
       /** A freeform Linear session has its own default folder and never dispatches commands. */
       linear?: {
         heading(provider: Provider): ReactNode
+        recipient?(provider: Provider, model: string): void
         defaultFolder: string | null
         useAsDefault?(folder: string): void
       } & (

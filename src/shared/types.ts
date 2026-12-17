@@ -1,3 +1,5 @@
+import type { PluginSurfaceBridge } from './plugins/surface'
+import type { PluginAccess, PluginSettingsBridge } from './plugins/install'
 import type { ListHits } from './search'
 import type { ShellRun } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
@@ -86,6 +88,7 @@ export type ChangeEvent =
   | { kind: 'terminals'; key: string; terminals: TerminalInfo[] }
   /** A theme file was added, edited or removed. */
   | { kind: 'themes' }
+  | { kind: 'plugins'; source: string }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
   | { kind: 'board'; rekey?: true }
   | { kind: 'linearLinks' }
@@ -513,8 +516,12 @@ export interface SearchResults extends ListHits {
   error?: string
 }
 
+export type PluginReview = PluginAccess & { requestId: string; provider: Provider; model: string }
+
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
+  plugins: PluginSettingsBridge
+  pluginSurface: PluginSurfaceBridge
   commands: {
     list(target: CommandTarget, refreshPlugins?: boolean): Promise<CommandListing>
   }
@@ -865,10 +872,10 @@ export interface OrbitBridge {
     lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
     issueProjects(scope: Scope, issueIds: string[]): Promise<Read<string[]>>
     issues(at: Selection): Promise<Read<Issue[]>>
-    preview(at: Target): Promise<Read<Preview>>
-    projectPreview(at: Selection): Promise<Read<ProjectPreview>>
-    start(request: Launch): Promise<Read<Outcome>>
-    startProject(request: ProjectLaunch): Promise<Read<ProjectOutcome>>
+    preview(at: Target, draft?: PluginReview): Promise<Read<Preview>>
+    projectPreview(at: Selection, draft?: PluginReview): Promise<Read<ProjectPreview>>
+    start(request: Launch, access?: PluginAccess): Promise<Read<Outcome>>
+    startProject(request: ProjectLaunch, access?: PluginAccess): Promise<Read<ProjectOutcome>>
   }
   /** The Sites tab: the pages Chad's agents published, Claude artifacts and ChatGPT Sites, in one list. */
   sites: {

@@ -829,3 +829,35 @@ CREATE TABLE IF NOT EXISTS shift_items (
 CREATE INDEX IF NOT EXISTS shift_items_group ON shift_items(group_id);
 CREATE INDEX IF NOT EXISTS shift_items_shift_run ON shift_items(shift_run_id);
 CREATE INDEX IF NOT EXISTS shift_items_run ON shift_items(run_id);
+
+-- Host-owned plugin state. The active and rollback references switch together.
+CREATE TABLE IF NOT EXISTS plugin_installations (
+  plugin_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL
+);
+
+-- Records survive updates and disabled periods. The install's removal erases all accounts.
+CREATE TABLE IF NOT EXISTS plugin_records (
+  plugin_id TEXT NOT NULL REFERENCES plugin_installations(plugin_id) ON DELETE CASCADE,
+  source TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
+  revision INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (source, workspace, account)
+);
+CREATE TABLE IF NOT EXISTS plugin_origins (
+  plugin_id TEXT NOT NULL REFERENCES plugin_installations(plugin_id) ON DELETE CASCADE,
+  source TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES linear_session_links(run_id) ON DELETE CASCADE,
+  PRIMARY KEY (source, run_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_erased (source TEXT PRIMARY KEY);
+
+-- Kept on request across uninstall. Restore only after fresh consent to the same GitHub source.
+CREATE TABLE IF NOT EXISTS plugin_retained_records (
+  plugin_id TEXT NOT NULL, source TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
+  revision INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (source, workspace, account)
+);
+CREATE TABLE IF NOT EXISTS plugin_retained_origins (
+  plugin_id TEXT NOT NULL, source TEXT NOT NULL,
+  run_id TEXT NOT NULL REFERENCES linear_session_links(run_id) ON DELETE CASCADE,
+  PRIMARY KEY (source, run_id)
+);

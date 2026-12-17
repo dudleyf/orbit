@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronRight, Link2, Pencil } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { addCosts, costLines, formatUsd } from '../../shared/cost'
+import { OpenExternal } from '../openExternal'
 import { isLinkRoot, scopedIssueKey } from '../../shared/linearLinks'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -97,7 +98,7 @@ function TurnTime({ startedAt }: { startedAt: string }) {
 }
 
 export type CardLinks = Pick<LinearLinks, 'book' | 'issues' | 'projectNames' | 'openLinks'> &
-  Partial<Pick<LinearLinks, 'homeIssues' | 'workspaceSlug'>>
+  Partial<Pick<LinearLinks, 'homeIssues' | 'workspaceSlug'>> & { openReference?(issue: import('../../shared/linear').IssueMatch): void }
 
 function directProjectName(row: OutsideRow, links?: CardLinks) {
   const id = links?.book.entries[row.cardKey]?.directProjectId
@@ -114,11 +115,13 @@ function sessionHeading(row: OutsideRow, line: string, links?: CardLinks, underI
   const duplicate = issue && created.get(issue.key)
   const sameWorkspace = duplicate?.url && scopedIssueKey(duplicate.url, links?.workspaceSlug ?? null) === issue?.key
   const primary = issue && issue.key !== underIssueKey ? ticketForIssue(issue, sameWorkspace ? duplicate : undefined) : undefined
-  const otherTickets = [...created.values()].filter(ticket => ticket.id !== underIssueKey && ticket.id !== primary?.id)
+  const otherTickets = [...created.values()].filter(ticket => ticket.id !== underIssueKey && !(ticket.id === primary?.id && (sameWorkspace || !links?.openReference)))
   const secondary = prefix && prefix !== underIssueKey && prefix !== primary?.id && !created.has(prefix) ? prefix : undefined
   const reference = primary || otherTickets.length || secondary ? (
     <span className={styles.references}>
-      {primary && <TicketChip tickets={[primary]} variant="reference" />}
+      {primary && (issue && links?.openReference
+        ? <OpenExternal.Provider value={() => links.openReference?.(issue)}><TicketChip tickets={[primary]} variant="reference" /></OpenExternal.Provider>
+        : <TicketChip tickets={[primary]} variant="reference" />)}
       {secondary && <Text as="span" variant="body-xs" tone="secondary">{secondary}</Text>}
       {primary && issue?.projectId === null && <Text as="span" variant="body-xs" tone="secondary">{' · No project'}</Text>}
       <TicketChip tickets={otherTickets} variant="reference" />
@@ -182,6 +185,7 @@ export interface SessionCardProps {
   onView(row: OutsideRow): void
   /** Shows its shift (row.shift) on the Shifts tab; without it the card shows no shift line. */
   onViewShift?(shiftRunId: string): void
+  sessionExtensions?(row: OutsideRow): ReactNode
   /** Opens it in the app it lives in (when it has one). */
   onOpen?(id: string): Promise<unknown>
   /** Marks it done, or not done. */
@@ -233,6 +237,7 @@ export function SessionCard({
   now,
   onView,
   onViewShift,
+  sessionExtensions,
   onOpen,
   onSetDone,
   onRename,
@@ -343,6 +348,7 @@ export function SessionCard({
           </HoverTooltip>
         )}
       </div>
+      {sessionExtensions?.(row)}
       {detail && <Text variant="body-sm" tone="secondary">{detail}</Text>}
       {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
       {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}
@@ -380,6 +386,7 @@ export function SessionCard({
             now={now}
             busy={busy}
             onView={onView}
+            sessionExtensions={sessionExtensions}
             onOpen={onOpen && ((id) => void run(() => onOpen(id)))}
             onSetDone={onSetDone && ((side, sideDone) => void run(() => onSetDone(side, sideDone)))}
           />
@@ -489,6 +496,7 @@ export function SideRows({
   onView,
   onOpen,
   onSetDone,
+  sessionExtensions,
 }: {
   rows: SessionFamily['children']
   underIssueKey?: string
@@ -497,6 +505,7 @@ export function SideRows({
   onView(row: OutsideRow): void
   onOpen?(id: string): void
   onSetDone?(row: OutsideRow, done: boolean): void
+  sessionExtensions?(row: OutsideRow): ReactNode
 }) {
   return rows.map(({ row, placement }) => (
     <SessionRow
@@ -509,6 +518,7 @@ export function SideRows({
       busy={busy}
       onView={onView}
       onOpen={onOpen}
+      below={sessionExtensions?.(row)}
       // The dot is never done (sessionPlacement): a dot row shows no check, as its own card does not.
       actions={
         onSetDone &&

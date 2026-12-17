@@ -23,7 +23,7 @@ export interface LinearReader {
 
 const ISSUE_FIELDS = ['id', 'uuid', 'title', 'projectId', 'parentId', 'url', 'status', 'statusType', 'archivedAt']
 const MATCH_FIELDS = ['id', 'uuid', 'title', 'projectId', 'url', 'status', 'statusType', 'archivedAt']
-type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.get_project' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
+export type Tool = 'linear.get_workspace' | 'linear.get_user' | 'linear.list_projects' | 'linear.get_project' | 'linear.list_issues' | 'linear.get_issue' | 'linear.list_comments'
 type Call = (tool: Tool, args: Row) => Promise<Row>
 
 // Even setup failures can contain private stderr. Translate transport errors before exposing them to the view.
@@ -37,22 +37,28 @@ async function transport<T>(signal: AbortSignal, run: () => Promise<T>): Promise
   }
 }
 
-async function connect(rpc: Rpc, cwd: string, signal: AbortSignal): Promise<Call> {
+export async function connectLinear(rpc: Rpc, cwd: string, signal: AbortSignal) {
   const names = await configuredMcpServers(rpc)
   const threadId = await startEphemeralThread(rpc, cwd, Object.fromEntries(names.map(name => [name, false])))
-  const status = await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }) as ListMcpServerStatusResponse
-  const server = status.data.find(s => s.name === CODEX_APPS_SERVER)
-  if (server?.authStatus === 'notLoggedIn' || server?.runtimeStatus === 'authenticationRequired') {
-    throw new LinearAccessError('denied', 'Sign in to ChatGPT in Codex to use Linear.')
-  }
-  if (server?.toolsError) throw parse.readError(server.toolsError)
-  return async (tool, args) => {
+  async function catalog() {
     signal.throwIfAborted()
-    if (!server?.tools?.[tool]) throw new LinearAccessError('unavailable', 'Connect Linear in Codex to use this view.')
+    const status = await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }) as ListMcpServerStatusResponse
+    const server = status.data.find(s => s.name === CODEX_APPS_SERVER)
+    if (server?.authStatus === 'notLoggedIn' || server?.runtimeStatus === 'authenticationRequired') {
+      throw new LinearAccessError('denied', 'Sign in to ChatGPT in Codex to use Linear.')
+    }
+    if (server?.toolsError) throw parse.readError(server.toolsError)
+    return server?.tools
+  }
+  const tools = await catalog()
+  const call: Call = async (tool, args) => {
+    signal.throwIfAborted()
+    if (!tools?.[tool]) throw new LinearAccessError('unavailable', 'Connect Linear in Codex to use this view.')
     const answer = await transport(signal, () => rpc('mcpServer/tool/call', { threadId, server: CODEX_APPS_SERVER, tool, arguments: args }))
     signal.throwIfAborted()
     return parse.result(answer)
   }
+  return { call, tools, catalog }
 }
 
 export function createReader(binary: () => Promise<string | null>): LinearReader {
@@ -62,7 +68,7 @@ export function createReader(binary: () => Promise<string | null>): LinearReader
     if (!bin) throw new LinearAccessError('unavailable', 'Install Codex and connect Linear to use this view.')
     const server = await transport(signal, () => openAppServer(bin, signal, 'Orbit only reads Linear'))
     try {
-      const call = await transport(signal, () => connect(server.rpc, server.cwd, signal))
+      const { call } = await transport(signal, () => connectLinear(server.rpc, server.cwd, signal))
       const workspace = await call('linear.get_workspace', {})
       const scope = {
         workspaceId: parse.identity(workspace),

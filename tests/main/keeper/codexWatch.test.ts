@@ -151,7 +151,8 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     expect(logs).toEqual(expect.arrayContaining([expect.stringMatching(/not reading the titles: .* goes through a symlink/)]))
     // A looser file is no better.
     rmSync(codexWatchTitlesPath())
-    writeFileSync(codexWatchTitlesPath(), JSON.stringify({ 't-a': 'Loose title' }), { mode: 0o644 })
+    writeFileSync(codexWatchTitlesPath(), JSON.stringify({ 't-a': 'Loose title' }))
+    chmodSync(codexWatchTitlesPath(), 0o644) // A restrictive umask can turn 0644 into 0600 at creation.
     expect(readCodexWatchTitles()).toEqual({})
     // Orbit's own write puts a trusted one back.
     writeCodexWatchTitles({ 't-a': 'Fix login' })

@@ -4,7 +4,8 @@ import { isRecord, isUuid } from '../../shared/guards'
 import type { Catalog, Issue, IssueMatch, Launch, Preview, Project, ProjectLaunch, ProjectReview, Read, Review, Scope, Selection, Target } from '../../shared/linear'
 import type { TreeView } from '../../shared/linearTree'
 import { accountKey, pinnedProjects, stored } from '../../shared/linearStack'
-import type { BoardLayout, OrbitBridge, OutsideRow } from '../../shared/types'
+import type { PluginAccess } from '../../shared/plugins/install'
+import type { BoardLayout, OrbitBridge, OutsideRow, PluginReview, Provider } from '../../shared/types'
 import { draftFor, useDrafts, type Draft } from '../composer/drafts'
 import { keep } from '../state/useOrbit'
 import { useSettingsChoice } from '../state/useSettingsChoice'
@@ -16,8 +17,10 @@ import { useStackScroll } from './stackScroll'
 import { projectPagesAccountChanged, useProjectPages, type ProjectPage } from './useProjectPages'
 
 type Failure = Exclude<Read<never>, { kind: 'ok' }>
-export type IssueDraft = { kind: 'issue'; key: string; target: Target; launcher: Target; issue: IssueMatch; message: Draft & { reviewed?: Review['hashes'] } }
-export type ProjectDraft = { kind: 'project'; key: string; target: Selection; message: Draft & { projectReview?: ProjectReview } }
+type DraftAccess = PluginAccess | { source?: undefined; approvalRevision?: undefined }
+
+export type IssueDraft = DraftAccess & { kind: 'issue'; key: string; target: Target; launcher: Target; issue: IssueMatch; message: Draft & { reviewed?: Review['hashes'] } }
+export type ProjectDraft = DraftAccess & { kind: 'project'; key: string; target: Selection; message: Draft & { projectReview?: ProjectReview } }
 type LinearDraft = IssueDraft | ProjectDraft
 type Uncertain = { files: Draft['files'] } & ({ kind: 'issue'; request: Launch } | { kind: 'project'; request: ProjectLaunch })
 type SectionView = Omit<TreeView, 'all' | 'query' | 'matchingIssues' | 'includeUnmatched'> & { expandedHistory: Set<string>; projectSessionsOpen: boolean; open: boolean }
@@ -45,6 +48,8 @@ export interface LinearState extends Snapshot {
   toggleFilter(name: 'mine' | 'working'): void
   refresh(): void
   inspect(target: Target): void
+  invalidatePluginDrafts(source: string): void
+  preparePluginDraft(request: Extract<import('../../shared/plugins/projects').ProjectNotice,{kind:'compose'}>): void
   openDraft(target: Target): void
   openProjectDraft(target: Selection): void
   followIssue(draft: IssueDraft, target: Target): void
@@ -87,8 +92,17 @@ function preferences(raw: string | null): SectionView {
     projectSessionsOpen: projectSessionsOpen !== false, open: open !== false }
 }
 
-export async function readPreview(bridge: OrbitBridge, at: Target): Promise<Read<Preview>> {
-  const result = await read(bridge.linear.preview(at))
+export function usePluginReview(draft: LinearDraft, attempt: number) {
+  const [choice, setChoice] = useState<{ provider: Provider; model: string }>()
+  const recipient = useCallback((provider: Provider, model: string) => setChoice({ provider, model }), [])
+  const review = useMemo(() => draft.source && choice
+    ? { source: draft.source, approvalRevision: draft.approvalRevision, requestId: crypto.randomUUID(), ...choice }
+    : undefined, [draft, choice, attempt])
+  return { recipient: draft.source ? recipient : undefined, review }
+}
+
+export async function readPreview(bridge: OrbitBridge, at: Target, draft?: PluginReview): Promise<Read<Preview>> {
+  const result = await read(draft ? bridge.linear.preview(at, draft) : bridge.linear.preview(at))
   if (result.kind !== 'ok') return result
   const { target } = result.value.review
   const { issue, project } = result.value.detail
@@ -135,6 +149,18 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
   const open = useRef<LinearDraft | null>(null)
   const isDraftOpen = useCallback((draft: LinearDraft) => open.current === draft, [])
   const [uncertain, setUncertain] = useState<Record<string, Uncertain>>({})
+  const invalidatePluginDrafts = useCallback((source: string) => {
+    const prefix = source + '.'
+    for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key)
+    setUncertain(old => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))))
+    if (open.current?.source === source) {
+      open.current = null
+      set(old => ({ ...old, draft: null }))
+    }
+  }, [drafts])
+  useEffect(() => bridge.onChange(event => {
+    if (event.kind === 'plugins') invalidatePluginDrafts(event.source)
+  }), [bridge, invalidatePluginDrafts])
   const [settingsError, setSettingsError] = useState(false)
   const lookup = useCallback((scope: Scope, number: string) => read(bridge.linear.lookup(scope, number)), [bridge])
   const catalogRef = useRef<Catalog | null>(null)
@@ -498,6 +524,17 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
       setIdentity(next)
       save(account + '.' + name, String(next[name]))
     },
+    invalidatePluginDrafts,
+    preparePluginDraft: ({source,approvalRevision,scope,issue,project}) => {
+      if (open.current?.source) return
+      const at = { ...scope, projectId: project.id }
+      const key = source + '.' + approvalRevision + '.' + accountKey(scope) + '.' + (issue?.id ?? project.id)
+      const message = draftFor(drafts, key)
+      if (issue) {
+        const target = { ...at, issueId:issue.id }
+        showDraft({kind:'issue', source, approvalRevision, key, target, launcher:target, issue, message})
+      } else showDraft({kind:'project', source, approvalRevision, key, target:at, message})
+    },
     openDraft: at => {
       const issue = issueAt(at)
       if (!canOpen(at) || !issue) return
@@ -513,6 +550,11 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     followIssue: async (draft, at) => {
       if (!isDraftOpen(draft) || accountKey(draft.target) !== accountKey(at)
         || draft.target.issueId !== at.issueId || draft.target.projectId === at.projectId) return
+      if (draft.source) {
+        // The new composer verifies the moved destination with a new, source-bound review.
+        showDraft({ ...draft, target: at, issue: { ...draft.issue, projectId: at.projectId } })
+        return
+      }
       const request = generation.current
       const result = await read(bridge.linear.catalog())
       if (!isDraftOpen(draft) || generation.current !== request) return
@@ -534,10 +576,13 @@ export function useLinearProject(bridge: OrbitBridge, visible: boolean, readingT
     closeDraft: draft => {
       if (!isDraftOpen(draft)) return
       showDraft(null)
-      restoreLauncher(draft.kind === 'issue' ? draft.launcher : draft.target)
+      if (!draft.source) restoreLauncher(draft.kind === 'issue' ? draft.launcher : draft.target)
     },
     uncertain: state.draft ? uncertain[state.draft.key] : undefined,
-    remember: ({ key }, launch) => setUncertain(old => old[key] ? old : { ...old, [key]: launch }),
+    remember: ({ key, source }, launch) => {
+      if (source && !drafts.has(key)) return
+      setUncertain(old => old[key] ? old : { ...old, [key]: launch })
+    },
     received: ({ key }, requestId) => setUncertain(old => {
       if (old[key]?.request.requestId !== requestId) return old
       const next = { ...old }

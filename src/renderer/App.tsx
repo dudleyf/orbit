@@ -1,5 +1,10 @@
 import { Button, Tag, Text } from '@orbit/design-system'
 import { Settings as SettingsIcon } from 'lucide-react'
+import { pluginKey, type InstalledPlugin } from '../shared/plugins/install'
+import type { SessionRef } from '../shared/thread'
+import { homeReferences, matchesPluginAccess, mergeReferences, type References } from './plugins/homeReferences'
+import { PluginSurface } from './plugins/PluginSurface'
+import { SessionExtensions } from './plugins/SessionExtensions'
 import { isProvider, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { HostFilter, useHostFilter } from './board/HostFilter'
@@ -289,6 +294,66 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   useEffect(() => setSettingsSection(null), [shownKey])
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
   const covered = settingsOpen || asking
+  const [references,setReferences] = useState<References | null>(null)
+  const liveReferences = useRef(references)
+  liveReferences.current = references
+  useEffect(() => {
+    if (!references) return
+    const expiry = setTimeout(() => setReferences(null), 300_000)
+    return () => clearTimeout(expiry)
+  },[references])
+  // Drop the event's source immediately, while the refreshed list and cleared labels wait for the next render.
+  const approvalRevisions = useRef(new Map<string, string>())
+  const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null)
+  const [shortcut, setShortcut] = useState<{ plugin: string; version: string; session: SessionRef } | null>(null)
+  useEffect(() => {
+    let active = true
+    let revision = 0
+    const read = () => {
+      const current = ++revision
+      void bridge.plugins.list().then((list) => {
+        if (!active || current !== revision) return
+        const available = list.filter(plugin => plugin.enabled &&
+          (!plugin.manifest.grants || plugin.trust?.status === 'local' || plugin.trust?.status === 'signed'))
+        approvalRevisions.current = new Map(available.flatMap(plugin => plugin.approvalRevision
+          ? [[pluginKey(plugin.source), plugin.approvalRevision]] : []))
+        setPlugins(available)
+      }).catch(() => {
+        if (active && current === revision) {
+          approvalRevisions.current.clear()
+          setPlugins([])
+        }
+      })
+    }
+    const unsubscribe = bridge.onChange(event => {
+      if (event.kind !== 'plugins') return
+      approvalRevisions.current.delete(event.source)
+      if (liveReferences.current?.source === event.source) liveReferences.current = null
+      setReferences(old => old?.source === event.source ? null : old)
+      setShortcut(old => old?.plugin === event.source ? null : old)
+      read()
+    })
+    read()
+    return () => { active = false; unsubscribe() }
+  }, [bridge])
+  const selectedPlugin = view.kind === 'plugin' ? plugins?.find((plugin) => pluginKey(plugin.source) === view.plugin) : undefined
+  const returnHome = useCallback(() => {
+    void orbit.select(BOARD).then(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('[aria-label="Navigation"] [role="tab"][aria-selected="true"]')?.focus()
+    }))
+  }, [orbit.select])
+  useEffect(() => {
+    if (view.kind === 'plugin' && plugins && !selectedPlugin && !covered) returnHome()
+  }, [view.kind, plugins, selectedPlugin, covered, returnHome])
+  useEffect(() => {
+    if (view.kind !== 'plugin' || covered) setShortcut(null)
+  }, [view.kind, covered])
+  const openShortcut = (plugin: InstalledPlugin, row: OutsideRow) => {
+    const key = pluginKey(plugin.source)
+    setShortcut({ plugin: key, version: plugin.manifest.version, session: { type: row.kind, id: row.id } })
+    void orbit.select({ kind: 'plugin', plugin: key })
+  }
+
   // Back and Escape hand focus back to the gear, which the page's controls held.
   const gearRef = useRef<HTMLButtonElement>(null)
   const closeSettings = useCallback(() => {
@@ -342,11 +407,33 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     if (openedFrom && !origin) setOpenedFrom(null)
   }, [openedFrom, origin])
   const fromLinear = origin?.kind === 'linear'
+  const projectPlugin = plugins?.find(p => p.manifest.grants)
+  const otherPlugins = plugins?.filter(p => p !== projectPlugin)
   const openShiftSession = (shiftRunId: string, runId: string) => {
     setOpenedFrom({ destination: shiftRunView(shiftRunId), sessionId: runId })
     void orbit.viewSession({ type: 'run', id: runId })
   }
   const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear, boardRows, orbit.boardLayout, now)
+  useEffect(() => bridge.pluginSurface?.onProjects?.(notice => {
+    if (covered || !matchesPluginAccess(selectedPlugin, notice) ||
+        approvalRevisions.current.get(notice.source) !== notice.approvalRevision) return
+    if (notice.kind === 'open') {
+      setOpenedFrom({destination:view,sessionId:notice.session.id,retained:notice.retained})
+      void orbit.viewSession(notice.session)
+    } else if (notice.kind === 'close') returnHome()
+    else if (notice.kind === 'compose') linear.preparePluginDraft(notice)
+    else if (notice.kind === 'labels') setReferences(previous => mergeReferences(previous, notice))
+    else if (notice.kind === 'revoked') {
+      if (liveReferences.current?.source === notice.source) liveReferences.current = null
+      setReferences(old => old?.source === notice.source ? null : old)
+      linear.invalidatePluginDrafts(notice.source)
+    }
+  }), [bridge, selectedPlugin, covered, view, orbit, returnHome, linear])
+  useEffect(() => {
+    if (linear.draft?.source && (covered || !matchesPluginAccess(selectedPlugin, linear.draft))) {
+      linear.closeDraft(linear.draft)
+    }
+  }, [selectedPlugin,covered,linear])
   const openLinearSession = (row: OutsideRow, card?: SessionFamily) => {
     const retained = card ? familyMembers(card).filter(m => !sessionPlacement(m.row, now)).map(m => m.row.cardKey) : []
     setOpenedFrom({ destination: LINEAR, sessionId: row.id, retained })
@@ -427,7 +514,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           <div className={styles.strip} {...inertWhen(asking)}>
             <NavTabs
               // Keep Linear selected while reading a session opened from its project.
-              view={settingsOpen ? null : fromLinear ? LINEAR : view.kind === 'session' ? BOARD : view}
+              view={settingsOpen ? null : fromLinear ? LINEAR : origin?.kind === 'plugin' ? origin : view.kind === 'session' ? BOARD : view}
+              plugins={plugins?.map((plugin) => ({ key: pluginKey(plugin.source), label: plugin.manifest.contributes.tabs[0].label, projects: !!plugin.manifest.grants }))}
               forYouCount={forYouCount}
               agentsCount={agentsCount}
               layout={layout}
@@ -437,6 +525,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               onRailLabels={orbit.setRailLabels}
               onSelect={(next) => {
                 setSettingsSection(null)
+                setShortcut(null)
                 void orbit.select(next)
               }}
               controls={controls}
@@ -508,12 +597,40 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         {waitingFor}
                       </Text>
                     )
+                  ) : view.kind === 'plugin' ? (
+                    selectedPlugin && !covered && (
+                      <div className={styles.boardView}>
+                      <div style={{flex:1,minHeight:0}}>
+                      <PluginSurface
+                        key={view.plugin + ':' + selectedPlugin.manifest.version + ':' + (selectedPlugin.approvalRevision ?? '')}
+                        api={bridge.pluginSurface}
+                        plugin={view.plugin}
+                        label={selectedPlugin.manifest.name}
+                        session={shortcut?.plugin === view.plugin && shortcut.version === selectedPlugin.manifest.version ? shortcut.session : undefined}
+                        onReturn={(ref) => {
+                          setShortcut(null)
+                          if (ref) void orbit.viewSession(ref)
+                          else returnHome()
+                        }}
+                      />
+                      </div>
+                      {linear.draft?.source === view.plugin && matchesPluginAccess(selectedPlugin, linear.draft) && (
+                        <div className={styles.dock}>
+                          <div className={styles.measure}>
+                            {linear.draft.kind === 'project'
+                              ? <ProjectComposer key={linear.draft.key} bridge={bridge} state={linear} draft={linear.draft} />
+                              : <IssueComposer key={linear.draft.key} bridge={bridge} state={linear} draft={linear.draft} />}
+                          </div>
+                        </div>
+                      )}
+                      </div>
+                    )
                   ) : view.kind === 'linear' ? (
                     <div className={styles.boardView}>
                       <div className={styles.boardScroll}>
                         <LinearView state={linear} now={now} onView={openLinearSession} />
                       </div>
-                      {linear.draft && (
+                      {linear.draft && !linear.draft.source && (
                         <div className={styles.dock}>
                           <div className={styles.measure}>
                             {linear.draft.kind === 'project'
@@ -644,7 +761,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             }}
                             wideDefault={orbit.threadWidth === 'wide'}
                             onBack={() => void orbit.select(origin ?? BOARD)}
-                            backTo={fromLinear ? 'Linear' : origin ? 'Shift' : 'Home'}
+                            backTo={fromLinear ? 'Linear' : origin?.kind === 'plugin' ? 'Projects' : origin ? 'Shift' : 'Home'}
                             onShow={(ref) => {
                               // A continued conversation can acquire a new run ID while keeping its return destination.
                               if (origin) setOpenedFrom({ destination: origin, sessionId: ref.id, retained })
@@ -689,12 +806,17 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
                         families={families}
-                        links={linear.links}
+                        links={projectPlugin ? homeReferences(bridge,projectPlugin,references,
+                          () => liveReferences.current === references &&
+                            approvalRevisions.current.get(pluginKey(projectPlugin.source)) === projectPlugin.approvalRevision,
+                          () => setReferences(null), row => openShortcut(projectPlugin,row)) : linear.links}
                         now={now}
                         onOpenOutside={orbit.openOutside}
                         onSetRowDone={orbit.setRowDone}
                         onRenameRow={orbit.renameRow}
                         onViewSession={viewRow}
+                        sessionExtensions={otherPlugins?.length ? (row) =>
+                          <SessionExtensions plugins={otherPlugins} row={row} onOpen={openShortcut} /> : undefined}
                         onViewShift={viewShift}
                         fold={previousFold}
                         order={boardOrder}
@@ -738,6 +860,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     storage={bridge.storage}
                     updates={bridge}
                     releaseNotes={bridge.releaseNotes}
+                    plugins={bridge}
                     onInstallUpdate={orbit.installUpdate}
                     section={settingsSection}
                     onSection={setSettingsSection}

@@ -1,6 +1,17 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash, type Hash } from 'node:crypto'
 import type { Thread } from './protocol/v2/Thread'
 import type { ThreadListParams } from './protocol/v2/ThreadListParams'
 import type { ThreadListResponse } from './protocol/v2/ThreadListResponse'
+
+// Scope page evidence to a single host review, even when unrelated reads run concurrently.
+// Opaque cursors may rotate. Bind the ordered approved rows and every continuation boundary.
+const evidence = new AsyncLocalStorage<Hash>()
+export async function capturePages<T>(read: () => Promise<T>) {
+  const hash = createHash('sha256')
+  const result = await evidence.run(hash, read)
+  return { result, pages: hash.digest('hex') }
+}
 
 /** One page of an app-server list: its items and the cursor of the next page, empty or null after the last. */
 export interface Page<T> {
@@ -19,6 +30,7 @@ export async function allPages<T>(what: string, page: (cursor: string | null) =>
   let cursor: string | null = null
   do {
     const next: Page<T> = await page(cursor)
+    evidence.getStore()?.update(JSON.stringify([what, next.data, !!next.nextCursor]))
     for (const item of next.data) items.push(item)
     cursor = next.nextCursor || null
     if (cursor !== null && followed.has(cursor)) throw new Error(`the codex app-server repeated a page of ${what}`)

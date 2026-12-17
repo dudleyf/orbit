@@ -1,0 +1,26 @@
+{
+  "id": "composer-sample",
+  "name": "Composer sample",
+  "version": "1.0.0",
+  "orbitApi": "^1.1.0",
+  "view": "view.js",
+  "grants": [
+    "sessions.cardData",
+    "sessions.interactive",
+    "connectors.read:codex-reads"
+  ],
+  "contributes": {
+    "tabs": [
+      {
+        "id": "projects",
+        "label": "Projects"
+      }
+    ],
+    "home.sessionActions": [
+      {
+        "id": "draft",
+        "label": "Review custom draft"
+      }
+    ]
+  }
+}
