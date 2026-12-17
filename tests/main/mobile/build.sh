@@ -21,5 +21,15 @@ go test -c -tags ts_omit_portmapper,ts_omit_captiveportal -o "$out/gateway" "$he
 common=(-swift-version 6 -parse-as-library -I "$out/include" swift/Sources/TailcatKit/*.swift "$here/Phone.swift" -framework CoreFoundation -framework Security -lresolv)
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$out/mac.a" "$here/Driver.swift" -o "$out/phone"
 make -s -C swift ios
-xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 "${common[@]}" "$here/Demo.swift" swift/build/libtailcat_ios.a -o "$out/phone-ios"
+common+=("$here/Conversation.swift")
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/Demo.swift" "$out/mac.a" -o "$out/companion"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/Device.swift" "$out/mac.a" -o "$out/device"
+xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$here/Pairing.swift" -o "$out/pairing"
+app="$out/iPhone"
+mkdir -p "$app/Sources" "$app/OrbitMobile.xcodeproj"
+cp "$here/project.pbxproj" "$app/OrbitMobile.xcodeproj/"
+cp "$here"/{Device,Conversation,Phone}.swift swift/Sources/TailcatKit/*.swift "$app/Sources/"
+cp -R "$out/include" "$app/"
+cp swift/build/libtailcat_ios.a LICENSE "$app/"
+xcodebuild -project "$app/OrbitMobile.xcodeproj" -scheme OrbitMobile -destination 'generic/platform=iOS' \
+  -derivedDataPath "$out/DerivedData" CODE_SIGNING_ALLOWED=NO build

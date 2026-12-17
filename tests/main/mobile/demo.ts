@@ -1,3 +1,4 @@
+import { device } from './device'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,4 +43,6 @@ async function demo() {
     host.dispose()
   }
 }
-void demo()
+if (process.argv.includes('--device')) {
+  void device(process.env.ORBIT_PILOT_RELAY, process.argv.includes('--verify'))
+} else void demo()

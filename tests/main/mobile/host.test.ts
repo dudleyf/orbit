@@ -38,3 +38,20 @@ it('accepts only a confirmed peer and one scoped reply, and rejects stale decisi
     h.dispose()
   }
 })
+
+it('keeps the latest four turns aligned while an approval is open', async () => {
+  const h = await pilot()
+  try {
+    await h.handle('phone', { action: 'pair', text: h.invite() })
+    expect(h.confirm('phone')).toBe(true)
+    const { session } = h.snapshot()
+    for (let i = 1; i <= 5; i++) {
+      await h.handle('phone', { session, action: 'reply', id: 'send' + i, text: 'Message ' + i })
+      const { messages, generation } = h.snapshot()
+      expect(messages.length % 2).toBe(1)
+      if (i === 5) expect(messages[0]).toBe('Message 2')
+      await h.handle('phone', { session, action: 'deny', generation, id: 'deny' + i })
+    }
+    expect(h.snapshot().messages).toHaveLength(8)
+  } finally { h.dispose() }
+})

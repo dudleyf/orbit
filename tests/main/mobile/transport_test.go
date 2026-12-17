@@ -8,18 +8,24 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/tailscale/tailcat"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tstest/integration"
+	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 )
 
 func TestGateway(t *testing.T) {
-	dm := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
-	s := &tailcat.Server{Region: dm.Regions[1], Logf: logger.Discard}
+	s := &tailcat.Server{Region: region(t), Logf: logger.Discard}
+	if peer := os.Getenv("PILOT_PEER"); peer != "" {
+		s.AllowClient = func(k key.NodePublic) bool { return k.String() == peer }
+	}
 	ln, err := s.Listen(t.Context(), "tcp", ":8642")
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +91,27 @@ func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Enco
 	if line == "drop" {
 		return false, nil
 	}
-	_, err = c.Write([]byte(line))
-	return false, err
+	// A client can disappear while the host is processing its request.
+	_, _ = c.Write([]byte(line))
+	return false, nil
+}
+
+func region(t *testing.T) *tailcfg.DERPRegion {
+	relay := os.Getenv("PILOT_RELAY")
+	if relay == "" {
+		return integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1").Regions[1]
+	}
+	if ip, err := netip.ParseAddr(relay); err == nil {
+		// Only for synthetic trials on a trusted private Wi-Fi network.
+		if !ip.Is4() || !ip.IsPrivate() {
+			t.Fatal("expected a private LAN IPv4 address")
+		}
+		return integration.RunDERPAndSTUN(t, logger.Discard, relay).Regions[1]
+	}
+	if len(relay) > 253 || !regexp.MustCompile(`^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$`).MatchString(relay) {
+		t.Fatal("invalid relay hostname")
+	}
+	return &tailcfg.DERPRegion{RegionID: 900, RegionCode: "pilot", Nodes: []*tailcfg.DERPNode{{
+		Name: "900a", RegionID: 900, HostName: relay, DERPPort: 443, STUNPort: -1,
+	}}}
 }

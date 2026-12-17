@@ -14,6 +14,8 @@ struct ResultPage: Codable, Sendable {
     var messages: [String]?
     var generation: String?
     var command: String?
+    var code: String?
+    var address: String?
 }
 
 enum PilotError: Error { case invalidAddress, oversized, missingResponse }
@@ -22,7 +24,7 @@ enum PilotError: Error { case invalidAddress, oversized, missingResponse }
 actor Phone {
     let client: TailcatClient
     init(address: String, identity: Identity) throws {
-        guard let addr = TailcatAddress(rawValue: address) else { throw PilotError.invalidAddress }
+        guard let addr = TailcatAddress(rawValue: address), try addr.parse().relayHosts.count == 1 else { throw PilotError.invalidAddress }
         client = try TailcatClient(address: addr, identity: identity, derpMapURL: URL(string: "none"))
     }
 
