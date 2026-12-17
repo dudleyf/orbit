@@ -74,6 +74,34 @@ describe('SessionComposer', () => {
     await waitFor(() => expect(box()).toHaveValue(''))
   })
 
+  it('keeps the latest edit on Home and sends it immediately from the button', async () => {
+    const draft = newDraft()
+    const mode = startMode()
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('First')
+    type('First draft')
+    type('First revised draft')
+    expect(draft.text).toBe('First revised draft')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: 'First revised draft' })))
+  })
+
+  it('keeps edits made while a shell command is starting', async () => {
+    let finish!: () => void
+    const onShell = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    render(<SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: null, onReply: vi.fn(), onShell }} />)
+    type('!git')
+    type('!git status')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onShell).toHaveBeenCalledWith('git status')
+    type('next message')
+    await act(async () => finish())
+    expect(box()).toHaveValue('next message')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onShell).toHaveBeenCalledTimes(1)
+  })
+
   it('IME composition never sends', () => {
     const mode = startMode()
     render(<SessionComposer mode={mode} />)

@@ -1,11 +1,12 @@
-// Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size] [--full].
+// Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size] [--full] [--typing].
 // Uses local Chrome, a production renderer and an in-memory bridge. No running Orbit, provider or user data required.
 // The time to the task after a rendering opportunity approximates presentation. This excludes native IPC and disk reads.
 import assert from 'node:assert/strict'
 import { basename, resolve } from 'node:path'
 import { chromium } from 'playwright'
 
-const args = process.argv.slice(2).filter((arg) => arg !== '--full')
+const args = process.argv.slice(2).filter((arg) => arg !== '--full' && arg !== '--typing')
+const typing = process.argv.includes('--typing')
 const full = process.argv.includes('--full')
 const root = resolve(args[0] ?? 'out/renderer')
 const count = Number(args[1] ?? 2400)
@@ -143,9 +144,22 @@ function workload({ count, full }) {
     }
     afterFrame(check)
   }, true)
+  // Time the synchronous input handlers separately from waiting for a frame.
+  let start
+  stats.handlers = []
+  addEventListener('input', () => { start = performance.now() }, true)
+  addEventListener('input', (event) => {
+    if (event.target.tagName === 'TEXTAREA') stats.handlers.push(performance.now() - start)
+  })
   addEventListener('keydown', (event) => {
     if (event.target.tagName !== 'TEXTAREA' || event.key.length !== 1) return
-    const loading = !complete(thread())
+    const list = thread()
+    const loading = list && !complete(list)
+    // Sample the rendered reply at the first and last key, excluding setup and frame waits.
+    if (stats.trialLength && list) {
+      if (!stats.handlers.length) stats.firstReply = stats.latestReplyText(list)
+      if (stats.handlers.length === stats.trialLength - 1) stats.lastReply = stats.latestReplyText(list)
+    }
     afterFrame(() => {
       const ms = performance.now() - event.timeStamp
       stats.keys.push(ms)
@@ -170,6 +184,31 @@ function distribution(values) {
   return { samples: values.length, medianMs: percentile(0.5), p95Ms: percentile(0.95) }
 }
 
+// Focus the visible box in the page. An accessibility query over the entire transcript
+// before the first key can take longer than loading history itself.
+async function typingTrial(page, name) {
+  const input = 'check the changes in the renderer and report any regressions while i type'
+  await page.evaluate((trialLength) => {
+    const box = document.querySelector('textarea[aria-label="Message"]')
+    box.focus()
+    Object.assign(window.stats, { handlers: [], keys: [], duringLoad: [], trialLength, firstReply: null, lastReply: null })
+  }, input.length)
+  await page.keyboard.type(input, { delay: 12 })
+  await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
+  const result = await page.evaluate(() => {
+    const { keys, handlers, duringLoad, firstReply, lastReply } = window.stats
+    return { keys, handlers, duringLoad, firstReply, lastReply, text: document.activeElement.value }
+  })
+  assert.equal(result.text, input)
+  assert.equal(result.handlers.length, input.length)
+  console.log(name, {
+    handler: distribution(result.handlers), keyToFrame: distribution(result.keys),
+    duringLoad: result.duringLoad.length ? distribution(result.duringLoad) : { samples: 0 },
+    over50ms: result.keys.filter((ms) => ms > 50).length,
+  })
+  return result
+}
+
 const browser = await chromium.launch({ channel: 'chrome' })
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } })
@@ -187,6 +226,25 @@ try {
   assert(pins, 'Build the renderer with ORBIT_FIXTURES=1 first')
   if (!full) assert(await page.evaluate(() => window.stats.supportsUpdates), 'Use a renderer with threadUpdate or pass --full')
   await page.evaluate(() => { window.stats.timer = window.stats.start() })
+  if (typing) {
+    await typingTrial(page, 'Home')
+    await page.locator('[role=tab][data-pin="' + pins[0] + '"]').click()
+    await page.waitForFunction(() => window.stats.recent.length === 1)
+    const opening = await typingTrial(page, 'Opening session')
+    // The default and larger trials exercise staged loading. Tiny histories can fit in the first paint.
+    if (count >= 2400) assert(opening.duringLoad.length > 0, 'No keys landed during history loading. Try a larger history.')
+    await page.waitForFunction(() => window.stats.complete.length === 1)
+    console.log('History ready (ms)', await page.evaluate(() => Math.round(window.stats.complete[0])))
+    await page.locator('textarea[aria-label="Message"]').fill('')
+    const loaded = await typingTrial(page, 'Loaded session')
+    assert(loaded.firstReply && loaded.lastReply && loaded.firstReply !== loaded.lastReply, 'Expected a live reply while typing')
+    assert.deepEqual(errors, [])
+  } else await interactions(page, pins, errors)
+} finally {
+  await browser.close()
+}
+
+async function interactions(page, pins, errors) {
   for (let i = 0; i <= switches; i++) {
     await page.locator('[role=tab][data-pin="' + pins[i % 2] + '"]').click()
     await page.waitForFunction((n) => window.stats.complete.length === n, i + 1)
@@ -299,6 +357,4 @@ try {
     scrollDistance,
     readingShiftPx: +readingShiftPx.toFixed(1),
   })
-} finally {
-  await browser.close()
 }

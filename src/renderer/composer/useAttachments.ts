@@ -192,7 +192,7 @@ export function useAttachments(kept: Draft) {
     remove,
     take,
     /** The message may go: it has text or files, and no file is still being read (so none is left behind). */
-    canSend: (text: string) => (text.trim().length > 0 || files.length > 0) && !reading,
+    canSend: (hasText: boolean) => (hasText || files.length > 0) && !reading,
     /** Props for the composer surface: its class (with the drop state while files are dragged over) and handlers. */
     surfaceProps: (baseClass: string) => ({ className: dragging ? `${baseClass} ${styles.dropping}` : baseClass, ...handlers }),
   }

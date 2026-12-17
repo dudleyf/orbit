@@ -707,6 +707,12 @@ describe('triggerAt', () => {
 })
 
 describe('filterFiles', () => {
+  it('keeps looking after lower-ranked results fill the menu', () => {
+    const dir = Array.from({ length: FILE_ROWS }, (_, i) => `app/file${i}`)
+    const names = Array.from({ length: FILE_ROWS + 1 }, (_, i) => `src/App${i}.ts`)
+    expect(filterFiles('app', [...dir, 'src/myapp.ts', ...names])).toEqual(names.slice(0, FILE_ROWS))
+  })
+
   it('ranks names starting with the query, then names holding it, then paths, and shows at most FILE_ROWS', () => {
     expect(filterFiles('app', ['a/zapp.ts', 'app/x.ts', 'b/app.ts', 'c/App.tsx'])).toEqual(['b/app.ts', 'c/App.tsx', 'a/zapp.ts', 'app/x.ts'])
     const many = Array.from({ length: FILE_ROWS + 10 }, (_, i) => `f${i}.ts`)

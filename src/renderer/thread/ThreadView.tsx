@@ -146,6 +146,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const [loadError, setLoadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const historyRef = useRef<Visit['threadStart']>(undefined)
+  const lastInput = useRef(-Infinity)
   const atBottom = useRef(true)
   // A reply that moves the view takes voice with it; any other move ends voice.
   const voiceFollow = useVoiceFollow()
@@ -616,6 +617,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
                 <RecordedItems
                   items={data.thread.items}
                   historyRef={historyRef}
+                  lastInput={lastInput}
                   visit={visit}
                   hasPending={open.length > 0}
                   markAt={markAt}
@@ -746,7 +748,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
         </div>
       </div>
       {composerProps && (
-        <div className={styles.dock}>
+        <div className={styles.dock} onInputCapture={() => { lastInput.current = performance.now() }}>
           <div className={styles.measure}>
             {data && (data.approvals.length > 0 || nextStep) && (
               // What the session waits on where it runs, answered from here, right above the composer: its tool approvals,
@@ -978,15 +980,18 @@ interface ItemProps {
 /** More than a screenful, so even a thread of short tool summaries fills the view on first paint. */
 const FIRST_MESSAGES = PAGE_SIZE
 const HISTORY_BATCH = 480
+const TYPING_PAUSE_MS = 150
+const HISTORY_FRAMES_WHILE_TYPING = 8
 
 /** Paint the newest messages first. Chromium anchors a reader who scrolls up while earlier rows mount above them.
  * The thread's resize observer keeps following the end. A saved pixel offset needs the layout it came from. */
 const RecordedItems = memo(function RecordedItems({
-  items, markAt, historyRef, visit, hasPending, provider, folder, onOpenLink, onRunCommand
+  items, markAt, historyRef, lastInput, visit, hasPending, provider, folder, onOpenLink, onRunCommand
 }: Omit<ItemProps, 'item'> & {
   items: ThreadItem[]
   markAt: string | null
   historyRef: MutableRefObject<Visit['threadStart']>
+  lastInput: MutableRefObject<number>
   visit?: Visit
   hasPending: boolean
 }) {
@@ -1011,13 +1016,23 @@ const RecordedItems = memo(function RecordedItems({
     if (previous && previous.id !== first) refreshImages()
   }, [first, from, historyRef, refreshImages])
   const next = from > HISTORY_BATCH ? items[from - HISTORY_BATCH]!.id : null
+  const small = from > PAGE_SIZE ? items[from - PAGE_SIZE]!.id : null
   useEffect(() => {
     if (first === null) return
-    const frame = requestAnimationFrame(() => {
-      startTransition(() => setFirst(next))
-    })
+    let frames = 0
+    let frame = requestAnimationFrame(prepend)
+    function prepend() {
+      // React can interrupt rendering, but committing the new DOM and laying it out block input.
+      // Keep making progress during sustained typing, then resume full batches between bursts.
+      const typing = performance.now() - lastInput.current < TYPING_PAUSE_MS
+      if (typing && ++frames < HISTORY_FRAMES_WHILE_TYPING) {
+        frame = requestAnimationFrame(prepend)
+        return
+      }
+      startTransition(() => setFirst(typing ? small : next))
+    }
     return () => cancelAnimationFrame(frame)
-  }, [first, next])
+  }, [first, next, small, lastInput])
   // Bound both React reconciliation and Chromium flex layout on a streaming edit. Match against
   // committed pages only: a background history render can be interrupted by the next update.
   const committed = useRef<HistoryPage[]>([])

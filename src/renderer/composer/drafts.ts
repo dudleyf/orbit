@@ -59,6 +59,11 @@ export function useDraftHolder(draft: Draft | undefined): Draft {
 
 /** The draft's current value of `key`, re-rendering when an update changes it. */
 export function useDraftValue<K extends keyof DraftState>(draft: Draft, key: K): DraftState[K] {
+  return useDraftSnapshot(draft, () => draft[key])
+}
+
+/** Subscribe to just the part of the draft a control displays. */
+export function useDraftSnapshot<T>(draft: Draft, snapshot: () => T): T {
   const subscribe = useCallback(
     (listener: () => void) => {
       draft.listeners.add(listener)
@@ -66,7 +71,7 @@ export function useDraftValue<K extends keyof DraftState>(draft: Draft, key: K):
     },
     [draft],
   )
-  return useSyncExternalStore(subscribe, () => draft[key])
+  return useSyncExternalStore(subscribe, snapshot)
 }
 
 /** The box's text, kept in its draft. */

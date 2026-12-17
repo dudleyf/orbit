@@ -102,10 +102,10 @@ interface Trigger {
 export function triggerAt(text: string, caret: number): Trigger | null {
   let start = caret
   while (start > 0 && !/\s/.test(text[start - 1]!)) start--
-  let end = caret
-  while (end < text.length && !/\s/.test(text[end]!)) end++
   const kind = text[start]
   if ((kind !== '/' && kind !== '@') || caret === start) return null
+  let end = caret
+  while (end < text.length && !/\s/.test(text[end]!)) end++
   // A command's name never holds a slash (SLASH_NAME): a word that does is a path.
   if (kind === '/' && text.slice(start + 1, end).includes('/')) return null
   return { kind, start, end, query: text.slice(start + 1, caret), leading: text.slice(0, start).trim() === '' }
@@ -118,9 +118,12 @@ export function filterFiles(query: string, files: readonly string[]): string[] {
   const ranked: string[][] = [[], [], []]
   for (const path of files) {
     const lower = path.toLowerCase()
+    if (!lower.includes(q)) continue
     const base = basename(lower)
-    const rank = base.startsWith(q) ? 0 : base.includes(q) ? 1 : lower.includes(q) ? 2 : -1
-    if (rank >= 0) ranked[rank]!.push(path)
+    const matches = ranked[base.startsWith(q) ? 0 : base.includes(q) ? 1 : 2]!
+    if (matches.length < FILE_ROWS) matches.push(path)
+    // Only a full set of prefix matches is final. A later name outranks any directory hit.
+    if (ranked[0]!.length === FILE_ROWS) break
   }
   return ranked.flat().slice(0, FILE_ROWS)
 }

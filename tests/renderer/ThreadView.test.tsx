@@ -1052,6 +1052,39 @@ describe('ThreadView', () => {
       expect(size.scrollTop).toBe(500)
     })
 
+    it('yields history to edits, makes progress through continuous typing and catches up on a pause', async () => {
+      const frame = controlFrames()
+      const { view, set, emit } = show(thread({ thread: { items: replies(1100) } }))
+      layout(view)
+      await screen.findByText('Reply 1099')
+      const box = screen.getByRole('combobox', { name: 'Message' }) as HTMLTextAreaElement
+      box.focus()
+      const now = vi.spyOn(performance, 'now').mockReturnValue(100)
+      try {
+        for (let i = 0; i < 8; i++) {
+          fireEvent.input(box, { target: { value: 'draft ' + i } })
+          box.setSelectionRange(2, 2)
+          if (i === 3) {
+            set(thread({ thread: { items: replies(1101) } }))
+            act(() => emit({ kind: 'thread', key: 'run:r1' }))
+            await screen.findByText('Reply 1100')
+          }
+          frame()
+          if (!i) expect(screen.queryByText('Reply 1019')).toBeNull()
+        }
+        expect(screen.getByText('Reply 940')).toBeInTheDocument()
+        expect(screen.queryByText('Reply 939')).toBeNull()
+        now.mockReturnValue(500)
+        frame()
+        expect(screen.getByText('Reply 460')).toBeInTheDocument()
+        expect(box).toHaveFocus()
+        expect(box).toHaveValue('draft 7')
+        expect(box.selectionStart).toBe(2)
+      } finally {
+        now.mockRestore()
+      }
+    })
+
     it('opens long history at the tail, keeps streamed items mounted and cancels pending batches on navigation', async () => {
       const frame = controlFrames()
       const items = replies(1100)
