@@ -375,6 +375,8 @@ interface Landing {
 interface Session {
   /** One private listener for this live thread, created only when the thread view needs a terminal command. */
   externalRelay?: Promise<TerminalRelay | null>
+  /** Terminal turns awaiting our notification, by id (null for a command answered without one) and deadline. */
+  terminalLandings?: Map<string | null, number>
   runId: string
   threadId: string
   /**
@@ -970,17 +972,41 @@ export class CodexAdapter implements ProviderAdapter {
   /**
    * `send`, a terminal's call that starts or steers a turn on `thread`: the turn Codex answers it started or steered
    * (turn/start's and review/start's `turn`, on the review's thread; turn/steer's `turnId`) goes in terminalTurns until it
-   * completes. A call whose answer names none (a refusal, a goal Codex did not start) holds the thread for nothing.
+   * completes. Compact and a newly active goal can instead acknowledge before telling us the turn id.
    * Not async: a terminal that went before it was sent throws at once (RelayEndedError), never as a late answer.
    */
-  private terminalTurn(thread: string, send: () => Promise<RelayAnswer>): Promise<RelayAnswer> {
-    return send().then((answer) => {
+  private terminalTurn(thread: string, method: string, send: () => Promise<RelayAnswer>): Promise<RelayAnswer> {
+    const sent = send()
+    const deadline = () => Date.now() + (this.opts.landingTimeoutMs ?? LANDING_MS)
+    // A compact or goal can start on our connection before its id-less reply reaches the terminal.
+    // Reserve the slot before the reply so the notification can clear it in either order.
+    if (method === 'thread/compact/start' || method === 'thread/goal/set') {
+      const session = this.sessions.get(this.threadToRun.get(thread) ?? '')
+      if (!session) return sent
+      const pending = (session.terminalLandings ??= new Map())
+      const prior = pending.get(null)
+      pending.set(null, deadline())
+      return sent.then((answer) => {
+        const goal = 'result' in answer && isRecord(answer.result) ? answer.result['goal'] : undefined
+        const starts = 'result' in answer && (method === 'thread/compact/start' || (isRecord(goal) && goal['status'] === 'active'))
+        if (!starts && pending.has(null)) {
+          if (prior === undefined) pending.delete(null)
+          else pending.set(null, prior)
+        }
+        return answer
+      })
+    }
+    return sent.then((answer) => {
       const res = 'result' in answer && isRecord(answer.result) ? answer.result : {}
       const turn = isRecord(res['turn']) ? res['turn']['id'] : res['turnId']
       const on = typeof res['reviewThreadId'] === 'string' ? res['reviewThreadId'] : thread
       // Its end can come first, on Orbit's own connection: a turn of a run's thread that already ended is none.
-      const ended = this.sessions.get(this.threadToRun.get(on) ?? '')?.finishedTurns.has(turn as string)
-      if (typeof turn === 'string' && !ended) this.terminalTurns.set(on, (this.terminalTurns.get(on) ?? new Set()).add(turn))
+      const session = this.sessions.get(this.threadToRun.get(on) ?? '')
+      if (typeof turn === 'string') {
+        if (session?.finishedTurns.has(turn)) return answer
+        this.terminalTurns.set(on, (this.terminalTurns.get(on) ?? new Set()).add(turn))
+        if (session && session.activeTurnId !== turn) (session.terminalLandings ??= new Map()).set(turn, deadline())
+      }
       return answer
     })
   }
@@ -1022,7 +1048,7 @@ export class CodexAdapter implements ProviderAdapter {
           thread,
           async () => {
             if (session) await this.rootsInPlace(session, ended)
-            return this.terminalAnswer(method, () => this.terminalTurn(thread, send))
+            return this.terminalAnswer(method, () => this.terminalTurn(thread, method, send))
           },
           ended,
         )
@@ -1145,9 +1171,18 @@ export class CodexAdapter implements ProviderAdapter {
   private refreshServer(caller?: AbortSignal): void {
     const conn = this.conn
     if (!conn?.up || conn.rpc.inFlight || this.waitingBeforeSession || this.resuming.size || this.turnStarts) return
-    if (this.landings.size || this.requests.size || this.relays.size || !conn.link.binaryReplaced?.()) return
+    // Opening a conversation caches a relay for its resume command. Only a terminal using it
+    // (or an embedded terminal) needs the current connection to stay up.
+    if (this.landings.size || this.requests.size || this.terminalThreads.size || !conn.link.binaryReplaced?.()) return
     for (const s of this.sessions.values()) {
-      if (s.activeTurnId || s.starting || s.held || s.realtime || s.ownTurn || s.goalActive || s.externalRelay) return
+      if (s.activeTurnId || s.starting || s.held || s.realtime || s.ownTurn || s.goalActive) return
+      // A terminal can disconnect with its turn acknowledged before our turn/started arrives.
+      if (s.terminalLandings) {
+        for (const [turn, until] of s.terminalLandings) {
+          if (until > Date.now()) return
+          s.terminalLandings.delete(turn)
+        }
+      }
       if (this.opts.launchPending?.(s.runId, caller)) return
     }
     this.drop(conn)
@@ -1866,6 +1901,8 @@ export class CodexAdapter implements ProviderAdapter {
   /** Makes `turnId` the session's running turn, with the watcher started for it unless the run ends with Orbit. */
   private setActiveTurn(s: Session, turnId: string): void {
     s.ownTurn?.start()
+    s.terminalLandings?.delete(null)
+    s.terminalLandings?.delete(turnId)
     if (s.activeTurnId === turnId) return
     s.activeTurnId = turnId
     if (!s.endsWithOrbit) void this.watch(this.watchTitles())
@@ -2633,6 +2670,7 @@ export class CodexAdapter implements ProviderAdapter {
         const live = runId ? this.sessions.get(runId) : undefined
         const s = this.route(threadId, turn.id)
         if (s?.activeTurnId === turn.id) s.activeTurnId = null
+        live?.terminalLandings?.delete(turn.id)
         // The retry of an apply that failed while the turn ran (each is sent at once, turn or no turn).
         if (live) this.applyRoots(live)
         if (!s || ended) return
