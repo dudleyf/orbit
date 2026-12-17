@@ -15,6 +15,7 @@ export async function device(region?: string, verify = false) {
   let session: ReturnType<typeof children.start> | undefined
   let expired = false
   let attached = false
+  let retried = false
   const expire = () => {
     expired = true
     e.revoke()
@@ -35,8 +36,10 @@ export async function device(region?: string, verify = false) {
         return (await session.read()).address
       })
       if (status === 'approved') mac.write('connecting')
-      else if (status === 'retry') mac.write('retry')
-      else expire()
+      else if (status === 'retry') {
+        retried = true
+        mac.write('retry')
+      } else expire()
     }
   }
 
@@ -80,9 +83,9 @@ export async function device(region?: string, verify = false) {
     const tasks: Promise<unknown>[] = [consent(), pair(), mac.done]
     if (phone) tasks.push(phone.done)
     await Promise.race(tasks)
-    if (verify && (!attached || host.agent.callsOf('send').length !== 1 || host.agent.callsOf('answer').length !== 1 ||
+    if (verify && (!retried || !attached || host.agent.callsOf('send').length !== 1 || host.agent.callsOf('answer').length !== 1 ||
         await phone?.done !== 0)) throw new Error('Device rehearsal failed')
-    if (verify) console.log('Verified QR decode, consent, private session, reconnect, reply and approval.')
+    if (verify) console.log('Verified QR decode, PIN retry, consent, private session, reconnect, reply and approval.')
   } finally {
     clearTimeout(expiry)
     e.revoke()
