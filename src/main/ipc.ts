@@ -945,7 +945,9 @@ export function registerIpc(
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
     })
   }
-  early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)
+  early('orbit:sessions:list', (_e, ids?: unknown) => boardRows(db, outside.sources, {
+    ...rowOptions(), only: 'runs', runIds: ids === undefined ? undefined : parseIds(ids, 'run ids'),
+  }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>

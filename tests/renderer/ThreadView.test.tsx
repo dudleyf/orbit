@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
@@ -14,6 +15,7 @@ import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach } from '../../src/shared/types'
 import type { NewShiftItem, ShiftItem, ShiftLink } from '../../src/shared/shifts'
 import { attachedFiles } from './attached'
+import { deferred } from '../deferred'
 import { pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
 import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
@@ -1507,6 +1509,190 @@ describe('ThreadView', () => {
     f.fake.sessions.thread.mockRejectedValueOnce(new Error('Unknown session'))
     render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('Unknown session')
+  })
+})
+
+describe('ThreadView: live refresh', () => {
+  const change = { kind: 'thread', key: 'run:r1' } as const
+
+  it('skips streaming steps on other runs and still reads a batch that includes this one', async () => {
+    const f = fakeBridge(thread())
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another', RUN_REF.id] }))
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+  })
+
+  it('reevaluates an observed run’s quiet period on a step from another session', async () => {
+    const observed = run({
+      id: RUN_REF.id, provider: 'claude',
+      outside: {
+        startedIn: 'terminal', driven: false, lastTurn: 'completed', recordActivityAt: new Date().toISOString(),
+        sessionStartedAt: null, processRunning: false, jobs: [],
+      },
+    })
+    const message = 'Active in the last 2 minutes'
+    const f = fakeBridge(thread({ run: observed, reply: { mode: 'blocked', message } }))
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await screen.findByText(message)
+    f.set(thread({ run: observed }))
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
+    expect(screen.queryByText(message)).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows each completed read under sustained updates with one trailing read per burst', async () => {
+    const f = fakeBridge(thread())
+    const read = f.fake.sessions.thread
+    const first = deferred<SessionThread>()
+    const second = deferred<SessionThread>()
+    const third = deferred<SessionThread>()
+    read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
+    render(<StrictMode><ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} /></StrictMode>)
+    await act(async () => {})
+    expect(read.mock.calls).toEqual([[RUN_REF, { opened: true }]])
+
+    const burst = () => {
+      for (let i = 0; i < 10; i++) {
+        f.emit(change)
+        f.emit({ kind: 'sessions' })
+      }
+    }
+    act(burst)
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(async () => first.resolve(thread({ title: 'First snapshot' })))
+    expect(screen.getByRole('heading', { name: 'First snapshot' })).toBeInTheDocument()
+    expect(read).toHaveBeenCalledTimes(2)
+
+    act(burst)
+    expect(read).toHaveBeenCalledTimes(2)
+    await act(async () => second.resolve(thread({ title: 'Second snapshot' })))
+    expect(screen.getByRole('heading', { name: 'Second snapshot' })).toBeInTheDocument()
+    expect(read).toHaveBeenCalledTimes(3)
+
+    await act(async () => third.resolve(thread({ title: 'Caught up' })))
+    expect(screen.getByRole('heading', { name: 'Caught up' })).toBeInTheDocument()
+    expect(read.mock.calls).toEqual([[RUN_REF, { opened: true }], [RUN_REF, undefined], [RUN_REF, undefined]])
+  })
+
+  it('shows an older answer during a refresh and marks output seen only after showing the latest answer', async () => {
+    const f = fakeBridge(thread())
+    const first = deferred<SessionThread>()
+    const trailing = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(first.promise).mockReturnValueOnce(trailing.promise)
+    const answer = (id: string, text: string) => ({ kind: 'assistant' as const, id, text, at: null })
+    const older = answer('older', 'Answer from the previous turn')
+    const latest = answer('latest', 'Answer from the finished turn')
+    const unread = run({ id: RUN_REF.id, provider: 'claude', status: 'idle', hasOutput: true, outputSeenAt: null })
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+
+    act(() => f.emit({ kind: 'sessions' })) // The newer turn completes while the first read is in flight.
+    await act(async () => first.resolve(thread({ run: unread, thread: { items: [older] } })))
+    expect(screen.getByText(older.text)).toBeInTheDocument()
+    expect(screen.queryByText(latest.text)).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+    expect(f.fake.runs.markSeen).not.toHaveBeenCalled()
+
+    await act(async () => trailing.resolve(thread({ run: unread, thread: { items: [older, latest] } })))
+    expect(screen.getByText(latest.text)).toBeInTheDocument()
+    expect(f.fake.runs.markSeen).toHaveBeenCalledExactlyOnceWith(RUN_REF.id)
+  })
+
+  it('suppresses a failed read with another pending and shows a failed final read until recovery', async () => {
+    const f = fakeBridge(thread())
+    const stale = deferred<SessionThread>()
+    const latest = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(stale.promise).mockReturnValueOnce(latest.promise)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+    act(() => f.emit(change))
+    await act(async () => stale.reject(new Error('Superseded failure')))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+
+    await act(async () => latest.reject(new Error('Current failure')))
+    expect(screen.getByRole('alert')).toHaveTextContent('Current failure')
+    await act(async () => f.emit(change))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
+  })
+
+  it('discards in-flight results and queued reads on switching sessions and on unmount', async () => {
+    const f = fakeBridge(thread())
+    const read = f.fake.sessions.thread
+    const old = deferred<SessionThread>()
+    const next = deferred<SessionThread>()
+    const unmounted = deferred<SessionThread>()
+    read.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise).mockReturnValueOnce(unmounted.promise)
+    const at = (ref: SessionRef) => <ThreadView bridge={f.bridge} sessionRef={ref} onBack={vi.fn()} onShow={vi.fn()} />
+    const view = render(at(RUN_REF))
+    await act(async () => {})
+    act(() => f.emit(change))
+    view.rerender(at(OUTSIDE_REF))
+    await act(async () => next.resolve(thread({ ref: OUTSIDE_REF, title: 'Current session' })))
+    await act(async () => old.resolve(thread({ title: 'Old session' })))
+    expect(screen.getByRole('heading', { name: 'Current session' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Old session' })).toBeNull()
+    expect(read.mock.calls).toEqual([[RUN_REF, undefined], [OUTSIDE_REF, undefined]])
+
+    await act(async () => f.emit({ kind: 'outside' }))
+    act(() => f.emit({ kind: 'sessions' }))
+    view.unmount()
+    await act(async () => {
+      f.emit({ kind: 'outside' })
+      unmounted.reject(new Error('Visit ended'))
+    })
+    expect(read.mock.calls).toEqual([[RUN_REF, undefined], [OUTSIDE_REF, undefined], [OUTSIDE_REF, undefined]])
+    expect(f.fake.sessions.watch.mock.calls).toEqual([[RUN_REF], [OUTSIDE_REF]])
+    expect(f.fake.sessions.unwatch.mock.calls).toEqual([[RUN_REF], [OUTSIDE_REF]])
+  })
+
+  it('follows a move immediately while a read and its trailing refresh are pending', async () => {
+    const f = fakeBridge(thread())
+    const reading = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(reading.promise)
+    const onShow = vi.fn()
+    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onBack={vi.fn()} onShow={onShow} />)
+    await act(async () => {})
+    act(() => {
+      f.emit({ kind: 'outside' })
+      f.emit({ kind: 'thread', key: 'outside:o1', movedTo: RUN_REF })
+    })
+    expect(onShow).toHaveBeenCalledExactlyOnceWith(RUN_REF)
+    await act(async () => reading.resolve(thread({ title: 'Moved session' })))
+    expect(screen.queryByRole('heading', { name: 'Moved session' })).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+  })
+
+  it('overlays shell events from a filed run on both reads while the outside visit refreshes', async () => {
+    const f = fakeBridge(thread())
+    const first = deferred<SessionThread>()
+    const trailing = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(first.promise).mockReturnValueOnce(trailing.promise)
+    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+    const shell = { id: 's1', command: 'make', stdout: 'Starting', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
+    const shellChange = { kind: 'shells', key: 'run:r1' } as const
+    const output = () => screen.getByRole('region', { name: 'Command output' })
+    act(() => {
+      f.emit({ ...shellChange, shells: [shell] })
+      f.emit({ ...shellChange, shells: [{ ...shell, stdout: 'Compiling' }], outputOnly: true })
+      f.emit({ ...shellChange, key: 'outside:o1', shells: [{ ...shell, stdout: 'Wrong storage key' }] })
+      f.emit({ kind: 'outside' })
+    })
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+    await act(async () => first.resolve(thread()))
+    expect(output()).toHaveTextContent('Compiling')
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+
+    act(() => f.emit({ ...shellChange, shells: [{ ...shell, stdout: 'Built', running: false, exitCode: 0 }] }))
+    expect(output()).toHaveTextContent('Built')
+    await act(async () => trailing.resolve(thread({ shells: [shell] })))
+    expect(output()).toHaveTextContent('Built')
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
   })
 })
 

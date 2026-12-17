@@ -133,7 +133,7 @@ import { ATTENTION_ICON, type MenuBarIconImages, NEWS_ICON, PLAIN_ICON } from '.
 import { MenuBar, type MenuBarActions, type MenuBarDeps, type MenuDots, needsYouItems } from './menuBar/menuBar'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
-import { throttle } from './throttle'
+import { throttle, throttleChanges } from './throttle'
 import { waitAtMost } from './timeout'
 import { registerVoiceIpc, sendVoice } from './voice/ipc'
 import { CodexLiveVoice } from './voice/live'
@@ -611,8 +611,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
   // A run's change is one 'sessions' broadcast, throttled. It also looks again for thread records not found yet (a run
   // that just started writes its first).
-  const throttledSessions = throttle(() => {
-    broadcast({ kind: 'sessions' })
+  const { change: throttledSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
+    broadcast(runIds ? { kind: 'sessions', runIds, heartbeatIds } : { kind: 'sessions' })
     watches?.refresh()
   }, RUN_BROADCAST_MS)
   // What rows carry from beside their sessions changed (Linear tickets, cost, git progress): the board lists reload on
@@ -725,8 +725,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     { claude, codex, gemini, dot },
     // Every run change: the board hears it throttled; a side session wait checks its run at once, and a shift item
     // whose session now waits on Chad (or works again) moves.
-    () => {
-      throttledSessions()
+    (runId) => {
+      throttledSessions(runId)
       turnWaits.changed()
       shifts.sessionsChanged()
     },
@@ -749,6 +749,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // while their socket listens.
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
+      onHeartbeat: includeHeartbeat,
       heldChanged: () => {
         quitGuard.turnEnded()
         turnWaits.changed()

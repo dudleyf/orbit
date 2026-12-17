@@ -1351,20 +1351,31 @@ describe('Task 9 run surface', () => {
   it('a heartbeat only touches the run: it never reads the run row, and an unknown run is harmless', async () => {
     vi.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
     try {
-      const run = await sup.startRun('claude', msg('Go'), { folder: root })
+      const onHeartbeat = vi.fn()
+      const changed = vi.fn()
+      const own = new FakeAdapter('claude')
+      const supervisor = new RunSupervisor(db, {
+        claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot'),
+      }, changed, {}, { onHeartbeat })
+      const run = await supervisor.startRun('claude', msg('Go'), { folder: root })
       const runReads = vi.spyOn(StatementSync.prototype, 'get')
       const readsOfRuns = () =>
         runReads.mock.contexts.filter((s) => (s as StatementSync).sourceSQL === 'SELECT * FROM runs WHERE id = ?').length
-      broadcasts = 0
+      changed.mockClear()
+      own.emit(run.id, { type: 'heartbeat' })
+      expect(onHeartbeat).not.toHaveBeenCalled()
       vi.setSystemTime(1_000_000 + TOUCH_EVERY_MS)
-      claude.emit(run.id, { type: 'heartbeat' })
-      expect(() => claude.emit('no-such-run', { type: 'heartbeat' })).not.toThrow()
+      own.emit(run.id, { type: 'heartbeat' })
+      expect(() => own.emit('no-such-run', { type: 'heartbeat' })).not.toThrow()
       expect(readsOfRuns()).toBe(0)
       runReads.mockRestore()
       expect(getRun(db, run.id)!.lastEventAt).toBe(new Date(1_000_000 + TOUCH_EVERY_MS).toISOString())
       expect(getRun(db, 'no-such-run')).toBeNull()
       expect(allEvents().some((e) => e.event.type === 'heartbeat')).toBe(false)
-      expect(broadcasts).toBe(0)
+      expect(changed).not.toHaveBeenCalled()
+      expect(onHeartbeat).toHaveBeenCalledExactlyOnceWith(run.id)
+      own.emit(run.id, { type: 'thought', text: 'Next step' })
+      expect(changed).toHaveBeenCalledExactlyOnceWith(run.id)
     } finally {
       vi.useRealTimers()
     }

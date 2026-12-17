@@ -138,7 +138,9 @@ interface ThreadCard {
 export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home', onShow, parent = null, onStarted, card = null, opened = false, drafts, sideCosts, wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
-  const [data, setData] = useState<SessionThread | null>(null)
+  const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
+  const data = snapshot?.data ?? null
+  const refreshRevision = useRef(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
@@ -154,71 +156,96 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     onShow(next)
   }
 
-  // Reads overlap when broadcasts arrive fast; only the newest read lands.
-  const seq = useRef(0)
-  // The first read also races shell events. Its storage key may belong to a filed outside session.
-  const reading = useRef<Map<string, ShellChange> | null>(null)
-  // Chad opening the view counts once, for its first load only.
-  const openedNow = useRef(opened)
-  const load = useCallback(async () => {
-    const mine = ++seq.current
-    const during = new Map<string, ShellChange>()
-    reading.current = during
-    const asOpened = openedNow.current
-    openedNow.current = false
-    try {
-      const next = await bridge.sessions.thread(sessionRef, asOpened ? { opened: true } : undefined)
-      if (mine !== seq.current) return
-      reading.current = null
-      const latest = during.get(next.shellsKey)
-      setData((prev) => {
-        const merged = reconcile(prev, next)
-        return { ...merged, shells: keepShells(prev?.shells ?? [], latest ? applyShells(merged.shells, latest) : merged.shells) }
-      })
-      setLoadError(null)
-    } catch (err) {
-      if (mine === seq.current) {
-        reading.current = null
-        setLoadError(errorMessage(err))
-      }
-    }
-    // sessionRef is read through its key: a new object for the same session is the same session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, key])
-
   useEffect(() => {
-    void load()
-    void bridge.sessions.watch(sessionRef).catch(() => {})
+    let active = true
+    let pending = false
+    let asOpened = opened
+    let driven = false
+    let reading: Map<string, ShellChange> | null = null
+    const refresh = async () => {
+      refreshRevision.current++
+      pending = true
+      if (reading) return
+      const during = new Map<string, ShellChange>()
+      reading = during
+      // Combine broadcasts in the same turn and let a discarded effect clean up before starting its first read.
+      await Promise.resolve()
+      while (active && pending) {
+        pending = false
+        const revision = refreshRevision.current
+        const options = asOpened ? { opened: true } : undefined
+        asOpened = false
+        try {
+          const next = await bridge.sessions.thread(sessionRef, options)
+          if (!active) return
+          driven = !!next.run && !isObserved(next.run)
+          // Show each completed snapshot while broadcasts keep arriving. Shell storage can belong to a filed run.
+          const latest = during.get(next.shellsKey)
+          setSnapshot((prev) => {
+            const merged = reconcile(prev?.data ?? null, next)
+            const shells = keepShells(prev?.data.shells ?? [], latest ? applyShells(merged.shells, latest) : merged.shells)
+            return { data: { ...merged, shells }, revision }
+          })
+          setLoadError(null)
+        } catch (err) {
+          if (active && !pending) setLoadError(errorMessage(err))
+        }
+        during.clear()
+      }
+      reading = null
+    }
+
+    setSnapshot(null)
+    setLoadError(null)
     const off = bridge.onChange((e) => {
+      if (!active) return
       // A reply held for this session went out: the view (and voice) follows it to the run now driving it, if it moved,
       // and voice awaits the answer to the text that went out (held replies go out joined as one message).
       if (e.kind === 'thread' && e.key === key && e.movedTo) {
-        if (sessionKey(e.movedTo) !== key) return moveTo(e.movedTo, e.sent)
+        if (sessionKey(e.movedTo) !== key) {
+          active = false
+          refreshRevision.current++
+          reading?.clear()
+          return moveTo(e.movedTo, e.sent)
+        }
         if (e.sent !== undefined) voiceFollow(e.movedTo, e.sent)
       }
       // Shell commands change only themselves: no re-read of the record while their output streams.
       if (e.kind === 'shells') {
-        const buffered = reading.current?.get(e.key)
-        reading.current?.set(e.key, buffered && !buffered.outputOnly && e.outputOnly
+        const buffered = reading?.get(e.key)
+        reading?.set(e.key, buffered && !buffered.outputOnly && e.outputOnly
           ? { ...buffered, shells: applyShells(buffered.shells, e) } : e)
-        return setData((d) => d && e.key === d.shellsKey ? { ...d, shells: applyShells(d.shells, e) } : d)
+        return setSnapshot((s) => s && e.key === s.data.shellsKey
+          ? { ...s, data: { ...s.data, shells: applyShells(s.data.shells, e) } } : s)
       }
-      if ((e.kind === 'thread' && e.key === key) || e.kind === 'sessions' || (e.kind === 'outside' && sessionRef.type === 'outside')) void load()
+      // Outside refs can be filed. Observed runs can become replyable as their quiet period passes without a write.
+      if (e.kind === 'sessions' && e.runIds && driven && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
+      if ((e.kind === 'thread' && e.key === key) || e.kind === 'sessions' || (e.kind === 'outside' && sessionRef.type === 'outside')) void refresh()
     })
+    void refresh()
+    void bridge.sessions.watch(sessionRef).catch(() => {})
     return () => {
+      active = false
+      refreshRevision.current++
+      reading?.clear()
       off()
       void bridge.sessions.unwatch(sessionRef).catch(() => {})
     }
+    // A new ref object for the same session is the same visit, and opened applies to its first read only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, key, load])
+  }, [bridge, key])
 
   // A run's new output counts as seen while its thread is on screen: not while Settings covers it, and again on Back.
   const run = data?.run ?? null
-  const unseen = run !== null && run.hasOutput && run.outputSeenAt === null
+  const unseenRunId = run?.hasOutput && run.outputSeenAt === null ? run.id : null
+  const snapshotRevision = snapshot?.revision
   const covered = useCovered()
   useEffect(() => {
-    if (run && unseen && !covered) void bridge.runs.markSeen(run.id).catch(() => {})
-  }, [bridge, run?.id, unseen, covered]) // eslint-disable-line react-hooks/exhaustive-deps
+    // Main acknowledges the run's current output by ID. Check again here in case a broadcast arrived after rendering.
+    if (unseenRunId && !covered && snapshotRevision === refreshRevision.current) {
+      void bridge.runs.markSeen(unseenRunId).catch(() => {})
+    }
+  }, [bridge, unseenRunId, covered, snapshotRevision])
 
   // Where Chad left off: read as the view opens (it remounts per session), and moved when the thread is back on screen
   // (the window shown and focused again, or Settings closed) with something new since, before that counts as seen.

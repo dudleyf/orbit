@@ -462,6 +462,7 @@ export function stopRun(db: DatabaseSync, shiftRunId: string, now = Date.now()):
 }
 
 interface LinkRow {
+  finished_at: number | null
   shift_run_id: string | null
   phase: string | null
   run_id: string | null
@@ -490,23 +491,27 @@ const LINKS_A_SESSION = 'i.removed_at IS NULL AND (i.run_id IS NOT NULL OR i.sou
 export function shiftLinks(db: DatabaseSync, now = Date.now()): Map<string, ShiftLink> {
   const rows = stmt(
     db,
-    `SELECT shift_run_id, phase, run_id, source_run_id, name FROM (
-       SELECT NULL AS shift_run_id, i.phase, i.run_id, i.source_run_id, g.name, i.position
+    `SELECT shift_run_id, phase, run_id, source_run_id, name, finished_at FROM (
+       SELECT NULL AS shift_run_id, i.phase, i.run_id, i.source_run_id, g.name, i.position, NULL AS finished_at
        FROM shift_items i LEFT JOIN shift_groups g ON g.id = i.group_id
        WHERE i.shift_run_id IS NULL AND ${LINKS_A_SESSION}
        UNION ALL
-       SELECT i.shift_run_id, ${SHOWN_PHASE_SQL} AS phase, i.run_id, i.source_run_id, s.name, i.position
+       SELECT i.shift_run_id, ${SHOWN_PHASE_SQL} AS phase, i.run_id, i.source_run_id, s.name, i.position, s.finished_at
        FROM shift_runs s CROSS JOIN shift_items i ON i.shift_run_id = s.id
        WHERE (s.finished_at IS NULL OR s.finished_at > ?) AND ${LINKS_A_SESSION}
      ) ORDER BY phase IN (${ACTIVE_SQL}) DESC, position`,
   ).all(now - LINKED_FOR_MS) as unknown as LinkRow[]
+  const link = (r: LinkRow, role: ShiftLink['role']): ShiftLink => ({
+    shiftRunId: r.shift_run_id ?? '', role, label: linkLabel(r),
+    ...(r.finished_at === null ? {} : { expiresAt: r.finished_at + LINKED_FOR_MS }),
+  })
   const links = new Map<string, ShiftLink>()
   for (const r of rows) {
-    if (r.run_id !== null) links.set(r.run_id, { shiftRunId: r.shift_run_id ?? '', role: 'worker', label: linkLabel(r) })
+    if (r.run_id !== null) links.set(r.run_id, link(r, 'worker'))
   }
   for (const r of rows) {
     if (r.source_run_id === null || links.has(r.source_run_id)) continue
-    links.set(r.source_run_id, { shiftRunId: r.shift_run_id ?? '', role: 'source', label: linkLabel(r) })
+    links.set(r.source_run_id, link(r, 'source'))
   }
   return links
 }

@@ -76,8 +76,8 @@ export type ChangeEvent =
   | { kind: 'outside' }
   | { kind: 'todos' }
   | { kind: 'foryou' }
-  /** A run Orbit drives changed (started, status, pending, done). */
-  | { kind: 'sessions' }
+  /** Without runIds, refresh every run. Heartbeats only change the board's activity time. */
+  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[] }
   /** The watched record of one session (`sessionKey`) was written. */
   /**
    * A session's record changed. When a reply Orbit held for it went out: `movedTo` is the session it continues in, and
@@ -740,8 +740,8 @@ export interface OrbitBridge {
     url(path: string): string
   }
   sessions: {
-    /** The runs Orbit drives as board rows (kind 'run'), newest activity first. */
-    list(): Promise<OutsideRow[]>
+    /** All runs, or just the requested ids, as board rows (kind 'run'), newest activity first. */
+    list(runIds?: string[]): Promise<OutsideRow[]>
     /** Starts a run in the given folder; rejects when the folder does not exist. */
     start(input: NewSession): Promise<Run>
     /**

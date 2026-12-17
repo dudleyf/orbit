@@ -582,17 +582,18 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
   })
 }
 
-/** Records that the run was heard from, without storing an event; skipped when it was within TOUCH_EVERY_MS. */
-export function touch(db: DatabaseSync, runId: string): void {
+/** True when this heartbeat wrote a new activity time. Skip writes within TOUCH_EVERY_MS. */
+export function touch(db: DatabaseSync, runId: string): boolean {
   const now = Date.now()
   const { touchedAt } = clocks(db)
-  if (now - (touchedAt.get(runId) ?? 0) < TOUCH_EVERY_MS) return
+  if (now - (touchedAt.get(runId) ?? 0) < TOUCH_EVERY_MS) return false
   // An observed run's last activity is its record's, never a heartbeat from a child of Orbit's still holding it.
-  stmt(
+  const { changes } = stmt(
     db,
     "UPDATE runs SET last_event_at = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE run_id = ?2 AND state = 'filed' AND driven_at IS NULL)",
   ).run(now, runId)
   touchedAt.set(runId, now)
+  return Number(changes) > 0
 }
 
 /**
@@ -972,8 +973,8 @@ export function runTurnStep(db: DatabaseSync, runId: string): TurnStep | null {
   return row ? toTurnStep(row) : null
 }
 
-/** Every run on the board, newest activity first. */
-export function listBoardRuns(db: DatabaseSync): BoardRun[] {
+/** Board runs, newest activity first. A live step reads only the runs that changed. */
+export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
   const rows = stmt(
     db,
     `SELECT ${RUN_COLUMNS},
@@ -987,8 +988,9 @@ export function listBoardRuns(db: DatabaseSync): BoardRun[] {
        SELECT p.id FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval'
        ORDER BY p.created_at, p.rowid LIMIT 1
      )
+     ${runIds ? 'WHERE r.id IN (SELECT value FROM json_each(?))' : ''}
      ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
-  ).all() as unknown as (RunRow & TurnStepRow & {
+  ).all(...(runIds ? [JSON.stringify(runIds)] : [])) as unknown as (RunRow & TurnStepRow & {
     done_at: number | null
     approval_id: string | null
     dot_approval_prompt: string | null

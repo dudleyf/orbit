@@ -23,12 +23,12 @@ import { costsBySession, rowCost, runCost } from '../store/costs'
 import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
-import { gitProgressByFolder } from '../store/gitProgress'
+import { gitProgressByFolder, gitProgressOf } from '../store/gitProgress'
 import { shiftLinks } from '../store/shifts'
 import { createRun, getRun, listBoardRuns, type TurnStep } from '../store/runs'
-import { ticketsBySession } from '../store/tickets'
+import { ticketsBySession, ticketsForSession } from '../store/tickets'
 import { openChecks } from '../store/todos'
-import { workFolderIn, workFoldersByRef } from '../store/workFolders'
+import { workFolderIn, workFolderOf, workFoldersByRef } from '../store/workFolders'
 import { applyRecord } from './observe'
 import { folderFields } from './worktree'
 import type { OpenWays, SessionLinks } from './sources/types'
@@ -91,6 +91,8 @@ type HeldApproval = Pick<OutsideApproval, 'id' | 'cut' | 'expandable'>
  * read), open approvals, and the dot's tasks while the dot is connected.
  */
 export interface BoardRowOptions {
+  /** Limit run rows to these ids, keeping the whole board's parent and task relationships. */
+  runIds?: string[]
   rowByRef?: Map<string, string>
   checks?: Map<string, CheckRef[]>
   /** The oldest tool approval Orbit holds for this session, when there is one. */
@@ -236,16 +238,24 @@ export function runRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), checks = openChecks(db), approvalFor, dot, dotTaskIds }: BoardRowOptions = {},
+  { rowByRef: sharedRefs, checks: sharedChecks, approvalFor, dot, dotTaskIds, runIds }: BoardRowOptions = {},
 ): OutsideRow[] {
-  const tickets = ticketsBySession(db)
+  const runs = listBoardRuns(db, runIds)
+  if (!runs.length) return []
+  // Keep point lookups bounded even when many sessions stream together. Full snapshots use one read per table.
+  const smallBatch = runIds && runs.length <= 8
+  const tickets = smallBatch ? null : ticketsBySession(db)
+  const git = smallBatch ? null : gitProgressByFolder(db)
+  const work = smallBatch ? null : workFoldersByRef(db)
   const costs = costsBySession(db)
-  const git = gitProgressByFolder(db)
-  const work = workFoldersByRef(db)
+  const checks = sharedChecks ?? openChecks(db)
+  const needsParent = runs.some(({ run, parentRef }) => parentRef || (run.provider === 'codex' && run.nativeRef && dot?.taskIds.has(run.nativeRef)))
+  const rowByRef = sharedRefs ?? (needsParent ? boardRowsByRef(db) : new Map<string, string>())
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
   const shifts = shiftLinks(db)
-  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
-    const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
+  return runs.map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
+    const at = work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
+    const linked = run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
     const step = runStep(run, turn)
     const firstMessage = firstLine(instruction)
@@ -285,10 +295,10 @@ export function runRows(
       cardKey: sessionCardKey(run.provider, run.nativeRef, run.id),
       ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
-      ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
+      ...ticketsField(linked),
       ...checksField(run.nativeRef ? checks.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
       ...costField(runCost(costs, run)),
-      ...gitField(at ? git.get(at) : undefined),
+      ...gitField(at ? (git ? git.get(at) : gitProgressOf(db, at)) : undefined),
       ...shiftField(shifts.get(run.id)),
     }
   })
@@ -316,8 +326,10 @@ export function boardRows(
   sources: SessionLinks[],
   { home = homedir(), only, ...opts }: BoardRowOptions & { home?: string; only?: 'outside' | 'runs' } = {},
 ): OutsideRow[] {
+  if (only === 'runs') return runRows(db, home, sources, opts)
+  if (only === 'outside') return outsideRows(db, home, sources, opts)
   const options = { ...opts, rowByRef: opts.rowByRef ?? boardRowsByRef(db), checks: opts.checks ?? openChecks(db) }
-  return [...(only === 'runs' ? [] : outsideRows(db, home, sources, options)), ...(only === 'outside' ? [] : runRows(db, home, sources, options))]
+  return [...outsideRows(db, home, sources, options), ...runRows(db, home, sources, options)]
 }
 
 /**

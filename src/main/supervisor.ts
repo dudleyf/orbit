@@ -298,6 +298,8 @@ export const RECORD_RETRIES = 10
 export const APP_HELD_MS = 60_000
 
 export interface SupervisorOptions {
+  /** A heartbeat advanced this row's activity. Include it the next time the board refreshes. */
+  onHeartbeat?: (runId: string) => void
   /** Default AWAY_RECHECK_MS; tests shorten it. */
   awayRecheckMs?: number
   /** Fewer messages wait behind a command (heldCount went down), so a quit waiting for them can look again. */
@@ -423,7 +425,7 @@ export class RunSupervisor {
   constructor(
     private db: DatabaseSync,
     private adapters: Record<Provider, ProviderAdapter>,
-    private broadcast: () => void,
+    private broadcast: (runId?: string) => void,
     private hooks: RunHooks = {},
     private readonly opts: SupervisorOptions = {},
   ) {
@@ -2362,7 +2364,7 @@ export class RunSupervisor {
   private handle(runId: string, e: NormalizedEvent): void {
     // The hottest event: a touch needs only the id (an unknown or observed run updates no row), so it skips the run read.
     if (e.type === 'heartbeat') {
-      touch(this.db, runId)
+      if (touch(this.db, runId)) afterCommit(this.db, () => this.opts.onHeartbeat?.(runId))
       return
     }
     if (e.type === 'stop.settled') return this.stopSettled(runId)
@@ -2383,7 +2385,9 @@ export class RunSupervisor {
       return this.record(run, e)
     })
     afterCommit(this.db, () => {
-      this.broadcast()
+      // Starting can change other cards' parent links. Streaming steps only change this run.
+      if (e.type === 'tool.started' || e.type === 'message' || e.type === 'thought') this.broadcast(runId)
+      else this.broadcast()
       if (cardMoved) this.notify('onCardMoved', run)
       this.announce(ended)
     })

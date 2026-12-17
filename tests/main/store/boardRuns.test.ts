@@ -59,6 +59,20 @@ describe('runs in the store', () => {
 })
 
 describe('runRows', () => {
+  it('reads only the requested runs, in the same order and with the same fields as the full board', () => {
+    const a = newRun()
+    newRun()
+    const b = newRun()
+    setNativeRef(db, a.id, 'parent')
+    setNativeRef(db, b.id, 'child')
+    db.prepare('UPDATE runs SET parent_ref = ? WHERE id = ?').run('claude:parent', b.id)
+    expect(row(b.id).parentId).toBe(a.id)
+    expect(runRows(db, HOME, SOURCES, { runIds: [b.id] })).toEqual([row(b.id)])
+    const runIds = [a.id, 'unknown', b.id, a.id]
+    expect(runRows(db, HOME, SOURCES, { runIds })).toEqual(rows().filter((r) => runIds.includes(r.id)))
+    expect(runRows(db, HOME, SOURCES, { runIds: [] })).toEqual([])
+  })
+
   it('uses the same preview for the title and message, counting emoji after flattening command wrappers', () => {
     const prompt = (n: number) => `<command-name>go</command-name>   ${'🔎'.repeat(n)}`
     const exact = newRun({ instruction: prompt(496) })

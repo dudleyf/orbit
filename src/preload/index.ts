@@ -113,7 +113,7 @@ const orbit: OrbitBridge = {
     url: attachmentUrl,
   },
   sessions: {
-    list: () => ipcRenderer.invoke('orbit:sessions:list'),
+    list: (runIds) => ipcRenderer.invoke('orbit:sessions:list', runIds),
     start: (input) => ipcRenderer.invoke('orbit:sessions:start', input),
     clearNotices: (ref) => ipcRenderer.invoke('orbit:sessions:clearNotices', ref),
     thread: (ref, opts) => ipcRenderer.invoke('orbit:sessions:thread', ref, opts),

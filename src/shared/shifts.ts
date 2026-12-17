@@ -131,6 +131,8 @@ export type ShiftItemPatch = Partial<Pick<ShiftItem, 'task' | 'folder' | 'model'
 
 /** The compact shift fact a Home card, an Agents row or a thread shows for one session. */
 export interface ShiftLink {
+  /** When a finished shift stops linking this card, in epoch milliseconds. */
+  expiresAt?: number
   shiftRunId: string
   /** 'worker' on the item's own session, 'source' on the thread it was added from. */
   role: 'worker' | 'source'

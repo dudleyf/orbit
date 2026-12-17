@@ -52,6 +52,16 @@ export function keep<T>(old: T | undefined, next: T): T {
   return JSON.stringify(old) === JSON.stringify(next) ? old : next
 }
 
+/** Match listBoardRuns: a run's lastActivityAt is its last event or start, with equal times ordered by id. */
+function patchRuns(old: OutsideRow[], ids: Set<string>, rows: OutsideRow[]): OutsideRow[] {
+  const previous = old.filter((row) => ids.has(row.id))
+  if (keep(previous, rows) === previous) return old
+  return old.filter((row) => !ids.has(row.id)).concat(rows).sort((a, b) => {
+    if (a.lastActivityAt !== b.lastActivityAt) return a.lastActivityAt > b.lastActivityAt ? -1 : 1
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
+
 /**
  * Whether another card still open on the board works in the same worktree as `row`: the board's own cards (one row per
  * card, a pinned card kept past its age) that are neither done nor aged off. `doneAt` holds when cards were marked done
@@ -185,12 +195,41 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadOutside()
-    // Runs on the board: loaded now and again whenever one starts, changes state, is filed or marked done.
-    const loadSessions = () =>
-      bridge.sessions.list().then(
-        (rows) => live && setSessionRows((old) => keep(old, rows)),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
+    // Apply reads in order. While one is in flight, collect every changed run for one follow-up read.
+    // A broad change or a failed read needs a complete snapshot before applying patches again.
+    let reading = false
+    let full = true
+    let linkExpiry = Infinity
+    const pending = new Set<string>()
+    const loadSessions = async (ids?: string[]) => {
+      if (!ids) full = true
+      else for (const id of ids) pending.add(id)
+      if (reading) return
+      reading = true
+      while (live && (full || pending.size)) {
+        const changed = full ? undefined : new Set(pending)
+        pending.clear()
+        full = false
+        try {
+          const rows = await bridge.sessions.list(changed && [...changed])
+          if (!live) break
+          // A finished shift may age off an untouched card even while this read is in flight.
+          if (changed && Date.now() >= linkExpiry) {
+            full = true
+            continue
+          }
+          if (!changed) linkExpiry = Infinity
+          for (const row of rows) if (row.shift?.expiresAt !== undefined) linkExpiry = Math.min(linkExpiry, row.shift.expiresAt)
+          setSessionRows((old) => changed ? patchRuns(old, changed, rows) : keep(old, rows))
+        } catch (err) {
+          if (live) setRefreshError(errorMessage(err))
+          const again = full || pending.size > 0
+          full = true
+          if (!again) break
+        }
+      }
+      reading = false
+    }
     void loadSessions()
     // Follow-ups: loaded now and again whenever main (or Tasks) changes one.
     const loadTodos = () =>
@@ -237,9 +276,12 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
           setHistory((old) => moveVisits(old, key, to))
         }
       }
-      if (e.kind === 'outside') void loadOutside()
       // Replying to an outside session files it as a run, so outside changes can move rows between the two.
-      if (e.kind === 'sessions' || e.kind === 'outside') void loadSessions()
+      if (e.kind === 'outside') {
+        void loadOutside()
+        void loadSessions()
+      }
+      if (e.kind === 'sessions') void loadSessions(e.heartbeatIds ? e.runIds?.concat(e.heartbeatIds) : e.runIds)
       // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
       if (e.kind === 'outside' || e.kind === 'todos') void loadTodos()
       // A group's counts change with its todos, and its Home group (Open on Home) with the board.

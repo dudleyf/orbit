@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { inputPieces, TERMINAL_INPUT_MAX, withoutReplies, type TerminalInfo } from '../../src/shared/terminal'
-import { terminalStatus } from '../../src/renderer/terminal/TerminalPanel'
+import { terminalStatus } from '../../src/renderer/terminal/terminalStatus'
 
 const base: TerminalInfo = { id: 'x', key: 'k', kind: 'shell', running: false, exitCode: null, signal: null, error: null, closed: false, busy: false }
 

@@ -1899,8 +1899,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     sessions: {
       clearNotices: async (ref) => clearNotices(ref),
-      list: async () =>
-        clone(runs.map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      list: async (ids) =>
+        clone(runs.filter((run) => !ids || ids.includes(run.id)).map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
       // Like main: the folder must be absolute (the fixture has no disk, so any absolute folder exists).
       start: async (input) => {
         if (!input.text.trim() && !input.images?.length) throw new Error('Invalid message')
