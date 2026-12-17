@@ -165,6 +165,17 @@ const orbit: OrbitBridge = {
     sendPreview: (groupId) => ipcRenderer.invoke('orbit:tasks:sendPreview', groupId),
     send: (req) => ipcRenderer.invoke('orbit:tasks:send', req),
   },
+  portable: {
+    list: () => ipcRenderer.invoke('orbit:portable:list'),
+    save: (d, previous) => ipcRenderer.invoke('orbit:portable:save', d, previous),
+    history: (id) => ipcRenderer.invoke('orbit:portable:history', id),
+    remove: (previous) => ipcRenderer.invoke('orbit:portable:remove', previous),
+    generate: (request, model) => ipcRenderer.invoke('orbit:portable:generate', request, model),
+    preview: (d, model) => ipcRenderer.invoke('orbit:portable:preview', d, model),
+    exportFile: (d) => ipcRenderer.invoke('orbit:portable:export', d),
+    importFile: () => ipcRenderer.invoke('orbit:portable:import'),
+    openHost: (host) => ipcRenderer.invoke('orbit:portable:open', host),
+  },
   standing: {
     list: () => ipcRenderer.invoke('orbit:standing:list'),
     held: () => ipcRenderer.invoke('orbit:standing:held'),

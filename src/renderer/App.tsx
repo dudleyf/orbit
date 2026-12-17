@@ -584,6 +584,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     </StartDock>
                   ) : view.kind === 'agents' ? (
                     <Agents
+                      bridge={bridge}
                       standing={orbit.standing}
                       errors={orbit.standingErrors}
                       running={running}

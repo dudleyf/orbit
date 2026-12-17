@@ -101,6 +101,7 @@ export type ChangeEvent =
   | { kind: 'models' }
   /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
   | { kind: 'standing' }
+  | { kind: 'portable' }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
   /** Chad's groups of sites changed (sites.layout); the list itself did not. */
@@ -517,6 +518,7 @@ export interface SearchResults extends ListHits {
 
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
+  portable?: import('./portableAgents').PortableBridge
   /** A packaged copy running from Applications, not from the disk image. */
   readonly inApplications: boolean
   screenshots: {

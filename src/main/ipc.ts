@@ -1,3 +1,7 @@
+import { PortableAgents, readAgentJson } from './portableAgents'
+import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
+import { parseAgentDefinition, type Revision } from '../shared/portableAgents'
+import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
@@ -938,6 +942,51 @@ export function registerIpc(
     boardChanged: () => broadcast({ kind: 'board' }),
     ...outside.replies,
   }
+  const portable = new PortableAgents(orbitHome)
+  const saveAgent = (raw: unknown, previous?: Revision) => {
+    const draft = portable.save(raw, previous)
+    broadcast({ kind: 'portable' })
+    return draft
+  }
+  const withModel = <T>(
+    task: 'draft_reviewer' | 'test_reviewer',
+    model: unknown,
+    fn: (hk: import('./housekeeping').Housekeeper) => Promise<T>,
+  ) =>
+    jobs.limited(async () => {
+      const hk = jobs.housekeeper()
+      if (!hk || !model || hk.modelFor?.(task) !== model) throw new Error('Preview model changed or unavailable. Reopen Agents.')
+      return fn(hk)
+    })
+  handle('orbit:portable:list', () => ({ ...portable.list(), model: previewModel(jobs.housekeeper()) }))
+  handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision) => saveAgent(raw, previous))
+  handle('orbit:portable:history', (_e, id: string) => portable.history(id))
+  handle('orbit:portable:remove', (_e, previous: Revision) => {
+    portable.remove(previous)
+    broadcast({ kind: 'portable' })
+  })
+  handle('orbit:portable:generate', (_e, request: unknown, model: unknown) =>
+    withModel('draft_reviewer', model, (hk) => generateReviewer(hk, request)),
+  )
+  handle('orbit:portable:preview', (_e, raw: unknown, model: unknown) =>
+    withModel('test_reviewer', model, (hk) => testReviewer(hk, raw)),
+  )
+  handle('orbit:portable:open', (_e, host: unknown) => {
+    if (host !== 'chatgpt' && host !== 'claude') throw new Error('Unknown host.')
+    return shell.openExternal(host === 'chatgpt' ? 'https://chatgpt.com/' : 'https://claude.ai/code/routines')
+  })
+  const filters = [{ name: 'Orbit agent', extensions: ['json'] }]
+  handle('orbit:portable:export', async (_e, raw: unknown) => {
+    const definition = parseAgentDefinition(raw)
+    const choice = await dialog.showSaveDialog({ title: 'Export agent definition', defaultPath: 'agent.json', filters })
+    if (choice.canceled || !choice.filePath) return false
+    await writeFileAtomic(choice.filePath, JSON.stringify(definition, null, 2) + '\n', 0o600)
+    return true
+  })
+  handle('orbit:portable:import', async () => {
+    const choice = await dialog.showOpenDialog({ title: 'Import agent definition', properties: ['openFile'], filters })
+    return choice.canceled || !choice.filePaths[0] ? null : parseAgentDefinition(readAgentJson(choice.filePaths[0]))
+  })
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
   // before its runs are reconciled). The tools make a start or send one action for skill discovery themselves, so a
@@ -951,6 +1000,12 @@ export function registerIpc(
       read: (runId, args) => ready.then(() => tools.read(runId, args)),
       list: (runId) => ready.then(() => tools.list(runId)),
       cost: (runId) => ready.then(() => tools.cost(runId)),
+      draft: (runId, args) =>
+        ready.then(() => {
+          if (!getRun(db, runId)) throw new Error('Unknown session.')
+          const draft = saveAgent(reviewer(args))
+          return 'Saved local draft “' + draft.definition.name + '” in Agents → My agents. No deployment or subscription was created.'
+        }),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
     })
   }

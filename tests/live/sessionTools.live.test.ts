@@ -9,6 +9,10 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PortableAgents } from '../../src/main/portableAgents'
+import { reviewer, testReviewer } from '../../src/main/reviewer'
+import { createHousekeeper } from '../../src/main/housekeeping'
+import { REVIEWER } from '../../src/shared/portableAgents'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
 import { CodexAdapter } from '../../src/main/providers/codex/adapter'
 import type { ModelListResponse } from '../../src/main/providers/codex/protocol/v2/ModelListResponse'
@@ -71,22 +75,23 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
    * Whether an approval asks for one of Orbit's tools, by the tool name its structured fields carry (never by text
    * anywhere in it, which a tool's input could hold): only those are approved, every other request is declined.
    */
-  function asksForOrbitTool(prompt: unknown): boolean {
+  function asksForOrbitTool(prompt: unknown, allowed: RegExp): boolean {
     const p = (prompt ?? {}) as Record<string, unknown>
     const params = (p['params'] ?? {}) as Record<string, unknown>
     const call = (params['toolCall'] ?? p['toolCall'] ?? {}) as Record<string, unknown>
-    return [p['tool_name'], p['toolName'], p['tool'], call['name']].some((name) => typeof name === 'string' && ORBIT_TOOL.test(name))
+    return [p['tool_name'], p['toolName'], p['tool'], call['name']].some((name) => typeof name === 'string' && allowed.test(name))
   }
 
-  function record(adapter: ProviderAdapter) {
+  function record(adapter: ProviderAdapter, allowed = ORBIT_TOOL, onlyRun?: string) {
     const events = new Map<string, NormalizedEvent[]>()
     const unexpected: string[] = []
     adapter.onEvent((runId, e) => {
+      if (onlyRun && onlyRun !== runId) return
       if (!events.has(runId)) events.set(runId, [])
       events.get(runId)!.push(e)
       if (e.type !== 'request.opened') return
       const said = JSON.stringify(e.prompt)
-      const ours = e.kind === 'approval' && asksForOrbitTool(e.prompt)
+      const ours = e.kind === 'approval' && asksForOrbitTool(e.prompt, allowed)
       console.log(`live tools: ${runId} asked (${ours ? 'allowed' : 'declined'}): ${said.slice(0, 400)}`)
       if (!ours) unexpected.push(`${e.kind}: ${said.slice(0, 300)}`)
       const answer: RequestAnswer = e.kind === 'approval' ? { kind: 'approval', decision: ours ? 'accept' : 'decline' } : { kind: 'question', answers: {} }
@@ -148,6 +153,35 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       await stopCodexWatcher()
       await stopCodexServer()
       if (started) console.log(`live codex: stopped the app-server these tests started (pid ${started.pid})`)
+    })
+
+    it('codex saves a reviewer through Orbit and Claude tests the portable rule', { timeout: 240_000 }, async () => {
+      const home = temp()
+      const runId = 'live-tools-draft'
+      server.bind({
+        ...recording,
+        notify: async () => { throw new Error('No notifications') },
+        draft: async (id, args) => {
+          expect(id).toBe(runId)
+          new PortableAgents(() => home).save(reviewer(args))
+          return 'Saved as a local draft.'
+        },
+      })
+      const seen = record(codex, /^(?:orbit\.|mcp__orbit__)draft_pr_reviewer$/, runId)
+      const text = 'Save a local Orbit agent draft named Expired login links. When a GitHub pull request opens, privately flag any path that starts a session with an expired login link, including redirects. No external writes. Include two synthetic examples. Use only the Orbit draft_pr_reviewer tool, once. Do not deploy.'
+      const { nativeRef } = await codex.start({ runId, folder: temp(), model, permissionProfile: 'auto', sessionTools: true }, { text, images: [] })
+      threads.push(nativeRef)
+      await vi.waitFor(() => expect(seen.ended(runId)).toBe(true), { timeout: 200_000, interval: 500 })
+      expect(seen.failures(runId)).toEqual([])
+      expect(seen.unexpected).toEqual([])
+      const { drafts } = new PortableAgents(() => home).list()
+      expect(drafts).toHaveLength(1)
+      expect(drafts[0].definition.on).toEqual(REVIEWER.on)
+      const hk = createHousekeeper('claude')!
+      try {
+        const results = await testReviewer(hk, { ...drafts[0].definition, examples: REVIEWER.examples })
+        expect(results.map(r => r.actual)).toEqual(['flag', 'no_finding'])
+      } finally { await hk.dispose?.() }
     })
 
     it('codex calls start_side_session for its own run, from inside its sandbox', { timeout: 240_000 }, async () => {

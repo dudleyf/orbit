@@ -307,7 +307,7 @@ describe('GeminiAdapter', () => {
     }
 
     it('covers each of the server\'s tools', () => {
-      expect(ORBIT_TOOL_NAMES).toEqual(['mcp_orbit_start_side_session', 'mcp_orbit_send_to_session', 'mcp_orbit_wait_for_session', 'mcp_orbit_read_session', 'mcp_orbit_list_side_sessions', 'mcp_orbit_session_cost', 'mcp_orbit_notify'])
+      expect(ORBIT_TOOL_NAMES).toEqual(['mcp_orbit_start_side_session', 'mcp_orbit_send_to_session', 'mcp_orbit_wait_for_session', 'mcp_orbit_read_session', 'mcp_orbit_list_side_sessions', 'mcp_orbit_session_cost', 'mcp_orbit_notify', 'mcp_orbit_draft_pr_reviewer'])
     })
 
     it.each(ORBIT_TOOL_NAMES)('%s goes through with allow_once, asking nothing', async (name) => {

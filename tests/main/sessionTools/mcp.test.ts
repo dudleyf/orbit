@@ -43,7 +43,7 @@ describe('the orbit MCP server', () => {
     const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL])
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'draft_pr_reviewer'])
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     expect(send!.inputSchema['required']).toEqual(['session', 'prompt'])
     expect(Object.keys(send!.inputSchema['properties'] as object)).toEqual(['session', 'prompt', 'inputs', 'wait'])
@@ -75,6 +75,14 @@ describe('the orbit MCP server', () => {
     expect((start!.inputSchema['properties'] as Record<string, { enum?: string[] }>)['provider']!.enum).toEqual(['claude', 'codex', 'gemini'])
     expect(list!.annotations['readOnlyHint']).toBe(true)
     expect(start!.annotations['readOnlyHint']).toBe(false)
+  })
+
+  it('routes a local draft to the calling session without starting a provider', async () => {
+    const tools = handlers({ draft: vi.fn(async () => 'Local only') })
+    const args = { name: 'Reviewer', instructions: 'Check expiry', examples: [{ input: 'Styles', expect: 'no_finding' }] }
+    await ask({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'draft_pr_reviewer', arguments: args } }, tools)
+    expect(tools.draft).toHaveBeenCalledWith('run-1', args)
+    expect(tools.start).not.toHaveBeenCalled()
   })
 
   it('a tools/call goes to its tool for the calling run and answers its text', async () => {

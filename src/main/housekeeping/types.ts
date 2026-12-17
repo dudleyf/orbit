@@ -16,6 +16,8 @@ export type HousekeepingTask =
   | 'group_tasks'
   | 'screen_tasks'
   | 'kind_tasks'
+  | 'draft_reviewer'
+  | 'test_reviewer'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
 
 export interface HousekeepingResult<T> {
@@ -32,6 +34,8 @@ export interface HousekeepingResult<T> {
  * permissions), and rejects on failure or after HOUSEKEEPING_TIMEOUT_MS; callers log it and keep the plain form.
  */
 export interface Housekeeper {
+  /** The model a proposed task would use, so Orbit can disclose it before sending any text. */
+  modelFor?(task: HousekeepingTask): string
   run<T>(task: HousekeepingTask, input: string): Promise<HousekeepingResult<T>>
   /**
    * Stops every call in flight (its child and temp folder) and refuses later calls. For quit. A backend with cleanup

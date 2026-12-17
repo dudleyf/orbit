@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, fn: Handler) => handlers.set(channel, fn) },
   BrowserWindow: { getAllWindows: vi.fn(() => []), fromWebContents: vi.fn(() => null) },
   shell: { openExternal: vi.fn(), showItemInFolder: vi.fn() },
-  dialog: { showOpenDialog: vi.fn() },
+  dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
   nativeTheme: { themeSource: 'system' },
 }))
 
@@ -100,6 +100,38 @@ describe('registerIpc before the launch check finishes', () => {
     )
     return seen
   }
+
+  it('saves from a known session and exports only the reviewed definition, even with housekeeping off', async () => {
+    const { dialog } = await import('electron')
+    const { createRun } = await import('../../src/main/store/runs')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const { REVIEWER } = await import('../../src/shared/portableAgents')
+    const { name, instructions, examples } = REVIEWER
+    const session = createRun(db, { instruction: 'private chat', provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: '' })
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, supervisor(), NO_JOBS, {
+      agents: AGENTS, ready: Promise.resolve(),
+      sessionTools: { server: { bind: (tools) => { bound = tools } }, waits: new TurnWaits(db, () => false) },
+    })
+    await expect(bound.draft!('unknown', {})).rejects.toThrow(/Unknown session/)
+    await expect(bound.draft!(session.id, { name, instructions, examples })).resolves.toContain('No deployment')
+    const { drafts, model } = await call('orbit:portable:list') as import('../../src/shared/portableAgents').DraftList
+    expect(model).toBeNull()
+    expect(drafts).toHaveLength(1)
+    await expect(call('orbit:portable:preview', REVIEWER, 'another model')).rejects.toThrow(/unavailable/)
+    const filePath = join(root, 'review.json')
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath })
+    await expect(call('orbit:portable:export', drafts[0].definition)).resolves.toBe(true)
+    expect(JSON.parse(readFileSync(filePath, 'utf8'))).toEqual(REVIEWER)
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [filePath] })
+    const imported = await call('orbit:portable:import')
+    vi.mocked(dialog.showOpenDialog).mockClear()
+    vi.mocked(dialog.showSaveDialog).mockClear()
+    const copy = await call('orbit:portable:save', imported) as import('../../src/shared/portableAgents').AgentDraft
+    expect(copy.id).not.toBe(drafts[0].id)
+    await call('orbit:portable:remove', copy)
+    await expect(call('orbit:portable:list')).resolves.toMatchObject({ drafts })
+  })
 
   it('registers every channel at once and holds a call that acts until ready resolves', async () => {
     const claude = new FakeAdapter('claude')

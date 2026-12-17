@@ -24,6 +24,7 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
+  draft?(runId: string, args: Record<string, unknown>): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
 }
 
@@ -44,6 +45,7 @@ export const COST_TOOL = 'session_cost'
 export const SEND_TOOL = 'send_to_session'
 export const WAIT_TOOL = 'wait_for_session'
 export const READ_TOOL = 'read_session'
+export const DRAFT_TOOL = 'draft_pr_reviewer'
 export const NOTIFY_TOOL = 'notify'
 
 /**
@@ -230,6 +232,31 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: DRAFT_TOOL,
+    title: 'Save a PR reviewer draft',
+    description:
+      'When asked to turn this conversation into an Orbit agent for newly opened GitHub pull requests, save a new private local draft. It reads the PR and repository at the PR head and proposes a private report. No deployment, notifications, cross-run memory or external writes. Include only reusable rules and synthetic examples. Never include credentials, raw conversation or account details.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        instructions: { type: 'string' },
+        examples: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { input: { type: 'string' }, expect: { type: 'string', enum: ['flag', 'no_finding'] } },
+            required: ['input', 'expect'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['name', 'instructions', 'examples'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ] as const
 
 /** The names of every tool the server lists, for a client that must name them (agy's auto-allowed Orbit tools). */
@@ -267,6 +294,7 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome
     if (name === WAIT_TOOL) return tools.wait(runId, args, signal)
     if (name === READ_TOOL) return tools.read(runId, args)
     if (name === LIST_TOOL) return tools.list(runId)
+    if (name === DRAFT_TOOL && tools.draft) return tools.draft(runId, args)
     if (name === COST_TOOL) return tools.cost(runId)
     if (name === NOTIFY_TOOL) return tools.notify(runId, args)
     return null

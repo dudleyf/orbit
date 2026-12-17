@@ -237,3 +237,24 @@ hosting only. It does not qualify a host for one-click deployment.
 **Implementation decision after the proof:** which hosts can Orbit manage completely, which require a provider
 handoff, and is that handoff useful enough to offer? If neither host clears the checks, keep the definition
 portable and report the gaps. Adding Orbit infrastructure would be a separate product decision.
+
+## First proof results · 17 December 2026 · TOOL-666
+
+**Local authoring and transfer passed. Neither host qualified for deployment from Orbit.** The first version
+saves personal PR reviewer drafts. A user can ask an Orbit session to save one, choose **Agents → New agent**,
+or import JSON. Test examples sends the instructions and synthetic inputs to the displayed housekeeping model
+only on request. The host comparison explains the manual checks and can copy instructions. It never creates
+a subscription. The concrete repository is entered at handoff and omitted from the export. Review free text
+for sensitive details before sharing. A shared file gives each person an independent draft.
+
+| Check | Observed on the test accounts |
+| --- | --- |
+| Chat to local storage | A signed-in Codex session called the Orbit draft tool through the real relay. Claude evaluated the saved instructions against two fixed synthetic PR descriptions. It flagged the regression and cleared the benign change. |
+| Model behavior | Codex and Claude each generated a draft and passed both examples for the reference definition. This establishes behavior on these inputs only. |
+| Local lifecycle | Verified a restart and revision history in an isolated Mac app. Automated tests cover import, export, stale updates, missing access, unsupported events, broader permissions, inconsistent model output and local removal. |
+| Codex 0.178.0-alpha.5 | No documented or advertised provisioning and read-back route for an event subscription through the tested client. A cloud chat is a separate manual setup path. |
+| Claude Code 2.1.350 | The routine tool can attach a GitHub trigger to an existing routine. No verified CLI path for event-only creation, enforced read-only access before the first event and lifecycle management. No temporary timer was created. |
+| Remote checks | Blocked at setup on both accounts. No live repository subscription, offline event delivery, PR-head checkout, negative event controls, private history, pause, transfer, removal or team succession was verified. No remote resources to clean up. |
+
+Revisit activation when a provider can demonstrate the missing controls. Keep manual setup distinct from
+a managed installation and leave the standing readers unchanged.

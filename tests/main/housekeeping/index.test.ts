@@ -65,6 +65,9 @@ describe('createHousekeeper', () => {
       },
     })!
     expect(hk).not.toHaveProperty('backend')
+    expect(hk.modelFor?.('draft_reviewer')).toBe(hk.modelFor?.('test_reviewer'))
+    expect(hk.modelFor?.('test_reviewer')).toMatch(/^gpt-/)
+    expect(hk.modelFor?.('tickets')).toMatch(/^claude-/)
     expect(await hk.run('title', 'x')).toMatchObject({ backend: 'codex', model: 'gpt-6.1-terra' })
     expect(await hk.run('tickets', 'INT-1')).toMatchObject({ backend: 'claude', model: 'claude-haiku-5-5' })
   })

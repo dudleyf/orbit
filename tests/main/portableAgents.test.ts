@@ -1,0 +1,109 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { PortableAgents, readAgentJson } from '../../src/main/portableAgents'
+import { generateReviewer, reviewer, testReviewer } from '../../src/main/reviewer'
+import type { Housekeeper } from '../../src/main/housekeeping'
+import { REVIEWER, hostChecks, parseAgentDefinition, setupText } from '../../src/shared/portableAgents'
+
+let home: string
+const store = new PortableAgents(() => home)
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'orbit-agent-'))
+})
+afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+it('reopens conversation drafts offline and guards history and removal against stale editors', () => {
+  expect(store.list().drafts).toEqual([])
+  const { name, instructions, examples } = REVIEWER
+  const first = store.save(reviewer({ name, instructions, examples }))
+  const folder = join(home, 'agents', first.id)
+  expect(statSync(folder).mode & 0o777).toBe(0o700)
+  expect(statSync(join(folder, 'definition.json')).mode & 0o777).toBe(0o600)
+  const reopened = new PortableAgents(() => home)
+  expect(reopened.list().drafts).toEqual([first])
+  const edit = reopened.save({ ...first.definition, name: 'A change' }, first)
+  expect(store.history(first.id)).toEqual([edit, first])
+  expect(() => store.save(REVIEWER, first)).toThrow(/changed/)
+  expect(() => store.remove(first)).toThrow(/changed/)
+  const path = join(home, 'export.json')
+  writeFileSync(path, JSON.stringify(edit.definition, null, 2))
+  const copy = store.save(readAgentJson(path))
+  expect(copy.id).not.toBe(first.id)
+  expect(copy.definition).toEqual(edit.definition)
+  expect(copy.revision).toBe(1)
+  store.remove(edit)
+  expect(store.list().drafts).toEqual([copy])
+})
+
+it('isolates damaged drafts, refuses links, invalid IDs and unexpected files on deletion', () => {
+  const bad = store.save(REVIEWER)
+  const good = store.save(REVIEWER)
+  writeFileSync(join(home, 'agents', bad.id, 'definition.json'), '{')
+  expect(store.list().problems).toHaveLength(1)
+  expect(store.list().drafts).toEqual([good])
+  expect(() => store.history('../other')).toThrow(/ID/)
+  const path = join(home, 'agents', good.id, 'other')
+  symlinkSync(join(home, 'agents', good.id, 'definition.json'), path)
+  expect(() => readAgentJson(path)).toThrow(/regular/)
+  expect(() => store.remove(good)).toThrow()
+  expect(readFileSync(path, 'utf8')).toContain(REVIEWER.name)
+})
+
+it('rejects binding metadata, oversized or credential-shaped content, broader actions and untrusted model keys', () => {
+  for (const fields of [
+    { account: 'a' },
+    { on: [] },
+    { requires: {} },
+    { externalWrites: 'allowed' },
+    { instructions: 'ghp_' + 'x'.repeat(36) },
+    { instructions: 'Bearer\t' + 'x'.repeat(36) },
+    { examples: [{ input: 'Bearer\n' + 'x'.repeat(36), expect: 'flag' }] },
+    { instructions: 'x'.repeat(12001) },
+    { examples: [{ input: 'x', expect: 'flag', token: 'a' }] },
+  ])
+    expect(() => parseAgentDefinition({ ...REVIEWER, ...fields })).toThrow()
+  expect(() => reviewer(REVIEWER)).toThrow()
+  expect(() => reviewer({ ...REVIEWER, examples: [] })).toThrow()
+})
+
+it('keeps unknown triggers, wider grants and continuity visible, with manual hosts gated', () => {
+  const d = parseAgentDefinition({
+    ...REVIEWER,
+    on: [{ resource: 'webRepo', event: 'github.pull_request' }],
+    requires: { webRepo: ['push'] },
+    continuity: 'persistent',
+  })
+  for (const host of ['chatgpt', 'claude'] as const) {
+    expect(hostChecks(d, host).join(' ')).toMatch(/opening.*memory.*access/i)
+    expect(hostChecks(REVIEWER, host).join(' ')).toMatch(/cannot/)
+  }
+  expect(setupText(REVIEWER, 'example/web')).toContain('example/web')
+})
+
+it('withholds labels and local state from the test model and fails incomplete batches', async () => {
+  const run = vi.fn().mockResolvedValue({ value: { results: [] } })
+  const hk = { run } as unknown as Housekeeper
+  await expect(testReviewer(hk, REVIEWER)).rejects.toThrow(/every example/)
+  expect(JSON.parse(run.mock.calls[0][1])).toEqual({
+    instructions: REVIEWER.instructions,
+    inputs: REVIEWER.examples.map((e, id) => ({ id, input: e.input })),
+  })
+  const hit = { id: 0, actual: 'flag', reason: 'Regression' }
+  const miss = { id: 1, actual: 'no_finding', reason: 'Styles' }
+  run.mockResolvedValue({ value: { results: [miss, hit] } })
+  expect((await testReviewer(hk, REVIEWER)).map((r) => r.actual)).toEqual(['flag', 'no_finding'])
+  for (const pair of [
+    [hit, hit],
+    [hit, { ...miss, actual: 'unverified' }],
+  ]) {
+    run.mockResolvedValue({ value: { results: pair } })
+    await expect(testReviewer(hk, REVIEWER)).rejects.toThrow(/Invalid/)
+  }
+  run.mockClear()
+  await expect(generateReviewer(hk, 'ghp_' + 'q'.repeat(40))).rejects.toThrow(/credentials/)
+  expect(run).not.toHaveBeenCalled()
+  run.mockResolvedValue({ value: { scope: 'unsupported' } })
+  await expect(generateReviewer(hk, 'Notify the team')).rejects.toThrow(/private review/)
+})
