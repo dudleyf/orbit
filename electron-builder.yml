@@ -61,6 +61,16 @@ electronFuses:
   onlyLoadAppFromAsar: true
   enableCookieEncryption: true
 dmg:
+  # The website links to releases/latest/download/Orbit.dmg. Only the updater ZIP needs a versioned name.
+  artifactName: Orbit.dmg
+  title: Install Orbit
+  # The background sets the 640 x 384 Finder window. Its arrow runs between these icon centers.
+  background: build/installer.png
+  iconSize: 112
+  iconTextSize: 14
+  contents:
+    - { type: file, x: 162, y: 218 }
+    - { type: link, path: /Applications, x: 478, y: 218 }
   writeUpdateInfo: false
   # Signed with the Developer ID like the app; the release workflow then notarizes and staples the dmg itself
   # (electron-builder notarizes only the app, and a signed dmg without its own ticket fails Gatekeeper).
