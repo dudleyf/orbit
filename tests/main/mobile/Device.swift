@@ -45,14 +45,42 @@ struct Credential: Codable {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "OrbitMobilePilot",
          kSecAttrAccount as String: "pairedMac"]
     }
-    func save() throws {
-        var item = Self.query
+    static var pendingQuery: [String: Any] {
+        var item = query
+        item[kSecAttrAccount as String] = "pendingMac"
+        return item
+    }
+
+    func stage() throws {
+        guard mode.isLive else { throw PilotError.invalidAddress }
+        let data = try JSONEncoder().encode(self)
+        let status = SecItemUpdate(Self.pendingQuery as CFDictionary, [kSecValueData: data] as CFDictionary)
+        if status == errSecItemNotFound { try Self.insert(data, into: Self.pendingQuery) }
+        else if status != errSecSuccess { throw PilotError.invalidAddress }
+    }
+
+    func save(replacingTest previous: Credential?) throws {
+        let data = try JSONEncoder().encode(self)
+        if let previous {
+            // Leave the old pairing usable through scanning and Mac confirmation.
+            // An unreadable or changed credential must never be overwritten.
+            guard previous.mode == .pilot, mode.isLive, let stored = try Self.load(),
+                  stored.mode == .pilot, stored.identity == previous.identity, stored.address == previous.address,
+                  SecItemUpdate(Self.query as CFDictionary, [kSecValueData: data] as CFDictionary) == errSecSuccess
+            else { throw PilotError.invalidAddress }
+            return
+        }
+        try Self.insert(data, into: Self.query)
+    }
+
+    private static func insert(_ data: Data, into query: [String: Any]) throws {
+        var item = query
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        item[kSecValueData as String] = try JSONEncoder().encode(self)
+        item[kSecValueData as String] = data
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw PilotError.invalidAddress }
     }
-    static func load() throws -> Self? {
-        var item = query
+    static func load(pending: Bool = false) throws -> Self? {
+        var item = pending ? pendingQuery : query
         item[kSecReturnData as String] = true
         var data: CFTypeRef?
         let result = SecItemCopyMatching(item as CFDictionary, &data)
@@ -107,7 +135,9 @@ struct Credential: Codable {
 
     let session = Session()
     var credential: Credential?
-    var scanning = false
+    var scanID: UUID?
+    var loadingFailed = false
+    private(set) var pendingPairing: Credential?
     var connecting = false
     var code = ""
     var error = ""
@@ -139,7 +169,7 @@ struct Credential: Codable {
     }
     var unavailable: String {
         mode.isLive ? "Mac unavailable. Reconnect to open the session." :
-            "Mac unavailable. Check that the pilot is still open."
+            "The test session is unavailable. Scan a new code to connect to Orbit."
     }
 
     #if os(iOS)
@@ -152,6 +182,7 @@ struct Credential: Codable {
 
     func sceneChanged(_ phase: ScenePhase) {
         self.phase = phase
+        if phase != .active { scanID = nil }
         guard phase == .background else { return }
         foreground = UUID()
         authentication?.invalidate()
@@ -194,31 +225,70 @@ struct Credential: Codable {
         #else
         guard !started else { return }
         started = true
-        do { credential = try Credential.load() }
-        catch { self.error = "Could not open the saved connection." }
-        reconnectOnActive = credential?.mode.isLive == true
-        if credential?.mode == .pilot {
-            error = "A test Mac is saved. Forget it to scan a new code."
-        }
+        loadConnection()
         #endif
     }
 
+    #if os(iOS)
+    func loadConnection() {
+        guard !navigating, credential == nil else { return }
+        do {
+            let saved = try Credential.load()
+            pendingPairing = saved?.mode.isLive == true ? nil : try Credential.load(pending: true)
+            credential = saved
+            loadingFailed = false
+            error = ""
+            reconnectOnActive = credential?.mode.isLive == true
+        } catch {
+            loadingFailed = true
+            self.error = "Unlock your iPhone and try again."
+        }
+    }
+
+    func scan() async {
+        guard canPair else { return }
+        let attempt = foreground
+        let allowed = await AVCaptureDevice.requestAccess(for: .video)
+        guard foreground == attempt, canPair else { return }
+        guard allowed, DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
+            error = "Camera unavailable. Check camera access in Settings."
+            return
+        }
+        error = ""
+        scanID = UUID()
+    }
+    #endif
+
+    private var canPair: Bool {
+        !navigating && !online && !loadingFailed && mode == .pilot && scanID == nil
+    }
+
     func pair(_ payload: String) async {
-        guard !connecting, credential == nil else { return }
-        scanning = false
+        guard canPair else { return }
+        let previous = credential
         connecting = true
         error = ""
         do {
+            defer {
+                connecting = false
+                code = ""
+            }
             guard payload.utf8.count < 3000 else { throw PilotError.oversized }
             let invite = try JSONDecoder().decode(Invitation.self, from: Data(payload.utf8))
             guard let mode = SessionMode(rawValue: invite.orbit),
+                  (previous == nil && pendingPairing == nil) || mode.isLive,
                   UUID(uuidString: invite.token) != nil else { throw PilotError.invalidAddress }
             #if os(macOS)
             guard mode == .pilot else { throw PilotError.invalidAddress }
             #endif
             let value = try await claim(invite, mode: mode)
             #if os(iOS)
-            try value.save()
+            if mode.isLive {
+                code = ""
+                await finishPairing(value, replacingTest: previous)
+                return
+            }
+            try value.save(replacingTest: nil)
             #endif
             credential = value
         } catch {
@@ -226,10 +296,8 @@ struct Credential: Codable {
             #if os(macOS)
             if verifying { exit(1) }
             #endif
+            return
         }
-        connecting = false
-        code = ""
-        guard credential != nil else { return }
         #if os(iOS)
         if phase != .active {
             reconnectOnActive = true
@@ -238,6 +306,61 @@ struct Credential: Codable {
         #endif
         await reconnect()
     }
+
+    #if os(iOS)
+    func resumePairing() async {
+        guard canPair, let candidate = pendingPairing, candidate.mode.isLive else { return }
+        connecting = true
+        error = ""
+        defer { connecting = false }
+        await finishPairing(candidate, replacingTest: credential)
+    }
+
+    // The Mac commits the grant on the first successful read, not on PIN entry.
+    // Keep the candidate isolated from any test draft or pending request until then.
+    private func finishPairing(_ value: Credential, replacingTest previous: Credential?) async {
+        let attempt = foreground
+        guard await authenticate("Unlock your Mac session.") else {
+            error = pendingPairing == nil ? "Pairing canceled. Close the pairing window on your Mac and try again." :
+                "Unlock your iPhone to finish pairing."
+            return
+        }
+        do {
+            let phone = try Phone(address: value.address, identity: value.identity)
+            defer {
+                if session.phone !== phone { Task { await phone.client.close() } }
+            }
+            // The Mac may save the grant even if we lose the reply or lock mid-read.
+            try value.stage()
+            pendingPairing = value
+            let result = try await phone.send(Request(action: "read")) { [weak self] in
+                self?.phase == .active && self?.foreground == attempt
+            }
+            guard result.status == "ok" else { throw PilotError.missingResponse }
+            try value.save(replacingTest: previous)
+            SecItemDelete(Credential.pendingQuery as CFDictionary)
+            clearConnection()
+            credential = value
+            let direct = try await phone.client.path().isDirect
+            guard foreground == attempt, phase == .active else {
+                reconnectOnActive = true
+                return
+            }
+            if value.mode == .home {
+                home = try HomePage(result)
+            } else {
+                try session.apply(result, mode: value.mode)
+            }
+            session.phone = phone
+            session.route = direct ? "Direct" : "Relay"
+            unlocked = true
+            online = true
+        } catch {
+            self.error = mode.isLive ? unavailable :
+                "Couldn’t finish pairing. Check Orbit Mobile on your Mac before scanning a new code."
+        }
+    }
+    #endif
 
     private func claim(_ invite: Invitation, mode: SessionMode) async throws -> Credential {
         let identity = try Identity.generate()
@@ -753,14 +876,22 @@ struct Credential: Codable {
 
     #if os(iOS)
     func forget() {
-        let result = SecItemDelete(Credential.query as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else {
-            disconnect()
-            error = "Unlock your phone to forget this Mac."
-            return
+        for query in [Credential.pendingQuery, Credential.query] {
+            let result = SecItemDelete(query as CFDictionary)
+            guard result == errSecSuccess || result == errSecItemNotFound else {
+                disconnect()
+                error = "Unlock your phone to forget this Mac."
+                return
+            }
+            pendingPairing = nil
         }
+        clearConnection()
+    }
+
+    private func clearConnection() {
         disconnect()
         credential = nil
+        pendingPairing = nil
         unlocked = false
         reconnectOnActive = false
         session.page = nil
@@ -817,15 +948,18 @@ struct DeviceView: View {
         .preferredColorScheme(.dark)
         #if os(iOS)
         .onChange(of: phase, initial: true) { _, phase in device.sceneChanged(phase) }
-        .sheet(isPresented: $device.scanning) {
-            if phase == .active {
+        .sheet(isPresented: Binding(get: { device.scanID != nil }, set: { if !$0 { device.scanID = nil } })) {
+            if phase == .active, let id = device.scanID {
                 Scanner { payload in
-                    guard device.scanning else { return }
-                    device.scanning = false
-                    Task { await device.pair(payload) }
+                    Task { @MainActor in
+                        guard phase == .active, device.scanID == id else { return }
+                        device.scanID = nil
+                        if let payload { await device.pair(payload) }
+                        else { device.error = "Camera unavailable. Try scanning again." }
+                    }
                 }
                 .overlay(alignment: .topTrailing) {
-                    Button("Cancel") { device.scanning = false }
+                    Button("Cancel") { device.scanID = nil }
                         .buttonStyle(.borderedProminent).tint(.black.opacity(0.7)).padding()
                 }
             } else {
@@ -881,7 +1015,7 @@ struct DeviceView: View {
 
 #if os(iOS)
 struct Scanner: UIViewControllerRepresentable {
-    let found: @MainActor (String) -> Void
+    let found: @MainActor (String?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(found) }
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let view = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])])
@@ -889,11 +1023,19 @@ struct Scanner: UIViewControllerRepresentable {
         return view
     }
     func updateUIViewController(_ view: DataScannerViewController, context: Context) {
-        do { try view.startScanning() } catch { found("") }
+        guard !view.isScanning else { return }
+        do { try view.startScanning() } catch { found(nil) }
+    }
+    static func dismantleUIViewController(_ view: DataScannerViewController, coordinator: Coordinator) {
+        view.delegate = nil
+        view.stopScanning()
     }
     @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let found: @MainActor (String) -> Void
-        init(_ found: @escaping @MainActor (String) -> Void) { self.found = found }
+        let found: @MainActor (String?) -> Void
+        init(_ found: @escaping @MainActor (String?) -> Void) { self.found = found }
+        func dataScanner(_ scanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            found(nil)
+        }
         func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
             for case let .barcode(code) in items {
                 if let payload = code.payloadStringValue { scanner.stopScanning(); found(payload); break }

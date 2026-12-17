@@ -10,6 +10,8 @@ Search the current Home page by title, project, group or status. Tap a section h
 
 If delivery is uncertain, check the Mac before sending again. Pending request IDs and drafts on the phone last while the app remains open. The Mac keeps receipts across restarts. The phone authenticates after backgrounding and before a decision.
 
+A saved test pairing offers **Scan QR code** on launch. Scan a live code from Orbit and confirm on the Mac to replace the test connection. Canceling the scan or entering an invalid code keeps the test pairing. If the first read is interrupted after approval, **Finish pairing** retries the saved candidate after unlocking. The **Test session** menu lets you reconnect to a running trial or forget it.
+
 Existing single-session pairings stay limited to that Claude session. To switch access, choose **Revoke iPhone access** in Orbit’s Mac menu, **Forget Mac** on the phone, then pair again. You can still select just one eligible Claude session instead of Home.
 
 The Mac saves the device grant encrypted with Electron safeStorage. The phone holds its credential in the device Keychain. Orbit starts the helper again when it reopens. If disconnected, choose Reconnect on the phone. From the Mac menu use **Revoke iPhone access** to stop both reads and writes, including after restart. **Forget Mac** deletes only the local phone credential.

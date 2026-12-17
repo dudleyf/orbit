@@ -1,5 +1,4 @@
 import SwiftUI
-import VisionKit
 import AVFoundation
 
 let canvas = Color(red: 0.075, green: 0.079, blue: 0.094)
@@ -120,43 +119,69 @@ struct MobileRoot: View {
                     } else if device.connecting {
                         ProgressView("Connecting to Mac…")
                     } else {
-                        let paired = device.credential != nil
-                        Text(paired ? "Connect to your Mac" : "Pair with your Mac").font(.title.bold())
-                        if !paired {
-                            Text("In the Orbit menu bar on your Mac, choose Orbit Mobile, then Pair iPhone with Orbit Home.")
-                                .foregroundStyle(.secondary)
-                        }
-                        if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(.orange) }
-                        if device.composer != nil && !device.startNotice.isEmpty {
-                            Text(verbatim: device.startNotice).foregroundStyle(.orange)
-                        }
-                        if paired {
-                            Button("Reconnect") { Task { await device.reconnect() } }
-                                .buttonStyle(PrimaryAction()).disabled(device.navigating)
-                            Button("Forget Mac", role: .destructive) { confirmingForget = true }
-                                .disabled(device.navigating).frame(minHeight: 44)
-                        } else {
-                            Button {
-                                Task {
-                                    guard await AVCaptureDevice.requestAccess(for: .video),
-                                          DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
-                                        device.error = "Camera unavailable. Check camera access in Settings."
-                                        return
-                                    }
-                                    device.scanning = true
-                                }
-                            } label: {
-                                Label("Scan QR code", systemImage: "qrcode.viewfinder")
-                            }.buttonStyle(PrimaryAction())
-                            if AVCaptureDevice.authorizationStatus(for: .video) == .denied,
-                               let url = URL(string: UIApplication.openSettingsURLString) {
-                                Link("Open Settings", destination: url)
-                            }
-                        }
+                        connectionOptions
                     }
                     Spacer(minLength: 50)
-                }.multilineTextAlignment(.center).padding(.horizontal, 28).frame(minHeight: bounds.size.height)
+                }.multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                    .frame(maxWidth: .infinity, minHeight: bounds.size.height)
             }
+        }
+    }
+
+    @ViewBuilder private var connectionOptions: some View {
+        let test = device.credential?.mode == .pilot
+        let pending = device.pendingPairing != nil
+        if device.loadingFailed {
+            Text("Can’t open saved connection").font(.title.bold())
+        } else if pending {
+            Text("Finish pairing").font(.title.bold())
+            Text("If Orbit on your Mac shows **iPhone paired**, try the connection again. Otherwise, scan a new code.")
+                .foregroundStyle(.secondary)
+        } else if device.mode.isLive {
+            Text("Connect to your Mac").font(.title.bold())
+        } else {
+            Text(test ? "Pair with Orbit Home" : "Pair with your Mac").font(.title.bold())
+            if test {
+                Text("Your iPhone is paired with a test session. Scan a new code to switch to your Orbit cards.")
+                    .foregroundStyle(.secondary)
+            }
+            Text("On your Mac, click the Orbit menu bar icon. Choose **Orbit Mobile** → **Pair iPhone with Orbit Home…** → **Show QR code**.")
+                .foregroundStyle(.secondary)
+        }
+        if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(.orange) }
+        if device.composer != nil && !device.startNotice.isEmpty {
+            Text(verbatim: device.startNotice).foregroundStyle(.orange)
+        }
+        if device.loadingFailed {
+            Button("Try again") { device.loadConnection() }.buttonStyle(PrimaryAction())
+        } else if device.mode.isLive {
+            Button("Reconnect") { Task { await device.reconnect() } }
+                .buttonStyle(PrimaryAction()).disabled(device.navigating)
+        } else {
+            let scan = Button { Task { await device.scan() } } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+            }.disabled(device.navigating)
+            if pending {
+                Button("Finish pairing") { Task { await device.resumePairing() } }
+                    .buttonStyle(PrimaryAction()).disabled(device.navigating)
+                scan.frame(minHeight: 44)
+            } else {
+                scan.buttonStyle(PrimaryAction())
+            }
+            if AVCaptureDevice.authorizationStatus(for: .video) == .denied,
+               let url = URL(string: UIApplication.openSettingsURLString) {
+                Link("Open Settings", destination: url)
+            }
+        }
+        if test && !pending {
+            Menu("Test session") {
+                Button("Reconnect to test session") { Task { await device.reconnect() } }
+                Button("Forget test pairing", role: .destructive) { confirmingForget = true }
+            }.disabled(device.navigating).frame(minHeight: 44)
+        } else if device.credential != nil || pending {
+            Button("Forget Mac", role: .destructive) { confirmingForget = true }
+                .disabled(device.navigating).frame(minHeight: 44)
         }
     }
 }
