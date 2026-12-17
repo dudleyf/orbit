@@ -187,62 +187,84 @@ private func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
     ] as CFDictionary)
 }
 
-struct AttachmentComposer: View {
+struct MessageComposer: View {
+    private enum Picker { case photos, files }
+
     let draft: MobileDraft
-    var disabled: Bool
-    var canAttach: Bool
+    let prompt: String
+    let sendLabel: String
+    let editing: FocusState<Bool>.Binding
+    let locked: Bool
+    let supportsAttachments: Bool
+    let sendAllowed: Bool
+    let send: () -> Void
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var height
+    @State private var showingOptions = false
+    @State private var nextPicker: Picker?
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
 
+    private var canAdd: Bool {
+        !locked && !draft.loading && draft.items.count < MobileAttachment.countLimit
+    }
+
+    private var canSend: Bool {
+        sendAllowed && !locked && draft.canSend && (supportsAttachments || draft.items.isEmpty)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !draft.items.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(draft.items) { item in
-                            HStack(spacing: 6) {
-                                if let image = item.preview {
-                                    Image(uiImage: UIImage(cgImage: image))
-                                        .resizable().scaledToFill().frame(width: 36, height: 36)
-                                        .clipped().cornerRadius(6)
-                                        .accessibilityLabel(Text(verbatim: item.file.name))
-                                } else {
-                                    Label(item.file.name, systemImage: "doc")
-                                        .lineLimit(1).frame(maxWidth: 150)
-                                }
-                                Button { draft.remove(item.id) } label: {
-                                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                                }
-                                .accessibilityLabel("Remove \(item.file.name)")
-                                .disabled(disabled)
-                            }
-                            .padding(.leading, 6).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                        }
+        VStack(alignment: .leading, spacing: 4) {
+            if !draft.items.isEmpty { previews }
+            HStack(alignment: .bottom, spacing: 2) {
+                if supportsAttachments {
+                    Button {
+                        editing.wrappedValue = false
+                        showingOptions = true
+                    } label: {
+                        circle("plus", foreground: canAdd ? .primary : .secondary, background: surface)
                     }
+                    .accessibilityLabel("Add attachment")
+                    .disabled(!canAdd)
                 }
-                .scrollIndicators(.hidden)
-            }
-            HStack(spacing: 10) {
-                Menu {
-                    Button("Photos", systemImage: "photo.on.rectangle") { pickingPhotos = true }
-                    Button("Files", systemImage: "folder") { pickingFiles = true }
+                TextField(type.isAccessibilitySize ? "Message" : prompt,
+                          text: Binding(get: { draft.text }, set: { draft.text = $0 }), axis: .vertical)
+                    .lineLimit(1...(type.isAccessibilitySize || height == .compact ? 2 : 4))
+                    .textFieldStyle(.plain)
+                    .focused(editing)
+                    .disabled(locked)
+                    .padding(.leading, supportsAttachments ? 0 : 10)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Message")
+                Button {
+                    editing.wrappedValue = false
+                    send()
                 } label: {
-                    Label("Attach", systemImage: "plus.circle").frame(minHeight: 44)
+                    circle("arrow.up", foreground: canSend ? canvas : .secondary, background: canSend ? accent : surface)
                 }
-                PasteButton(supportedContentTypes: [.image, .fileURL]) { items in
-                    let sources = items.map(AttachmentSource.pasted)
-                    Task { await draft.add(sources) }
-                }
-                .labelStyle(.iconOnly)
-                if draft.loading { ProgressView().accessibilityLabel("Reading attachments") }
+                .accessibilityLabel(sendLabel)
+                .disabled(!canSend)
             }
-            .disabled(disabled || !canAttach || draft.loading || draft.items.count >= MobileAttachment.countLimit)
+            .padding(3)
+            .background(surface, in: RoundedRectangle(cornerRadius: 24))
+            .overlay {
+                RoundedRectangle(cornerRadius: 24)
+                    .strokeBorder(editing.wrappedValue ? accent.opacity(0.55) : .white.opacity(0.18))
+                    .allowsHitTesting(false)
+            }
+            if draft.loading { ProgressView("Reading attachments…").font(.footnote) }
             if let problem = draft.problem {
                 Text(verbatim: problem).font(.footnote).foregroundStyle(.orange)
             }
+            if let warning = !supportsAttachments && !draft.items.isEmpty
+                ? "Update Orbit on your Mac to send attachments." : draft.textWarning {
+                Text(verbatim: warning).font(.footnote).foregroundStyle(.orange)
+            }
         }
         .buttonStyle(.plain)
+        .sheet(isPresented: $showingOptions, onDismiss: openPicker) { options }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await draft.add(urls.map(AttachmentSource.pickedFile)) }
@@ -256,6 +278,78 @@ struct AttachmentComposer: View {
             guard !selection.isEmpty else { return }
             photos = []
             Task { await draft.add(selection.map(AttachmentSource.photo)) }
+        }
+    }
+
+    private func circle(_ symbol: String, foreground: Color, background: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(foreground)
+            .frame(width: 34, height: 34)
+            .background(background, in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private var previews: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(draft.items) { item in
+                    HStack(spacing: 6) {
+                        if let image = item.preview {
+                            Image(uiImage: UIImage(cgImage: image))
+                                .resizable().scaledToFill().frame(width: 36, height: 36)
+                                .clipped().cornerRadius(6)
+                                .accessibilityLabel(Text(verbatim: item.file.name))
+                        } else {
+                            Label(item.file.name, systemImage: "doc")
+                                .lineLimit(1).frame(maxWidth: 150)
+                        }
+                        Button { draft.remove(item.id) } label: {
+                            Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Remove \(item.file.name)")
+                        .disabled(locked)
+                    }
+                    .padding(.leading, 6).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var options: some View {
+        NavigationStack {
+            List {
+                Button("Photos", systemImage: "photo.on.rectangle") { choose(.photos) }
+                Button("Files", systemImage: "folder") { choose(.files) }
+                PasteButton(supportedContentTypes: [.image, .fileURL]) { items in
+                    let sources = items.map(AttachmentSource.pasted)
+                    showingOptions = false
+                    Task { await draft.add(sources) }
+                }
+            }
+            .buttonStyle(.automatic)
+            .disabled(!supportsAttachments || !canAdd)
+            .navigationTitle("Add attachment")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Cancel") { showingOptions = false } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func choose(_ picker: Picker) {
+        nextPicker = picker
+        showingOptions = false
+    }
+
+    private func openPicker() {
+        defer { nextPicker = nil }
+        guard supportsAttachments, canAdd else { return }
+        switch nextPicker {
+        case .photos: pickingPhotos = true
+        case .files: pickingFiles = true
+        case nil: break
         }
     }
 }

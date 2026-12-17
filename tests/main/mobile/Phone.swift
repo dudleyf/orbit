@@ -43,12 +43,12 @@ struct HomeCard: Codable, Identifiable, Sendable {
     var id: Data { Data(session.utf8) }
 }
 
-struct HomeProject: Codable, Sendable {
+struct HomeProject: Codable, Equatable, Sendable {
     let id: String
     let label: String
 }
 
-struct HomeModel: Codable, Sendable {
+struct HomeModel: Codable, Equatable, Sendable {
     let id: String
     let label: String
     let efforts: [String]
@@ -56,25 +56,26 @@ struct HomeModel: Codable, Sendable {
 }
 
 struct HomePage {
+    struct StartOptions: Equatable {
+        let projects: [HomeProject]
+        let models: [HomeModel]
+        let permissions: String
+        let revision: String
+        let attachments: Bool
+    }
+
     let cards: [HomeCard]
-    let projects: [HomeProject]
-    let models: [HomeModel]
-    let permissions: String
-    let revision: String
+    let startOptions: StartOptions
     let more: Bool
-    let attachments: Bool
 
     init(_ result: ResultPage) throws {
         guard result.status == "ok", let cards = result.cards, let projects = result.projects,
               let models = result.models, let permissions = result.permissions,
               let revision = result.revision else { throw PilotError.missingResponse }
         self.cards = cards
-        self.projects = projects
-        self.models = models
-        self.permissions = permissions
-        self.revision = revision
+        self.startOptions = StartOptions(projects: projects, models: models, permissions: permissions,
+                                         revision: revision, attachments: result.attachments == true)
         self.more = result.more == true
-        self.attachments = result.attachments == true
     }
 }
 

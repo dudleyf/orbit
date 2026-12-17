@@ -481,58 +481,12 @@ struct Conversation: View {
 
     private func composer(_ page: ResultPage, target: WriteTarget) -> some View {
         let blocked = mode.isLive && page.blocked != nil
-        let canSend = !controlsDisabled && !blocked && session.composer.canSend &&
-            (page.attachments == true || session.composer.items.isEmpty)
-        let prompt = dynamicTypeSize.isAccessibilitySize ? "Message" :
-            (mode.isLive ? "Message the session" : "Message the test agent")
-        let maximumLines = dynamicTypeSize.isAccessibilitySize ? (composing ? 2 : 3) : 5
-
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(prompt, text: $session.draft, axis: .vertical)
-                    .font(.body)
-                    .lineLimit(1...maximumLines)
-                    .textFieldStyle(.plain)
-                    .focused($composing)
-                    .disabled(session.busy)
-                    .padding(.leading, 12)
-                    .padding(.vertical, 11)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("Message")
-                Button {
-                    composing = false
-                    submit("reply", target)
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(canSend ? canvas : .secondary)
-                        .frame(width: 34, height: 34)
-                        .background(canSend ? accent : surface, in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .accessibilityLabel("Send message")
-            }
-            if page.attachments == true || !session.composer.items.isEmpty {
-                AttachmentComposer(draft: session.composer, disabled: controlsDisabled, canAttach: page.attachments == true)
-                    .id(ObjectIdentifier(session.composer))
-                    .padding(.horizontal, 12)
-            }
-            if let warning = page.attachments != true && !session.composer.items.isEmpty
-                ? "Update Orbit on your Mac to send attachments." : session.composer.textWarning {
-                Text(verbatim: warning).font(.footnote).foregroundStyle(.orange)
-                    .padding(.horizontal, 12).padding(.bottom, 6)
-            }
-        }
-        .padding(4)
-        .background(surface, in: RoundedRectangle(cornerRadius: 21))
-        .overlay {
-            RoundedRectangle(cornerRadius: 21)
-                .strokeBorder(composing ? accent.opacity(0.55) : .white.opacity(0.10))
-                .allowsHitTesting(false)
-        }
+        return MessageComposer(draft: session.composer,
+                               prompt: mode.isLive ? "Message the session" : "Message the test agent",
+                               sendLabel: "Send message", editing: $composing, locked: session.busy,
+                               supportsAttachments: page.attachments == true, sendAllowed: !controlsDisabled && !blocked) {
+            submit("reply", target)
+        }.id(ObjectIdentifier(session.composer))
     }
 
     private func approvalActions(_ target: WriteTarget) -> some View {

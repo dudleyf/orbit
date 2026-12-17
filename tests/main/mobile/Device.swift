@@ -91,15 +91,29 @@ struct Credential: Codable {
     #endif
 }
 
-@MainActor @Observable final class StartDraft {
-    private(set) var choices: HomePage
-    let message = MobileDraft()
-    var project: String?
-    private(set) var model: String?
-    var effort: String?
+struct StartSubmission {
+    let request: Request
+    let project: String
+    let model: String
+    let effort: String
+    let permissions: String
+}
 
-    init(_ choices: HomePage) {
+@MainActor @Observable final class StartDraft {
+    private(set) var choices: HomePage.StartOptions
+    let message: MobileDraft
+    private var customized = false
+    private(set) var project: String?
+    private(set) var model: String?
+    private(set) var effort: String?
+
+    init(_ choices: HomePage.StartOptions, message: MobileDraft = MobileDraft()) {
         self.choices = choices
+        self.message = message
+        useDefaults()
+    }
+
+    private func useDefaults() {
         project = choices.projects.first?.id
         model = choices.models.first?.id
         effort = choices.models.first?.effort
@@ -107,26 +121,63 @@ struct Credential: Codable {
 
     var selectedProject: HomeProject? { choices.projects.first { $0.id == project } }
     var selectedModel: HomeModel? { choices.models.first { $0.id == model } }
-    var hasApprovedSelection: Bool {
-        guard selectedProject != nil, let selectedModel, let effort else { return false }
-        return effort == selectedModel.effort || selectedModel.efforts.contains(effort)
+    var hasApprovedSelection: Bool { selection != nil }
+
+    private var selection: (project: HomeProject, model: HomeModel, effort: String)? {
+        guard let project = selectedProject, let model = selectedModel, let effort,
+              effort == model.effort || model.efforts.contains(effort) else { return nil }
+        return (project, model, effort)
+    }
+
+    func selectProject(_ id: String) {
+        customized = true
+        project = id
+    }
+
+    func selectEffort(_ value: String?) {
+        customized = true
+        effort = value
     }
 
     func selectModel(_ id: String?) {
+        customized = true
         model = id
         effort = selectedModel?.effort
     }
 
-    func updateChoices(_ choices: HomePage) {
+    func updateChoices(_ choices: HomePage.StartOptions) {
+        guard self.choices != choices else { return }
         self.choices = choices
+        // The board can stay open across changes to the Mac defaults.
+        if !customized && !message.hasContent && !message.loading {
+            useDefaults()
+            return
+        }
         if selectedProject == nil { project = nil }
         if let selectedModel {
             if let effort, effort != selectedModel.effort && !selectedModel.efforts.contains(effort) {
                 self.effort = nil
             }
         } else {
-            selectModel(nil)
+            model = nil
+            effort = nil
         }
+    }
+
+    func submission(revision: String) -> StartSubmission? {
+        guard let selection, choices.revision == revision,
+              message.canSend, choices.attachments || message.items.isEmpty else { return nil }
+        let request = Request(action: "start", id: UUID().uuidString, text: message.text,
+                              project: selection.project.id, model: selection.model.id,
+                              effort: selection.effort, revision: revision, images: message.images)
+        return StartSubmission(request: request, project: selection.project.label, model: selection.model.label,
+                               effort: selection.effort, permissions: choices.permissions)
+    }
+
+    func matches(_ request: Request) -> Bool {
+        hasApprovedSelection && request.revision == choices.revision &&
+            request.project == project && request.model == model && request.effort == effort &&
+            (choices.attachments || request.images == nil)
     }
 }
 
@@ -149,23 +200,17 @@ struct Credential: Codable {
     private(set) var homeOffsets = [0]
     private(set) var threadID: String?
     private(set) var homeNotice = ""
-    private var startDraft: StartDraft?
-    private var showingComposer = false
+    private(set) var startDraft: StartDraft?
     private(set) var startNotice = ""
-    private(set) var pendingStart: Request?
+    private(set) var pendingStart: StartSubmission?
     private(set) var startDelivery: StartDelivery = .unconfirmed
     private var threadStates: [Data: Session.ThreadState] = [:]
 
     var mode: SessionMode { credential?.mode ?? .pilot }
     var navigating: Bool { connecting || checking || session.busy }
-    var composer: StartDraft? { showingComposer ? startDraft : nil }
-    var canLeaveComposer: Bool { pendingStart == nil || startDelivery == .missing }
     var canRetryStart: Bool {
-        guard startDelivery == .missing, let pendingStart, let home, let startDraft,
-              let revision = pendingStart.revision, revision.utf8.elementsEqual(home.revision.utf8),
-              startDraft.hasApprovedSelection, pendingStart.images == nil || home.attachments else { return false }
-        return pendingStart.project == startDraft.project && pendingStart.model == startDraft.model &&
-            pendingStart.effort == startDraft.effort
+        guard startDelivery == .missing, let pendingStart else { return false }
+        return startDraft?.matches(pendingStart.request) == true
     }
     var unavailable: String {
         mode.isLive ? "Mac unavailable. Reconnect to open the session." :
@@ -347,7 +392,7 @@ struct Credential: Codable {
                 return
             }
             if value.mode == .home {
-                home = try HomePage(result)
+                applyHome(try HomePage(result))
             } else {
                 try session.apply(result, mode: value.mode)
             }
@@ -445,10 +490,18 @@ struct Credential: Codable {
     private func readHome(via phone: Phone, offsets: [Int]) async throws {
         let offset = offsets.last ?? 0
         let result = try await send(Request(action: "read", offset: offset == 0 ? nil : offset), via: phone)
-        let page = try HomePage(result)
-        home = page
+        try Task.checkCancellation()
+        applyHome(try HomePage(result))
         homeOffsets = offsets
-        startDraft?.updateChoices(page)
+    }
+
+    func applyHome(_ page: HomePage) {
+        home = page
+        if let startDraft {
+            startDraft.updateChoices(page.startOptions)
+        } else {
+            startDraft = StartDraft(page.startOptions)
+        }
     }
 
     private func selectThread(_ id: String?) {
@@ -511,7 +564,7 @@ struct Credential: Codable {
             return
         }
         #endif
-        guard online, !navigating, composer == nil, session.pending == nil, !session.refreshNeeded,
+        guard online, !navigating, pendingStart == nil, session.pending == nil, !session.refreshNeeded,
               let phone = session.phone, permits(phone) else { return }
         // Navigation can wait for the current read without dimming or dropping taps every two seconds.
         let read = Task {
@@ -529,7 +582,7 @@ struct Credential: Codable {
     }
 
     func openThread(_ id: String) async {
-        guard mode == .home, online, !navigating, threadID == nil, composer == nil,
+        guard mode == .home, online, !navigating, threadID == nil, pendingStart == nil,
               home?.cards.contains(where: { $0.session.utf8.elementsEqual(id.utf8) }) == true,
               let phone = session.phone, permits(phone) else { return }
         session.busy = true
@@ -545,21 +598,17 @@ struct Credential: Codable {
     }
 
     func backToHome() {
-        guard mode == .home, online, !connecting, !session.busy, canLeaveComposer,
+        guard mode == .home, online, !connecting, !session.busy,
               let phone = session.phone, permits(phone) else { return }
         if threadID != nil {
             poll?.cancel()
             selectThread(nil)
         }
-        if showingComposer {
-            if startDelivery == .missing { resumeStartEditing() }
-            showingComposer = false
-        }
         homeNotice = ""
     }
 
     func changeHomePage(next: Bool) async {
-        guard mode == .home, online, !navigating, threadID == nil, composer == nil,
+        guard mode == .home, online, !navigating, threadID == nil, pendingStart == nil,
               let home, let phone = session.phone, permits(phone) else { return }
         let offsets: [Int]
         if next {
@@ -579,24 +628,12 @@ struct Credential: Codable {
         }
     }
 
-    func compose() {
-        guard mode == .home, online, !navigating, threadID == nil, composer == nil,
-              let home, canCompose,
-              let phone = session.phone, permits(phone) else { return }
-        if startDraft == nil { startDraft = StartDraft(home) }
-        showingComposer = true
-        homeNotice = ""
-    }
-
-    func discardDraft() {
-        guard online, !navigating, composer != nil, pendingStart == nil else { return }
-        backToHome()
-        guard !showingComposer else { return }
-        startDraft = nil
+    func discardDraft(_ draft: StartDraft) {
+        guard mode == .home, online, !session.busy, threadID == nil, startDraft === draft,
+              pendingStart == nil, let phone = session.phone, permits(phone) else { return }
+        startDraft = StartDraft(draft.choices)
         startNotice = ""
     }
-
-    var hasStartDraft: Bool { startDraft?.message.hasContent == true }
 
     func draftStatus(for card: HomeCard) -> String? {
         guard let state = threadStates[card.id] else { return nil }
@@ -604,32 +641,37 @@ struct Credential: Codable {
         return state.composer.hasContent ? "Draft" : nil
     }
 
-    var canCompose: Bool {
-        startDraft != nil || (home?.projects.isEmpty == false && home?.models.isEmpty == false)
-    }
-
     func startSession(_ draft: StartDraft, revision: String, retryID: String?) async {
-        guard mode == .home, online, !navigating, threadID == nil, composer === draft,
+        guard mode == .home, online, !connecting, !session.busy, threadID == nil, startDraft === draft,
               let phone = session.phone, permits(phone) else { return }
+        let optionsChanged = "The Mac’s options changed. Review them before starting again."
         let previous = pendingStart
         let previousDelivery = startDelivery
         let previousNotice = startNotice
-        let request: Request
+        let submission: StartSubmission
         if let retryID {
-            guard let previous, previous.id == retryID, canRetryStart else { return }
-            request = previous
+            guard let previous, previous.request.id == retryID, canRetryStart else { return }
+            submission = previous
         } else {
-            guard previous == nil, let home, home.revision.utf8.elementsEqual(revision.utf8),
-                  draft.hasApprovedSelection, let project = draft.selectedProject, let model = draft.selectedModel,
-                  let effort = draft.effort,
-                  draft.message.canSend, draft.message.items.isEmpty || home.attachments else { return }
-            request = Request(action: "start", id: UUID().uuidString, text: draft.message.text,
-                              project: project.id, model: model.id, effort: effort, revision: revision, images: draft.message.images)
+            guard previous == nil else { return }
+            guard let prepared = draft.submission(revision: revision) else {
+                startNotice = optionsChanged
+                return
+            }
+            submission = prepared
         }
+        let request = submission.request
         session.busy = true
         defer { session.busy = false }
+        // Keep the tapped request fixed while a board read finishes. It may invalidate the destination.
+        await poll?.value
+        guard online, permits(phone) else { return }
+        guard draft.matches(request) else {
+            startNotice = optionsChanged
+            return
+        }
         startNotice = ""
-        pendingStart = request
+        pendingStart = submission
         startDelivery = .unconfirmed
 
         let result: ResultPage
@@ -663,7 +705,7 @@ struct Credential: Codable {
         switch result.status {
         case "invalid": startNotice = "The Mac rejected the message or its attachments."
         case "failed": startNotice = "The Mac couldn’t start the session."
-        case "stale": startNotice = "The Mac’s options changed. Review them before starting again."
+        case "stale": startNotice = optionsChanged
         case "denied": startNotice = "The Mac denied this request."
         default:
             startNotice = "No confirmation. Check delivery before starting again."
@@ -689,7 +731,7 @@ struct Credential: Codable {
     private func checkStartReceipt(via phone: Phone) async throws {
         guard let pendingStart else { return }
         if startDelivery != .unknown { startDelivery = .unconfirmed }
-        let receipt = try await send(Request(action: "receipt", id: pendingStart.id), via: phone)
+        let receipt = try await send(Request(action: "receipt", id: pendingStart.request.id), via: phone)
         if acceptStart(receipt) { return }
         switch receipt.status {
         case "missing":
@@ -712,7 +754,7 @@ struct Credential: Codable {
     }
 
     func resumeStartEditing() {
-        guard online, !navigating, composer != nil, pendingStart != nil,
+        guard mode == .home, online, !navigating, threadID == nil, pendingStart != nil,
               startDelivery == .missing || startDelivery == .unknown,
               let phone = session.phone, permits(phone) else { return }
         pendingStart = nil
@@ -724,8 +766,7 @@ struct Credential: Codable {
         guard result.status == "accepted", let id = result.session, !id.isEmpty else { return false }
         pendingStart = nil
         startDelivery = .unconfirmed
-        startDraft = nil
-        showingComposer = false
+        startDraft = home.map { StartDraft($0.startOptions) }
         startNotice = ""
         homeNotice = ""
         selectThread(id)
@@ -910,7 +951,6 @@ struct Credential: Codable {
         homeOffsets = [0]
         homeNotice = ""
         startDraft = nil
-        showingComposer = false
         startNotice = ""
         pendingStart = nil
         startDelivery = .unconfirmed
