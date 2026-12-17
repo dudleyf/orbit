@@ -711,10 +711,10 @@ describe('First-run setup', () => {
   })
 })
 
-describe('Settings > General: Default model', () => {
-  const general = () => openSettingsSection('General')
-  const modelTrigger = async () => within(await general()).findByRole('button', { name: /^Model: / })
-  const effortTrigger = async () => within(await general()).findByRole('button', { name: /^Effort: / })
+describe('Settings > Providers: Default model', () => {
+  const providers = () => openSettingsSection('Providers')
+  const modelTrigger = async () => within(await providers()).findByRole('button', { name: /^Model: / })
+  const effortTrigger = async () => within(await providers()).findByRole('button', { name: /^Effort: / })
 
   it('shows the model and effort new sessions start on; an agent that is not installed shows its models dimmed', async () => {
     render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { 'agent.preferred': 'gemini' })} />)

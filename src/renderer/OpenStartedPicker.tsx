@@ -1,8 +1,8 @@
-import { DropdownSelect, Text } from '@orbit/design-system'
+import { DropdownSelect } from '@orbit/design-system'
 import type { OrbitBridge } from '../shared/types'
 import { OPEN, OPEN_STARTED_KEY, opensStarted, STAY } from './composer/send'
 import { SettingsError } from './HousekeepingPicker'
-import styles from './Settings.module.css'
+import { SettingRow } from './SettingRow'
 import { useSettingsChoice } from './state/useSettingsChoice'
 
 const OPTIONS = [
@@ -23,12 +23,9 @@ export function OpenStartedPicker({ settings, onSaving }: {
   const { value, write, error } = useSettingsChoice(settings, OPEN, readChoice, onSaving)
   return (
     <>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          New sessions
-        </Text>
+      <SettingRow label="New sessions" hint="Open the thread after sending or stay where you are while it runs.">
         <DropdownSelect name="New sessions" options={OPTIONS} value={value} onValueChange={(next) => write(next, [[OPEN_STARTED_KEY, next]])} size="xs" hierarchy="secondary" />
-      </div>
+      </SettingRow>
       {error && <SettingsError error={error} />}
     </>
   )

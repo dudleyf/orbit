@@ -5,7 +5,7 @@ See the [README](../README.md#install) for installation and the [feature table](
 ## Start and find work
 
 - First-run setup can install Claude Code, Codex via the ChatGPT app, and Google's Antigravity CLI for Gemini. Pick a theme and review defaults for navigation, sessions, housekeeping and Tasks. You can change these later in Settings.
-- Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To change the starting model and effort, open **Settings › General › Default model**.
+- Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To change the starting model and effort, open **Settings › Providers › Default model**.
 - To give a session access to more than one project folder, use **+ › Add folder** or type `@` followed by the folder path. Use `@` to find files across the session's folders. Added folders appear as chips in the prompt box and can be removed from there.
 - To attach a copied image, click **Paste image** when the clipboard contains one. Use **+ › Paste last screenshot** to attach the latest macOS screenshot saved to your Desktop.
 - Press **⌘K** or use Search in the top bar to find sessions, tasks, sites and agents. Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
@@ -58,7 +58,7 @@ Side sessions stay under their parent card and have their own done checks. Use t
 
 Your own to-dos appear in the main Tasks list. Work an agent can take waits in **Agent backlog**, and follow-up checks appear in **Checks**, grouped by session. Use a task's play button to draft its prompt without leaving Tasks. Drag one task onto another to group related work, then screen and send the ready tasks to start sessions for them.
 
-Use **Add to a shift** from a prompt box to queue project work for Night shift. Shift tasks need a git project, so pick a project folder for the work. In **Shifts**, queue individual tasks, organize them into groups and start a group by hand. Set Night shift's days and time in **Settings › Shifts**. The Mac must be awake and Orbit must be running. Its window can be closed.
+Use **Add to a shift** from a prompt box to queue project work for Night shift. Shift tasks need a git project, so pick a project folder for the work. In **Shifts**, queue individual tasks, organize them into groups and start a group by hand. Set Night shift's days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
 
 Each shift task runs in a separate git worktree on its own local branch. Add an optional check such as a test command. A failed check gets one repair attempt. Open the shift's morning brief to see requests that need you, failed checks and completed work. A week after the run, Orbit removes the task's worktree and check logs. Unclaimed work is saved to its branch before cleanup, and the branch stays until the work is merged.
 
@@ -66,7 +66,7 @@ Each shift task runs in a separate git worktree on its own local branch. Add an 
 
 The ratio next to provider usage divides active agent hours over the last seven days by a fixed 40-hour workweek. For example, 80 active hours gives you 2.00×. The window moves throughout the day and includes nights and weekends. Your shift schedule has no effect on it.
 
-Hover over the ratio or open **Settings › Schedule** to compare the last 168 hours with the 168 hours immediately before them. An asterisk marks incomplete records. Orbit shows the percentage change when both periods have complete records and the previous period has activity.
+Hover over the ratio or open **Settings › Shifts & schedule** to compare the last 168 hours with the 168 hours immediately before them. An asterisk marks incomplete records. Orbit shows the percentage change when both periods have complete records and the previous period has activity.
 
 After an upgrade from eight-day history, the previous period may be marked incomplete for six days, or longer if a session spans the old cutoff. Orbit rereads available session records, but older waits may be missing.
 

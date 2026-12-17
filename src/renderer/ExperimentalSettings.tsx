@@ -104,7 +104,7 @@ function DotUpdates({ settings }: { settings: OrbitBridge['settings'] }) {
 function OnUnlessOffRow({ label, settingKey, choice }: { label: string; settingKey: string; choice: ReturnType<typeof useSettingsChoice<string>> }) {
   return (
     <div className={styles.row}>
-      <Text variant="body-sm" tone="secondary">
+      <Text variant="body-emphasis-sm">
         {label}
       </Text>
       {choice.ready && (

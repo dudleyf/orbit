@@ -204,11 +204,11 @@ export function changesWords(c: ShiftChanges): string {
 
 /** Settings > Shifts, stored as JSON under SHIFT_SETTINGS_KEY. */
 export interface ShiftSettings {
-  /** When Night shift starts, "HH:MM", in the work schedule's timezone (Settings > Schedule). */
+  /** When Night shift starts, "HH:MM", in the work schedule's timezone (Settings > Shifts & schedule). */
   nightTime: string
   /** The days it starts on (0 = Sunday to 6 = Saturday); none turns Night shift off. */
   nightDays: number[]
-  /** The model shifts use; null for the default model (Settings > General). */
+  /** The model shifts use; null for the default model (Settings > Providers). */
   model: string | null
   effort: string | null
   /** Hold the Mac awake while a shift has work running. */

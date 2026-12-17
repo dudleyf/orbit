@@ -5,7 +5,7 @@
  */
 .page {
   height: 100%;
-  container-type: inline-size;
+  container: settings / inline-size;
 }
 
 /* The row sits one level inside the size container: a container's own @container rules cannot restyle it. */
@@ -21,8 +21,7 @@
   flex-direction: column;
   gap: var(--padding-sm);
   box-sizing: border-box;
-  /* The rail's width, the design system's navigation width. */
-  width: 248px;
+  width: 220px;
   padding: var(--padding-xl) var(--padding-md);
   overflow-y: auto;
   background: var(--sidebar-bg);
@@ -43,6 +42,44 @@
   padding: 0 var(--padding-md) var(--padding-sm);
 }
 
+.tabs [role='tab'],
+.tabs > span {
+  border-radius: var(--border-radius-xs);
+}
+
+.tabs [role='tab'] {
+  padding-block: 10px;
+}
+
+.tabs :is([data-value='providers'], [data-value='experimental']) {
+  margin-top: var(--padding-lg);
+}
+
+.tabLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--padding-md);
+}
+
+.tabLabel svg {
+  color: var(--fg-secondary);
+}
+
+[aria-selected='true'] .tabLabel svg {
+  color: var(--fg-accent-blue);
+}
+
+.sidebar .sectionPicker {
+  display: none;
+}
+
+.intro {
+  display: grid;
+  gap: var(--gap-md);
+  margin-bottom: var(--padding-sm);
+  max-width: 68ch;
+}
+
 .main {
   position: relative;
   flex: 1;
@@ -56,7 +93,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--padding-lg);
-  max-width: 640px;
+  width: 100%;
+  max-width: 740px;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
 }
 
 .panel[hidden] {
@@ -78,6 +119,77 @@
   padding: var(--padding-sm) 0;
 }
 
+.panel .group {
+  padding-inline: var(--padding-xl);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-sm);
+  background: color-mix(in srgb, var(--bg-base) 98%, var(--fg-primary));
+}
+
+.panel .row {
+  min-height: 36px;
+  padding-block: var(--padding-lg);
+  flex-wrap: wrap;
+}
+
+.label {
+  flex: 1 1 200px;
+  display: grid;
+  gap: var(--gap-xs);
+}
+
+.hint {
+  max-width: 50ch;
+}
+
+.compactRows .hint {
+  display: none;
+}
+
+.compactRows .label {
+  flex: initial;
+}
+
+.path {
+  display: block;
+  margin-bottom: var(--gap-md);
+  font-family: ui-monospace, monospace;
+}
+
+.panel .group > .row:has(+ :not(.row, .comparison)) {
+  padding-bottom: var(--gap-xs);
+}
+
+.panel .group > :first-child:not(.row, .provider) {
+  padding-top: var(--padding-lg);
+}
+
+.comparison {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.comparison summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  padding-block: var(--padding-md);
+  color: var(--fg-accent-blue);
+}
+
+.comparison summary:hover span {
+  text-decoration: underline;
+}
+
+.comparison[open] summary svg {
+  transform: rotate(90deg);
+}
+
+.comparison :is(h3, ul) {
+  margin-block: var(--padding-lg);
+}
+
 /* The first-run review puts several Settings sections on one page. */
 .compactRows .row {
   box-sizing: border-box;
@@ -91,7 +203,7 @@
 }
 
 /* A row's status or error line sits under it, inside the row's band. */
-.group > :not(.row) {
+.group > :not(.row, .comparison) {
   padding-bottom: var(--padding-md);
 }
 
@@ -111,6 +223,7 @@
   display: flex;
   align-items: center;
   gap: var(--gap-lg);
+  flex-wrap: wrap;
   min-width: 0;
 }
 
@@ -182,7 +295,7 @@
 .models {
   grid-column: 2 / -1;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
   row-gap: var(--gap-lg);
 }
 
@@ -233,6 +346,7 @@
 /* Schedule: the day chips side by side, and the two times with "to" between them. */
 .days,
 .times {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: var(--gap-sm);
@@ -329,13 +443,37 @@
 }
 
 /* Too narrow for the sidebar beside a section (a small window, the left rail open): it becomes a band on top. */
-@container (max-width: 640px) {
+@container settings (max-width: 700px) {
   .frame {
     flex-direction: column;
-    height: auto;
+  }
+
+  .sidebar .tabs {
+    display: none;
+  }
+
+  .sidebar .sectionPicker {
+    display: inline-flex;
+  }
+
+  .title {
+    position: absolute;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+
+  .back {
+    align-self: center;
   }
 
   .sidebar {
+    /* The section menu opens over the panel below this bar. */
+    overflow: visible;
+    z-index: 1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding-block: var(--padding-sm);
     width: auto;
     border-right: none;
     border-bottom: var(--border-width-thin) solid var(--border-primary);
@@ -352,6 +490,7 @@
   }
 
   .appearance {
+    flex: none;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: none;
     row-gap: var(--padding-2xl);
@@ -360,6 +499,36 @@
   .appearance > :not(.appearanceErrors) {
     grid-row: auto;
     overflow-y: visible;
+  }
+}
+
+/* The panel may also be narrow beside the full sidebar. */
+@container (max-width: 530px) {
+  .panel .group {
+    padding-inline: var(--padding-md);
+  }
+
+  .lines {
+    padding-left: 0;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: var(--gap-lg);
+  }
+
+  .line > :nth-child(3) {
+    grid-column: 2;
+  }
+
+  .line > :nth-child(2):not(.models) {
+    justify-self: start;
+  }
+
+  .keyForm {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .lines .keyField[data-size] {
+    max-width: 100%;
   }
 }
 
@@ -390,6 +559,17 @@
 }
 
 /* Release notes: each release its heading over its notes, the panel's gap between releases. */
+.release + .release {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  padding-top: var(--padding-lg);
+}
+
+.release h3 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--padding-md);
+}
+
 .release {
   display: flex;
   flex-direction: column;

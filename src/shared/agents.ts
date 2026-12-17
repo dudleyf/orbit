@@ -1,11 +1,11 @@
 import { isRecord, trimmedText } from './guards'
 import { type AgentChoice, CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from './types'
 
-/** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > General. */
+/** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > Providers. */
 export const AGENT_PREFERRED_KEY = 'agent.preferred'
 
 /**
- * The setting that holds the default model, effort and speed new sessions start on (Settings > General), as JSON. Its
+ * The setting that holds the default model, effort and speed new sessions start on (Settings > Providers), as JSON. Its
  * model's provider is the preferred agent, stored beside it (AGENT_PREFERRED_KEY), which detection and setup keep using.
  */
 export const AGENT_DEFAULT_KEY = 'agent.default'

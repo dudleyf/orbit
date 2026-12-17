@@ -341,7 +341,7 @@ describe('the model picker and OpenRouter', () => {
     expect(names()).not.toContain('OpenRouter Auto')
   })
 
-  it('Settings > General: an OpenRouter model can be the default, stored as a Codex default with no effort, and no Effort picker shows', async () => {
+  it('Settings > Providers: an OpenRouter model can be the default, stored as a Codex default with no effort, and no Effort picker shows', async () => {
     const { bridge } = renderWith({ openrouter: SPEND, settings: { [AGENT_PREFERRED_KEY]: 'claude' } }, <DefaultModelPicker />)
     fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
     const more = screen.getByRole('option', { name: 'More' })

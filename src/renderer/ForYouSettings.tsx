@@ -1,4 +1,4 @@
-import { DropdownSelect, Text } from '@orbit/design-system'
+import { DropdownSelect } from '@orbit/design-system'
 import { runnable } from '../shared/agents'
 import {
   FOR_YOU_DEFAULTS,
@@ -14,6 +14,7 @@ import {
 } from '../shared/foryou'
 import { listedModels, modelKey } from '../shared/models'
 import type { CliProvider, OrbitBridge } from '../shared/types'
+import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { SettingsError, StaleNote } from './HousekeepingPicker'
 import { PROVIDER_NAME } from '../shared/providerNames'
@@ -76,10 +77,7 @@ export function ForYouSettings({ settings, preferred: setupPreferred, onSaving }
 
   return (
     <div role="group" aria-label="Tasks" className={styles.group}>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Mode
-        </Text>
+      <SettingRow label="Mode" hint="Let Orbit edit your task list, suggest changes for review or leave it alone.">
         <DropdownSelect
           name="Mode"
           options={MODES}
@@ -88,18 +86,12 @@ export function ForYouSettings({ settings, preferred: setupPreferred, onSaving }
           size="xs"
           hierarchy="secondary"
         />
-      </div>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Provider
-        </Text>
+      </SettingRow>
+      <SettingRow label="Provider" hint="Switching providers resets the task model to that provider’s default.">
         <DropdownSelect name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} size="xs" hierarchy="secondary" />
-      </div>
+      </SettingRow>
       {stale && <StaleNote stale={stale} using={preferred} />}
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Model
-        </Text>
+      <SettingRow label="Model" hint="Only the Tasks session uses this choice.">
         <DropdownSelect
           name="Model"
           options={modelsOf(shown.provider, modelsShown, shown.model)}
@@ -111,7 +103,7 @@ export function ForYouSettings({ settings, preferred: setupPreferred, onSaving }
           size="xs"
           hierarchy="secondary"
         />
-      </div>
+      </SettingRow>
       {error && <SettingsError error={error} />}
     </div>
   )

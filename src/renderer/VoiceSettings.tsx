@@ -1,10 +1,11 @@
-import { DropdownSelect, Text } from '@orbit/design-system'
+import { DropdownSelect } from '@orbit/design-system'
 import { useEffect, useState } from 'react'
 import { errorMessage } from '../shared/errors'
 import { capitalize } from '../shared/text'
 import type { OrbitBridge } from '../shared/types'
 import { DEFAULT_LIVE_VOICE_STYLE, LIVE_VOICE_STYLES, liveVoiceStyle, VOICE_LIVE_KEY, VOICE_SPEAK_KEY, VOICE_STYLE_KEY } from '../shared/voice'
 import type { LiveVoiceStyle, VoiceBridge } from '../shared/voice'
+import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { SettingsError } from './HousekeepingPicker'
 import { useSettingsChoice } from './state/useSettingsChoice'
@@ -71,10 +72,7 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
     <div role="group" aria-label="Voice" className={styles.group}>
       {liveVoices && liveVoices.length > 0 && (
         <>
-          <div className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
-              Live voice
-            </Text>
+          <SettingRow label="Live voice" hint="The voice you hear in live Codex conversations.">
             <DropdownSelect
               name="Live voice"
               options={liveVoices.map((v) => ({ value: v, label: capitalize(v) }))}
@@ -83,11 +81,8 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
               size="xs"
               hierarchy="secondary"
             />
-          </div>
-          <div className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
-              Speaking style
-            </Text>
+          </SettingRow>
+          <SettingRow label="Speaking style" hint="Brief gives short confirmations. Detailed explains what Codex is doing as it works.">
             <DropdownSelect
               name="Speaking style"
               options={STYLES}
@@ -99,13 +94,10 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
               size="xs"
               hierarchy="secondary"
             />
-          </div>
+          </SettingRow>
         </>
       )}
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Spoken replies
-        </Text>
+      <SettingRow label="Spoken replies" hint="Use the system voice or pick another voice on this Mac.">
         <DropdownSelect
           name="Spoken replies"
           options={[{ value: SYSTEM_DEFAULT, label: 'System default' }, ...macVoices.map((v) => ({ value: v.voiceURI, label: v.name }))]}
@@ -114,7 +106,7 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
           size="xs"
           hierarchy="secondary"
         />
-      </div>
+      </SettingRow>
       {error && <SettingsError error={error} />}
     </div>
   )

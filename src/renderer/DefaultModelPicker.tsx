@@ -1,4 +1,4 @@
-import { HStack, Text } from '@orbit/design-system'
+import { HStack } from '@orbit/design-system'
 import { useCallback, useState } from 'react'
 import { modelKey } from '../shared/models'
 import { type AgentChoice, isCliProvider } from '../shared/types'
@@ -6,7 +6,7 @@ import { ModelPicker } from './composer/ModelPicker'
 import { EffortPicker, type DropdownLook } from './composer/RunSettings'
 import { useStartingChoice } from './composer/send'
 import { SettingsError } from './HousekeepingPicker'
-import styles from './Settings.module.css'
+import { SettingRow } from './SettingRow'
 import { useAgents } from './state/useAgents'
 import { saveFailed } from './state/useSettingsChoice'
 
@@ -35,15 +35,12 @@ export function DefaultModelPicker() {
   )
   return (
     <>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Default model
-        </Text>
-        <HStack gap="gap-sm" align="center">
+      <SettingRow label="Default model" hint="Applies to new sessions. You can switch models before sending.">
+        <HStack gap="gap-sm" align="center" wrap>
           <ModelPicker choice={choice} onChange={pick} look={SETTINGS_LOOK} />
           <EffortPicker model={choice.model} provider={choice.provider} effort={choice.effort} look={SETTINGS_LOOK} onPick={(effort) => pick({ ...choice, effort })} />
         </HStack>
-      </div>
+      </SettingRow>
       {error && <SettingsError error={error} />}
     </>
   )

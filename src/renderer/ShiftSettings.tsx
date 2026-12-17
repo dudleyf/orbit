@@ -11,6 +11,7 @@ import { useStartingChoice } from './composer/send'
 import { SETTINGS_LOOK } from './DefaultModelPicker'
 import { SettingsError } from './HousekeepingPicker'
 import { DayToggles } from './ScheduleSettings'
+import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { storedOf } from './shifts/useShifts'
 import { useSettingsChoice } from './state/useSettingsChoice'
@@ -49,10 +50,7 @@ export function ShiftSettings({ settings }: { settings: Settings }) {
     <div role="group" aria-label="Shifts" className={styles.group}>
       {loaded && (
         <>
-          <div className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
-              Night shift
-            </Text>
+          <SettingRow label="Night shift" hint="Select the days it should start.">
             <div className={styles.times}>
               <Input
                 type="time"
@@ -68,17 +66,14 @@ export function ShiftSettings({ settings }: { settings: Settings }) {
               />
               <DayToggles label="Night shift days" days={saved.nightDays} onChange={(nightDays) => save({ nightDays })} />
             </div>
-          </div>
+          </SettingRow>
           {saved.nightDays.length === 0 && (
             <Text variant="body-sm" tone="tertiary">
               Night shift is off until a day is on.
             </Text>
           )}
-          <div className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
-              Model
-            </Text>
-            <HStack gap="gap-sm" align="center">
+          <SettingRow label="Model" hint="Individual items can override this choice.">
+            <HStack gap="gap-sm" align="center" wrap>
               <DropdownSelect
                 name="Shift model"
                 options={MODEL_OPTIONS}
@@ -94,9 +89,9 @@ export function ShiftSettings({ settings }: { settings: Settings }) {
                 </>
               )}
             </HStack>
-          </div>
+          </SettingRow>
           <div className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
+            <Text variant="body-emphasis-sm">
               Keep this Mac awake while a shift runs
             </Text>
             <DropdownSelect

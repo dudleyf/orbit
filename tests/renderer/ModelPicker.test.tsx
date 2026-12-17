@@ -297,17 +297,17 @@ const pickModel = (name: string) => {
 }
 
 describe('an untouched composer follows the preferred agent; a picked model stays', () => {
-  /** Settings > General > Default model set to `model` (under More when `more`), at `effort` when given, then Back to the board. */
+  /** Settings > Providers > Default model set to `model` (under More when `more`), at `effort` when given, then Back to the board. */
   const setDefaultModel = async (model: string, { more = false, effort }: { more?: boolean; effort?: string } = {}) => {
-    const general = await openSettingsSection('General')
-    fireEvent.click(await within(general).findByRole('button', { name: /^Model: / }))
+    const providers = await openSettingsSection('Providers')
+    fireEvent.click(await within(providers).findByRole('button', { name: /^Model: / }))
     if (more) fireEvent.click(screen.getByRole('option', { name: 'More' }))
     fireEvent.click(screen.getByRole('option', { name: model }))
-    await within(general).findByRole('button', { name: `Model: ${model}` })
+    await within(providers).findByRole('button', { name: `Model: ${model}` })
     if (effort) {
-      fireEvent.click(within(general).getByRole('button', { name: /^Effort: / }))
+      fireEvent.click(within(providers).getByRole('button', { name: /^Effort: / }))
       fireEvent.click(screen.getByRole('menuitemradio', { name: effort }))
-      await within(general).findByRole('button', { name: `Effort: ${effort}` })
+      await within(providers).findByRole('button', { name: `Effort: ${effort}` })
     }
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     await screen.findByRole('region', { name: 'Needs you' })

@@ -57,10 +57,7 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
   return (
     <>
       <div className={styles.themeLevel}>
-        <Text variant="body-title-sm">Automatic model delegation</Text>
-        <Text variant="body-sm" tone="secondary">
-          Choose how your model should share work. Here’s what each mode could mean for a report.
-        </Text>
+        <Text variant="body-title-md" as="h3">Default strategy</Text>
         <RadioGroup aria-label="Default delegation" className={styles.themeList}>
           {STRATEGIES.map((strategy) => (
             <InputControlItem
@@ -87,7 +84,7 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
       </div>
       <div className={styles.group}>
         <div className={styles.row}>
-          <Text variant="body-sm">Allow cross-provider delegation</Text>
+          <Text variant="body-emphasis-sm">Allow cross-provider delegation</Text>
           <DropdownSelect
             name="Cross-provider delegation" options={ON_OFF_OPTIONS} size="xs" hierarchy="secondary"
             value={value.crossProvider ? 'on' : 'off'} onValueChange={(v) => save({ crossProvider: v === 'on' })}
@@ -99,7 +96,7 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
         {error && <SettingsError error={error} />}
       </div>
       <div className={styles.themeLevel}>
-        <Text variant="body-title-sm">Model roles</Text>
+        <Text variant="body-title-md" as="h3">Model roles</Text>
         <Text variant="body-sm" tone="secondary">
           Leads assign work. Executors carry it out. Reviewers are asked to check it without editing. All workers inherit the lead’s permissions.
         </Text>

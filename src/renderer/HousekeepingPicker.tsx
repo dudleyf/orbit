@@ -4,7 +4,7 @@ import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF as OFF, house
 import type { HousekeepingBackend } from '../shared/housekeeping'
 import type { CliProvider, OrbitBridge, Provider } from '../shared/types'
 import { PROVIDER_NAME } from '../shared/providerNames'
-import styles from './Settings.module.css'
+import { SettingRow } from './SettingRow'
 import { useAgents } from './state/useAgents'
 import { useSettingsChoice } from './state/useSettingsChoice'
 
@@ -31,12 +31,9 @@ export function HousekeepingPicker({ settings, preferred: setupPreferred, onSavi
   const options = [...runnable(HOUSEKEEPING_BACKENDS, shown, detected).map((b) => ({ value: b, label: MODEL_NAME[b] })), { value: OFF, label: 'Off' }]
   return (
     <>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Housekeeping
-        </Text>
+      <SettingRow label="Housekeeping" hint="This model writes session titles and spots questions for Needs you.">
         <DropdownSelect name="Housekeeping" options={options} value={shown} onValueChange={(next) => write(next, [[HOUSEKEEPING_KEY, next]])} size="xs" hierarchy="secondary" />
-      </div>
+      </SettingRow>
       {shown === OFF && (
         <Text variant="body-sm" tone="tertiary">
           New questions asked in plain text are not detected, so those sessions stay in Recent. Question cards and approvals still show in Needs you.

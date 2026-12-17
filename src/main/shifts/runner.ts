@@ -61,7 +61,7 @@ import { allocateWorkspace, checkLogPath, removeLeftover, removeWorkspace, sourc
 const MAX_TIMER_MS = 2 ** 31 - 1
 /** The last Night shift slot looked at (epoch ms), kept across launches: each is looked at once (nightDue). */
 const NIGHT_SLOT_KEY = 'shifts.nightSlot'
-/** A Night shift's cutoff when Settings > Schedule has no work day: this long after it starts. */
+/** A Night shift's cutoff when Settings > Shifts & schedule has no work day: this long after it starts. */
 const NO_WORKDAY_CUTOFF_MS = 12 * 3_600_000
 /** How much of a failed check's output the repair message carries. */
 const REPAIR_TAIL_CHARS = 4_000
@@ -105,7 +105,7 @@ export interface ShiftRunnerDeps {
   runs: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'interrupt'>
   /** Settings > Shifts, read on every use. */
   settings(): ShiftSettings
-  /** Settings > Schedule, read on every use: its timezone places Night shift, its next workday start is the cutoff. */
+  /** Settings > Shifts & schedule, read on every use: its timezone places Night shift, its next workday start is the cutoff. */
   schedule(): WorkSchedule
   /**
    * The provider, model and effort an item starts with: its own model, else the shift model, else the default model.

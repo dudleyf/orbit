@@ -28,7 +28,7 @@ export function BandHeader({
         <span className={styles.mark} style={{ color: HOST_COLOR[host] }}>
           <HostMark provider={host} size={16} />
         </span>
-        <Text variant="body-sm" tone="secondary">
+        <Text variant="body-title-sm">
           {name}
         </Text>
         {note}

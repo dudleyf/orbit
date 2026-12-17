@@ -51,7 +51,7 @@ export function UpdateSettings({ bridge, onInstall }: { bridge: Pick<OrbitBridge
   return (
     <>
       <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
+        <Text variant="body-emphasis-sm">
           {version === null ? 'Version' : `Version ${version}`}
         </Text>
         {state.ready !== null ? (

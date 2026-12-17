@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { BoardLayout } from '../../src/shared/types'
@@ -64,6 +64,47 @@ describe('Settings page', () => {
     expect(within(panel).getByRole('button', { name: 'Housekeeping: Haiku' })).toBeInTheDocument()
   })
 
+  it('keeps the default and the feature comparison together in Providers, reachable by keyboard', async () => {
+    await start()
+    await openSettings()
+    expect(within(screen.getByRole('tabpanel')).queryByText('Default model')).toBeNull()
+    section('Voice').focus()
+    fireEvent.keyDown(section('Voice'), { key: 'ArrowDown' })
+    expect(section('Providers')).toHaveFocus()
+    const providers = within(screen.getByRole('tabpanel', { name: 'Providers' }))
+    expect(providers.getByText('Default model').closest('[role="group"]')).toHaveAccessibleDescription(/Applies to new sessions/)
+    expect(providers.getByRole('button', { name: /^Model: / })).toBeInTheDocument()
+    const summary = providers.getByText('Compare supported features')
+    expect(summary.closest('details')).not.toHaveAttribute('open')
+    fireEvent.click(summary)
+    expect(summary.closest('details')).toHaveAttribute('open')
+    expect(providers.getByRole('table', { name: 'Supported features' })).toBeVisible()
+  })
+
+  it('the compact picker opens the same panels and Escape dismisses its menu first', async () => {
+    await start()
+    // jsdom has no layout. Give the compact section picker a visible width at mount.
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('aria-label')?.startsWith('Settings section:') ? 120 : 0
+    })
+    try {
+      await openSettings()
+    } finally {
+      width.mockRestore()
+    }
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+    const picker = screen.getByRole('button', { name: 'Settings section: General' })
+    fireEvent.click(picker)
+    const list = screen.getByRole('listbox', { name: 'Settings section' })
+    expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual([...SECTIONS])
+    fireEvent.keyDown(list, { key: 'Escape' })
+    expect(picker).toHaveFocus()
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('option', { name: 'Providers' }))
+    expect(within(screen.getByRole('region', { name: 'Providers' })).getByText('Default model')).toBeVisible()
+    expect(section('Providers')).toHaveAttribute('aria-selected', 'true')
+  })
+
   it('the Settings button is pressed on the page and not on the board, Tasks or Agents', async () => {
     await start()
     expect(gear()).toHaveAttribute('aria-pressed', 'false')
@@ -83,15 +124,13 @@ describe('Settings page', () => {
       General: (p) => within(p).queryByRole('button', { name: /^Housekeeping:/ }),
       Providers: (p) => within(p).queryByRole('group', { name: 'Providers' }),
       Delegation: (p) => within(p).queryByRole('table', { name: 'Delegation roles' }),
-      Schedule: (p) => within(p).queryByRole('group', { name: 'Schedule' }),
-      Shifts: (p) => within(p).queryByRole('group', { name: 'Shifts' }),
+      'Shifts & schedule': (p) => within(p).queryByRole('group', { name: 'Shifts' }),
       Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
       'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
       Voice: (p) => within(p).queryByRole('group', { name: 'Voice' }),
       Export: (p) => within(p).queryByRole('group', { name: 'Export' }),
       Experimental: (p) => within(p).queryByRole('group', { name: 'Experimental' }),
-      'Supported features': (p) => within(p).queryByRole('table', { name: 'Supported features' }),
       'Release notes': (p) => within(p).queryByText('Release notes come with released builds of Orbit.'),
     }
     for (const name of [...SECTIONS].reverse()) {

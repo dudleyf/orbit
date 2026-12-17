@@ -5,7 +5,7 @@ import { DefaultModelPicker } from '../../src/renderer/DefaultModelPicker'
 import { everyAgent } from '../../src/shared/agents'
 import { renderWithAgents } from './renderWithAgents'
 
-describe('Settings > General: Default model', () => {
+describe('Settings > Providers: Default model', () => {
   it('a saved Fast the installed Claude Code cannot run is dropped with one write, and a failed one is not tried again', async () => {
     const saved = JSON.stringify({ model: 'claude-fable-5-2', effort: 'high', fast: true })
     let writes = 0

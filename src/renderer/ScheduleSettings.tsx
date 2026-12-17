@@ -4,6 +4,7 @@ import { DAY_SHORT, defaultSchedule, isTime, minutesOf, parseSchedule, SCHEDULE_
 import type { WeekHours, WorkSchedule } from '../shared/schedule'
 import type { OrbitBridge } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
+import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { useSettingsChoice } from './state/useSettingsChoice'
 import { coverage, hoursSummary } from './usage/format'
@@ -51,7 +52,7 @@ function AgentHours({ hours }: { hours: WeekHours }) {
   return (
     <>
       <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">Agent hours</Text>
+        <Text variant="body-emphasis-sm">Agent hours</Text>
         <Text variant="body-sm" tone="primary" role="status">{periods}</Text>
       </div>
       <Text variant="body-sm" tone="secondary">{totals}{detail && ` · ${detail}`}</Text>
@@ -85,16 +86,10 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
 
   return (
     <div role="group" aria-label="Schedule" className={styles.group}>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Work days
-        </Text>
+      <SettingRow label="Work days" hint="Night shift can start new items until your next workday begins. If you select no days, the cutoff is 12 hours after the scheduled or manual start.">
         <DayToggles label="Work days" days={saved.days} onChange={(days) => save({ ...saved, days })} />
-      </div>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Hours
-        </Text>
+      </SettingRow>
+      <SettingRow label="Hours" hint="Enter a start and end on the same day.">
         <div className={styles.times}>
           <Input type="time" aria-label="Start" className={styles.time} value={times.start} onChange={(e) => setTime('start', e.target.value)} />
           <Text variant="body-sm" tone="tertiary">
@@ -102,12 +97,9 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
           </Text>
           <Input type="time" aria-label="End" className={styles.time} value={times.end} onChange={(e) => setTime('end', e.target.value)} />
         </div>
-      </div>
+      </SettingRow>
       {problem && <SettingsError error={problem} />}
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Time zone
-        </Text>
+      <SettingRow label="Time zone" hint="Applies to both work hours and Night shift.">
         <DropdownSelect
           name="Time zone"
           options={zoneOptions(saved.timeZone)}
@@ -116,7 +108,7 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
           size="xs"
           hierarchy="secondary"
         />
-      </div>
+      </SettingRow>
       {week && <AgentHours hours={week} />}
       {error && <SettingsError error={error} />}
     </div>

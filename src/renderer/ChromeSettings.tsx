@@ -36,10 +36,12 @@ export function ChromeLine({ provider, settings, installed }: { provider: Chrome
             hierarchy="secondary"
           />
         )}
-        {installed === false && (
+        {installed === false ? (
           <Text variant="body-sm" tone="tertiary" role="status">
             {CHROME_MISSING}
           </Text>
+        ) : (
+          <Text variant="body-sm" tone="secondary">Allow new sessions to use Google Chrome.</Text>
         )}
       </div>
       {error && <SettingsError error={error} />}
