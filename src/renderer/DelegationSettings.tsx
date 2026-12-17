@@ -18,14 +18,14 @@ import styles from './Settings.module.css'
 export const STRATEGY_HINT: Record<DelegationStrategy, string> = {
   off: 'No worker usage unless you ask for help',
   conservative: 'Keep most usage with your model. Hand off isolated steps',
-  balanced: 'Split larger tasks and token usage with lower-cost workers',
+  balanced: 'Your model plans. A lower-cost worker builds, tests and fixes. A reviewer checks the work',
   economy: 'Shift most work, including fixes, to one lower-cost worker',
 }
 
 const REPORT_EXAMPLE: Record<DelegationStrategy, string> = {
   off: 'Your model researches, writes and checks the report itself.',
   conservative: 'Your model writes the report and might ask a worker to verify the figures.',
-  balanced: 'Workers gather sources. Your model weighs the evidence and writes the report.',
+  balanced: 'Your model outlines the report. A worker drafts it, a reviewer checks the facts and the worker revises it.',
   economy: 'A worker researches, drafts and revises the report. Your model checks the result.',
 }
 

@@ -45,7 +45,7 @@ Use **Settings › Delegation** to choose a default and allow individual models 
 | --- | --- |
 | Off | Do the work directly unless you ask it to delegate. |
 | Conservative | Keep most work and hand off isolated steps. |
-| Balanced | Split larger tasks and verify the results. |
+| Balanced | Plan larger tasks and give a lower-cost worker the implementation, tests and fixes. Ask a separate reviewer to check the changes, then verify the result. |
 | Economy | Give most of the work, including fixes, to a lower-cost worker and verify the result. |
 
 The lead decides when to delegate. Sharing context and checking results uses tokens, so even Economy can cost more for a small task. Workers inherit the lead's permissions. If cross-provider delegation is enabled, workers on other providers can receive task prompts and project data.

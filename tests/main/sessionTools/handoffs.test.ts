@@ -769,6 +769,20 @@ describe('automatic model delegation', () => {
     await expect(tools.send(lead.id, repair)).rejects.toThrow('from this request')
   })
 
+  it('gives the Balanced lead implementation and review instructions without expanding a read-only assignment', async () => {
+    configure({ roles: { 'gpt-6.2-astra': ['lead'], [sol.model]: ['execute', 'review'] } })
+    const lead = await session({ provider: 'codex', model: 'gpt-6.2-astra' })
+    const plan = adapters.codex.callsOf('start')[0]!.firstMessage
+    expect(plan).toContain('first assignment implementation, tests and fixes')
+    expect(plan).toContain('separate eligible reviewer')
+    expect(plan).toContain('Batch failed checks and confirmed findings into one send_to_session')
+    expect(plan).toContain('Avoid repeating the investigation')
+    await tools.start(lead.id, { ...sol, prompt: 'Read only. Identify the cause.' })
+    const assignment = adapters.codex.callsOf('start').at(-1)!.firstMessage
+    expect(withoutDelegation(assignment)).toBe('Read only. Identify the cause.')
+    expect(assignment).not.toContain('first assignment implementation')
+  })
+
   it('checks eligibility again at start and follow-up, including route and role', async () => {
     configure()
     const lead = await session()
