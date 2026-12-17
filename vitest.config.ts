@@ -39,6 +39,9 @@ const REAL_PROCESSES = [
 // This suite compiles and launches a native stand-in, then replaces it repeatedly. Keep the first
 // macOS scan of each new executable out of the queue of concurrent git and keeper process starts.
 const NATIVE_SERVER = ['tests/main/providers/codex.server.test.ts']
+// These exercise real macOS folder notifications, including the delay from a write to its scan.
+// Keep other suites’ filesystem churn out of that measurement, with the normal unit test limits.
+const FOLDER_WATCHES = ['tests/main/outside/watcher.test.ts', 'tests/main/outside/appTitles.test.ts']
 const EXCLUDE = ['tests/live/**', 'node_modules/**']
 
 // On a Mac with an endpoint-security agent every start of one that is
@@ -65,9 +68,10 @@ export default defineConfig({
     // (the keeper races since fixed), and four took no longer in all (198 s against 195 s).
     maxWorkers: '25%',
     projects: [
-      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], exclude: [...EXCLUDE, ...REAL_PROCESSES, ...NATIVE_SERVER] } },
+      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], exclude: [...EXCLUDE, ...REAL_PROCESSES, ...NATIVE_SERVER, ...FOLDER_WATCHES] } },
       { extends: true, test: { name: 'processes', include: REAL_PROCESSES, sequence: { groupOrder: 1 }, ...PROCESS_TIMEOUTS } },
       { extends: true, test: { name: 'native-server', include: NATIVE_SERVER, sequence: { groupOrder: 2 }, ...PROCESS_TIMEOUTS } },
+      { extends: true, test: { name: 'folder-watches', include: FOLDER_WATCHES, sequence: { groupOrder: 3 }, poolOptions: { forks: { singleFork: true } } } },
     ],
   },
 })

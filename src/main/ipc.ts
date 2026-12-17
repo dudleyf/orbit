@@ -24,7 +24,7 @@ import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { checkKind } from '../shared/todos'
 import { NO_UPDATE } from '../shared/updates'
 import { type CliProvider, isCliProvider } from '../shared/types'
-import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, MobileStatus, NewTodo, OrbitBridge, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { discover } from './previews'
 import { ThreadUpdates } from '../shared/threadUpdates'
@@ -47,7 +47,7 @@ import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
 import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
-import { openExternalUrl, openPrivacySettings } from './navigation'
+import { isAppUrl, openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { clearSessionNotices, type Notifications } from './notifications'
 import { runLink } from '../shared/orbitLinks'
@@ -345,6 +345,7 @@ export interface IpcOptions {
   grantFolder?: (path: string) => void
   /** The guarded folder checks (macOSBlocks), shared with the run hook that checks a folder a run got into. */
   folderChecks?: FolderChecks
+  mobile?: { url: string; controller(): { status(): MobileStatus; act: OrbitBridge['mobile']['act'] } | undefined }
   /**
    * Each provider's phone connection (Settings > Providers > Phone): its status, and Codex's paired phones and pairing
    * codes. Without it every provider reads as off and Codex has no phones.
@@ -443,6 +444,7 @@ export function registerIpc(
     update = (provider, stop) => updateAgent(provider, appRunCli, stop),
     onAgentUpdated,
     onClaudeVersion,
+    mobile,
     remoteControl,
     dot,
     openrouter,
@@ -647,6 +649,20 @@ export function registerIpc(
   handle('orbit:approvalHook:status', (_e, p: unknown) => {
     const paths = hookPaths()
     return paths ? approvalHookInfo(hookProviderArg(p), paths) : null
+  })
+  function mobileController(e: IpcMainInvokeEvent) {
+    if (!mobile) return
+    const frame = e.senderFrame
+    if (!frame || frame !== e.sender.mainFrame || !isAppUrl(frame.url, mobile.url)) throw new Error('Open Mobile in Orbit Settings.')
+    return mobile.controller()
+  }
+  handle('orbit:mobile:status', (e): MobileStatus => mobileController(e)?.status() ?? { state: 'unavailable', revision: 0 })
+  handle('orbit:mobile:act', (e, action: unknown, revision: unknown) => {
+    const controller = mobileController(e)
+    if (!controller) throw new Error('Orbit Mobile is unavailable in this build.')
+    if ((action !== 'pair' && action !== 'reconnect' && action !== 'cancel' && action !== 'revoke') ||
+        typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw new Error('Invalid mobile action')
+    return controller.act(action, revision)
   })
   // Settings > Providers > Phone. The renderer names a provider, never anything else.
   handle('orbit:remoteControl:status', (_e, p: unknown): RemoteControlStatus => {

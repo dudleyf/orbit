@@ -100,7 +100,8 @@ it.each(['restart', 'close', 'window', 'home'] as const)('persists only a confir
     },
   }
   const problem = vi.fn()
-  const connect = () => new MobileHost(h.deps, vault, () => pipes.shift()!, problem)
+  const changed = vi.fn()
+  const connect = () => new MobileHost(h.deps, vault, () => pipes.shift()!, problem, changed)
   const first = connect()
   const home = mode === 'home'
   first.start(home ? 'home' : h.target)
@@ -137,6 +138,13 @@ it.each(['restart', 'close', 'window', 'home'] as const)('persists only a confir
   live.request(reply)
   expect(JSON.parse(await live.receive()).status).toBe('accepted')
   first.stop()
+  const cancelled = connect()
+  changed.mockClear()
+  cancelled.start()
+  expect(cancelled.state).toBe('connecting')
+  expect(cancelled.hasGrant).toBe(true)
+  cancelled.stop()
+  expect(changed).toHaveBeenCalledTimes(2)
   const next = connect()
   expect(next.state).toBe('offline')
   next.start()

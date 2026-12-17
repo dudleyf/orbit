@@ -146,7 +146,7 @@ struct MobileRoot: View {
                 Text("Your iPhone is paired with a test session. Scan a new code to switch to your Orbit cards.")
                     .foregroundStyle(.secondary)
             }
-            Text("On your Mac, click the Orbit menu bar icon. Choose **Orbit Mobile** → **Pair iPhone with Orbit Home…** → **Show QR code**.")
+            Text("On your Mac, open Orbit and go to **Settings** → **Mobile**. Choose **Pair iPhone**, then **Show QR code**.")
                 .foregroundStyle(.secondary)
         }
         if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(.orange) }

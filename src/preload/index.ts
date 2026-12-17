@@ -46,6 +46,10 @@ const orbit: OrbitBridge = {
     list: () => ipcRenderer.invoke('orbit:themes:list'),
     setGround: (ground) => ipcRenderer.invoke('orbit:themes:setGround', ground),
   },
+  mobile: {
+    status: () => ipcRenderer.invoke('orbit:mobile:status'),
+    act: (action, revision) => ipcRenderer.invoke('orbit:mobile:act', action, revision),
+  },
   remoteControl: {
     status: (provider) => ipcRenderer.invoke('orbit:remoteControl:status', provider),
     devices: () => ipcRenderer.invoke('orbit:remoteControl:devices'),

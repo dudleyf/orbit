@@ -88,6 +88,7 @@ import type {
   ChangeEvent,
   CliProvider,
   ForYouOp,
+  MobileStatus,
   NormalizedEvent,
   OrbitBridge,
   OutsideRow,
@@ -173,6 +174,7 @@ const itemView = ({ sourceRunId: _, ...item }: FixtureShiftItem): ShiftItem => i
 const runView = ({ kind: _kind, finishedAt: _finished, items, ...run }: FixtureShiftRun): ShiftRun => ({ ...run, items: items.map(({ sourceRunId: _, ...item }) => item) })
 
 export interface FixtureSeed {
+  mobile?: MobileStatus['state']
   runs?: Run[]
   events?: RunEvent[]
   pending?: PendingRequest[]
@@ -296,6 +298,7 @@ const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++cou
  * pending request answered once, a change broadcast after every mutation. With `simulate`, runs reply after a moment.
  */
 export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: boolean } = {}): FixtureBridge {
+  let mobile: MobileStatus = { state: seed.mobile ?? 'off', revision: 0 }
   const runs = clone(seed.runs ?? [])
   const events = clone(seed.events ?? [])
   const pending = clone(seed.pending ?? [])
@@ -1439,6 +1442,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     chrome: { installed: async () => seed.chromeInstalled ?? true },
     // Like main: off while the setting is off, else the seed's state; a pairing code works for 10 minutes.
+    mobile: {
+      status: async () => ({ ...mobile }),
+      act: async (action, revision) => {
+        if (revision !== mobile.revision) return
+        const state = action === 'pair' ? 'pairing' : action === 'reconnect' ? 'restoring'
+          : action === 'cancel' && mobile.state === 'restoring' ? 'offline' : 'off'
+        mobile = { state, revision: revision + 1 }
+        emit({ kind: 'mobile' })
+      },
+    },
     remoteControl: {
       status: async (provider) =>
         offUnlessOn(settings.get(REMOTE_CONTROL_KEYS[provider]))

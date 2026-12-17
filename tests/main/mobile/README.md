@@ -2,7 +2,7 @@
 
 ## Connect to Orbit Home
 
-Build the iPhone project below and sign it with your development team. In a source checkout run `pnpm build:mobile` before launching Orbit. Choose **Orbit Mobile → Pair iPhone with Orbit Home** from the Mac menu bar. Read the access summary, then show the code. Scan it with Orbit Mobile, enter the phone’s six digits on your Mac and unlock on the phone. Keep both codes private.
+Build the iPhone project below and sign it with your development team. In a source checkout run `pnpm build:mobile` before launching Orbit. Choose **Settings → Mobile → Pair iPhone** on the Mac, or **Orbit Mobile → Pair iPhone with Orbit Home** in the menu bar. Read the access summary, then show the code. Scan it with Orbit Mobile, enter the phone’s six digits on your Mac and unlock on the phone. Keep both codes private.
 
 Home shows active and recent single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It includes future sessions too. Tap a card to read recent messages and reply while idle. Group members and side sessions open individually. Use **New session** to start in an eligible recent project or Scratch. Orbit uses your Mac’s default model when available. Expand the model controls to change the model or effort. Agents can act automatically under Auto permissions. Only supported one-time Claude Bash requests can be answered from the phone. Review other requests on the Mac.
 
@@ -12,9 +12,9 @@ If delivery is uncertain, check the Mac before sending again. Pending request ID
 
 A saved test pairing offers **Scan QR code** on launch. Scan a live code from Orbit and confirm on the Mac to replace the test connection. Canceling the scan or entering an invalid code keeps the test pairing. If the first read is interrupted after approval, **Finish pairing** retries the saved candidate after unlocking. The **Test session** menu lets you reconnect to a running trial or forget it.
 
-Existing single-session pairings stay limited to that Claude session. To switch access, choose **Revoke iPhone access** in Orbit’s Mac menu, **Forget Mac** on the phone, then pair again. You can still select just one eligible Claude session instead of Home.
+Existing single-session pairings stay limited to that Claude session. To switch access, choose **Revoke access** in **Settings → Mobile**, **Forget Mac** on the phone, then pair again. You can still select just one eligible Claude session instead of Home.
 
-The Mac saves the device grant encrypted with Electron safeStorage. The phone holds its credential in the device Keychain. Orbit starts the helper again when it reopens. If disconnected, choose Reconnect on the phone. From the Mac menu use **Revoke iPhone access** to stop both reads and writes, including after restart. **Forget Mac** deletes only the local phone credential.
+The Mac saves the device grant encrypted with Electron safeStorage. The phone holds its credential in the device Keychain. Orbit starts the helper again when it reopens. If disconnected, choose Reconnect on the phone. In **Settings → Mobile** use **Revoke access** to stop both reads and writes, including after restart. **Forget Mac** deletes only the local phone credential.
 
 Keep Orbit open and the Mac awake. [Tailcat](https://github.com/tailscale/tailcat) picks a public relay for discovery and fallback over the internet, including cellular. These relays are rate limited and best effort. Session traffic is end-to-end encrypted. Expect the relay to see endpoint addresses and timing. No public port or account is needed. There is no push delivery. The synthetic test relay described below is never used for real sessions.
 

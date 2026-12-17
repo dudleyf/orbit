@@ -782,7 +782,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
                     chrome={bridge.chrome}
-                    remoteControl={bridge}
+                    phone={bridge}
                     voice={bridge.voice}
                     storage={bridge.storage}
                     updates={bridge}

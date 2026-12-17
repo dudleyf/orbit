@@ -13,6 +13,12 @@ See the [README](../README.md#install) for installation and the [feature table](
 
 Use **←** and **→** beside the pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 
+## Connect an iPhone
+
+With Orbit Mobile installed on your iPhone, open **Settings → Mobile → Pair iPhone** on your Mac. Review what the phone can do and choose **Show QR code**. In Orbit Mobile, tap **Scan QR code**. Enter the phone’s six digits on your Mac and choose **Allow access**. Unlock the phone to open Orbit Home.
+
+Keep Orbit open and the Mac awake. Go back to **Settings → Mobile** to reconnect or revoke access. To share just one eligible Claude session, use **Orbit Mobile** in the Mac menu bar instead.
+
 ## Share a Codex session with a terminal
 
 Open a running terminal session in Orbit. When the composer says **Shared with your Codex terminal**, you can reply there immediately. **Answer in Codex** opens the same terminal question inside Orbit. If Codex is already working, the composer tells you when your reply will steer that turn.

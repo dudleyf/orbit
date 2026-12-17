@@ -1,7 +1,7 @@
 import { Button, DropdownSelect, Text, VerticalTabs } from '@orbit/design-system'
 import {
   ArrowLeft, Blocks, CalendarClock, ChevronRight, FlaskConical, FolderOpen, GitFork,
-  ListChecks, Palette, ScrollText, ShieldCheck, SlidersHorizontal, Speech,
+  ListChecks, Palette, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, Speech,
 } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge } from '../shared/types'
@@ -14,6 +14,7 @@ import { ExperimentalSettings } from './ExperimentalSettings'
 import { ExportSettings } from './ExportSettings'
 import { ForYouSettings } from './ForYouSettings'
 import { HousekeepingPicker } from './HousekeepingPicker'
+import { MobileSettings } from './MobileSettings'
 import { OpenStartedPicker } from './OpenStartedPicker'
 import { ProvidersSettings } from './ProvidersSettings'
 import { ReleaseNotesSettings } from './ReleaseNotesSettings'
@@ -27,12 +28,16 @@ import styles from './Settings.module.css'
 
 /**
  * `fill`: the section takes the content area's full height and a wider measure, laying out its own scrolling panes.
- * `onlyShown`: its body mounts only while it shows (read-only, with no pick in flight to keep).
+ * `onlyShown`: its body mounts only while it shows.
  */
 const SECTIONS = [
   {
     value: 'general', label: 'General', icon: SlidersHorizontal,
     description: 'Choose how you navigate Orbit and what happens when you start a session.',
+  },
+  {
+    value: 'mobile', label: 'Mobile', icon: Smartphone, onlyShown: true,
+    description: 'Pick up a card, reply or start a session from your iPhone. The work runs on this Mac.',
   },
   {
     value: 'appearance', label: 'Appearance', icon: Palette, fill: true,
@@ -87,7 +92,7 @@ export function SettingsPage({
   settings,
   approvalHook,
   chrome,
-  remoteControl,
+  phone,
   voice,
   storage,
   updates,
@@ -101,8 +106,7 @@ export function SettingsPage({
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
-  /** Each provider's phone connection and its changes, for the Phone lines in Providers. */
-  remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
+  phone: Pick<OrbitBridge, 'mobile' | 'remoteControl' | 'onChange'>
   voice: OrbitBridge['voice']
   storage: OrbitBridge['storage']
   /** The update's state and its changes, for the Updates row. */
@@ -179,7 +183,7 @@ export function SettingsPage({
                 <SupportedFeatures />
               </details>
             </div>
-            <ProvidersSettings settings={settings} chrome={chrome} remoteControl={remoteControl} />
+            <ProvidersSettings settings={settings} chrome={chrome} remoteControl={phone} />
           </>
         )
       case 'delegation':
@@ -203,6 +207,8 @@ export function SettingsPage({
         return <ForYouSettings settings={settings} />
       case 'appearance':
         return <AppearanceSettings settings={settings} />
+      case 'mobile':
+        return <MobileSettings bridge={phone} />
       case 'voice':
         return <VoiceSettings settings={settings} voice={voice} />
       case 'export':

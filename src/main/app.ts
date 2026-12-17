@@ -306,6 +306,10 @@ function smokeDb(): boolean {
   return row.n === 4
 }
 
+const rendererFile = join(__dirname, '../renderer/index.html')
+const devUrl = rendererDevUrl(app.isPackaged, process.env)
+const appUrl = devUrl ?? pathToFileURL(rendererFile).href
+
 function createWindow(): void {
   // Where the window was last (size, position, maximized or full screen), unless that is on no display now.
   const place = savedPlace(db)
@@ -352,9 +356,6 @@ function createWindow(): void {
   }
   keepPlace(db, win)
 
-  const devUrl = rendererDevUrl(app.isPackaged, process.env)
-  const file = join(__dirname, '../renderer/index.html')
-  const appUrl = devUrl ?? pathToFileURL(file).href
   guardNavigation(win.webContents, appUrl)
   onAppReload(win.webContents, appUrl, pageGone)
   wireContextMenu(win, {
@@ -367,8 +368,8 @@ function createWindow(): void {
     console.log(`[orbit] loading ${devUrl}`)
     void win.loadURL(devUrl)
   } else {
-    console.log(`[orbit] loading ${file}`)
-    void win.loadFile(file)
+    console.log(`[orbit] loading ${rendererFile}`)
+    void win.loadFile(rendererFile)
   }
 
   if (SMOKE) {
@@ -387,7 +388,7 @@ function createWindow(): void {
         let ipcOk = false
         try {
           ipcOk =
-            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => window.orbit.outside.list()).then((rows) => Array.isArray(rows))')) === true
+            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => Promise.all([window.orbit.outside.list(), window.orbit.mobile.status()])).then(([rows, mobile]) => Array.isArray(rows) && mobile.state === "unavailable")')) === true
         } catch (err) {
           console.error(err)
         }
@@ -1000,6 +1001,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       }
       for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
     },
+    mobile: { url: appUrl, controller: () => mobile },
     remoteControl: {
       status: (provider) => remotes[provider].status(),
       devices: () => codexRemoteControl.devices(),
@@ -1060,7 +1062,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       () => {
         if (!quitGuard.quitting) {
           mobile = mobileMenu({ db, supervisor, startingChoice: () => defaultAgentChoice(db, agents.current()), claude: claudeAdapter, home: homedir(), sources, folderChecks,
-            held: heldReplies, providerShown: providerShown(db, agents), ...replies })
+            held: heldReplies, providerShown: providerShown(db, agents), ...replies }, () => broadcast({ kind: 'mobile' }))
+          broadcast({ kind: 'mobile' })
         }
         bar.start()
       },

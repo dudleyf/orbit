@@ -40,28 +40,47 @@ type Pipe = ReturnType<typeof mobilePipe>
 export class MobileHost {
   private close?: () => void
   private connected = false
+  // Identifies this connection attempt even after a disconnect. The same
+  // saved phone must still be revocable if the gateway exits during consent.
+  private attempt = 0
+  get revision() { return this.attempt }
+
   target?: Scope
-  constructor(private deps: MobileDeps, private vault: Vault, private launch: (pairing: boolean) => Pipe, private problem: () => void) {}
+  constructor(private deps: MobileDeps, private vault: Vault, private launch: (pairing: boolean) => Pipe, private problem: () => void,
+    private changed: () => void = () => {}) {}
 
   get state() {
     if (this.connected) return 'paired'
     if (this.close) return 'connecting'
-    return stmt(this.deps.db, 'SELECT 1 FROM mobile_grant').get() ? 'offline' : 'off'
+    return this.hasGrant ? 'offline' : 'off'
   }
 
-  stop() {
+  get hasGrant() {
+    return !!stmt(this.deps.db, 'SELECT 1 FROM mobile_grant').get()
+  }
+
+  private disconnect() {
     this.close?.()
     this.close = undefined
     this.connected = false
     this.target = undefined
   }
 
+  stop() {
+    this.disconnect()
+    this.changed()
+  }
+
   revoke() {
-    this.stop()
+    this.disconnect()
     const { db } = this.deps
-    transaction(db, () => {
-      db.exec('DELETE FROM mobile_grant; DELETE FROM mobile_receipts; DELETE FROM mobile_starts')
-    })
+    try {
+      transaction(db, () => {
+        db.exec('DELETE FROM mobile_grant; DELETE FROM mobile_receipts; DELETE FROM mobile_starts')
+      })
+    } finally {
+      this.changed()
+    }
   }
 
   // A connection owns all its helpers. Neither a late PIN nor an outstanding
@@ -87,8 +106,10 @@ export class MobileHost {
     }
     const { db } = this.deps
     let timer: ReturnType<typeof setTimeout> | undefined
+    this.attempt++
     this.close = close
     this.target = target
+    this.changed()
 
     const serve = async (pipe: Pipe, grant: Grant, onRead?: () => Promise<void>) => {
       const handle = grant.target === 'home' ? mobileHome(this.deps, grant.peer, active) : mobileRun(this.deps, grant.target, grant.peer, active)
@@ -120,6 +141,7 @@ export class MobileHost {
       await pipe.start(grant.peer, grant.identity)
       if (!active()) return
       this.connected = true
+      this.changed()
       await serve(pipe, grant)
     }
 
@@ -177,6 +199,7 @@ export class MobileHost {
             stmt(db, 'INSERT INTO mobile_grant(id,sealed) VALUES(1,?)').run(sealed)
             clearTimeout(timer)
             this.connected = true
+            this.changed()
             invite.revoke()
             bootstrap.stop()
           })

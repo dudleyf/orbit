@@ -66,6 +66,11 @@ export const isCliProvider = (value: unknown): value is CliProvider => CLI_PROVI
 /** Where a rename went: on to the session's app, or kept in Orbit only, with why (its app takes none, or has no copy). */
 export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string }
 
+// Pairing material stays in the Mac helper. The renderer only sees the grant's state.
+export type MobileState = 'unavailable' | 'off' | 'pairing' | 'restoring' | 'offline' | 'home' | 'session'
+export interface MobileStatus { state: MobileState; revision: number }
+export type MobileAction = 'pair' | 'cancel' | 'reconnect' | 'revoke'
+
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
 
 /**
@@ -73,6 +78,7 @@ export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed'
  * session paused or resumed (foryou.status changed).
  */
 export type ChangeEvent =
+  | { kind: 'mobile' }
   | { kind: 'settings'; key: string }
   | { kind: 'outside' }
   | { kind: 'todos' }
@@ -615,6 +621,11 @@ export interface OrbitBridge {
      * when that fails). Resolves to the hook as it now is, or null when this launch does not manage it.
      */
     set(provider: HookProvider, on: boolean): Promise<ApprovalHookInfo | null>
+  }
+  /** Orbit Home pairing on this Mac, separate from providers’ own phone connections. */
+  mobile: {
+    status(): Promise<MobileStatus>
+    act(action: MobileAction, revision: number): Promise<void>
   }
   /** Chrome for sessions (Settings > Providers): each provider's setting is CHROME_KEYS in `settings`. */
   chrome: {

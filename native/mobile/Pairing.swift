@@ -132,10 +132,10 @@ struct PairingWindow: View {
                 Image(systemName: "iphone.gen3").font(.largeTitle).foregroundStyle(.mint)
                 Text("Phone connected").font(.title2.bold())
                     .onAppear { if live { emit("displayed") } }
-                Text(live ? "Manage access in Orbit’s menu bar." : "Closing this window ends access.")
+                Text(live ? "Manage access in Settings → Mobile." : "Closing this window ends access.")
             default:
                 Text("Invitation closed").font(.title2.bold())
-                Text("Restart the pilot to get a new code.")
+                Text(live ? "Pair again in Settings → Mobile." : "Restart the pilot to get a new code.")
             }
             Text(home ? "Orbit Home · Read, reply and start sessions" : live ? "Live session · Replies and one-time approvals" : "Test session only · Simulated agent").foregroundStyle(.secondary)
             Button(stage == "connected" ? (live ? "Done" : "Revoke access") : "Close") {

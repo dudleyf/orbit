@@ -2902,6 +2902,25 @@ describe('remote control channels', () => {
   const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
 
+  it('accepts only Orbit’s top frame and known actions for Mobile', async () => {
+    const url = 'file:///renderer/index.html'
+    const act = vi.fn(async () => {})
+    const controller = () => ({ status: () => ({ state: 'off' as const, revision: 3 }), act })
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, mobile: { url, controller } })
+    const mainFrame = { url }
+    const event = { senderFrame: mainFrame, sender: { mainFrame } }
+    const status = handlers.get('orbit:mobile:status')!
+    const action = handlers.get('orbit:mobile:act')!
+    expect(await status(event)).toEqual({ state: 'off', revision: 3 })
+    await expect(action({ ...event, senderFrame: { url } }, 'pair', 3)).rejects.toThrow('Open Mobile')
+    await expect(action(event, 'approve', 3)).rejects.toThrow('Invalid mobile action')
+    await expect(action(event, 'revoke', '3')).rejects.toThrow('Invalid mobile action')
+    await action(event, 'pair', 3)
+    mainFrame.url = 'https://example.com/'
+    await expect(status(event)).rejects.toThrow('Open Mobile')
+    expect(act.mock.calls).toEqual([['pair', 3]])
+  })
+
   it('answers each provider from the service, and refuses a provider without a phone connection', async () => {
     const status = vi.fn((p: string) => (p === 'claude' ? { state: 'on' as const } : { state: 'in-use' as const }))
     const devices = vi.fn(async () => ({ paired: 1 }))

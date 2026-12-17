@@ -47,6 +47,18 @@ async function backOn(tab: RegExp) {
 }
 
 describe('Settings page', () => {
+  it('opens Orbit Home pairing directly from Mobile and follows connection changes', async () => {
+    const bridge = await start()
+    const action = vi.spyOn(bridge.mobile, 'act')
+    await openSettings()
+    fireEvent.click(section('Mobile'))
+    const panel = within(screen.getByRole('tabpanel', { name: 'Mobile' }))
+    fireEvent.click(await panel.findByRole('button', { name: 'Pair iPhone' }))
+    fireEvent.click(await panel.findByRole('button', { name: 'Cancel pairing' }))
+    expect(await panel.findByRole('button', { name: 'Pair iPhone' })).toBeEnabled()
+    expect(action.mock.calls).toEqual([['pair', 0], ['cancel', 1]])
+  })
+
   it('the gear opens the page: Back, the Settings heading, and every section in order with General showing', async () => {
     await start()
     expect(onPage()).toBe(false)
@@ -128,6 +140,7 @@ describe('Settings page', () => {
       Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
       'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
+      Mobile: (p) => within(p).queryByRole('button', { name: 'Pair iPhone' }),
       Voice: (p) => within(p).queryByRole('group', { name: 'Voice' }),
       Export: (p) => within(p).queryByRole('group', { name: 'Export' }),
       Experimental: (p) => within(p).queryByRole('group', { name: 'Experimental' }),
