@@ -11,7 +11,8 @@ import type { SessionCost } from '../../shared/cost'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
 import { AGENT_TERMINAL_TITLE, terminalKey } from '../../shared/terminal'
 import { TerminalPanel } from '../terminal/TerminalPanel'
-import type { ChildDefaults, SessionRef, SessionThread, ThreadItem, ThreadToolCall } from '../../shared/thread'
+import type { ChildDefaults, SessionRef, SessionThread, ThreadItem } from '../../shared/thread'
+import { applyThreadChanges, threadChanges } from '../../shared/threadChanges'
 import { isCliProvider } from '../../shared/types'
 import type { ChangeEvent, OrbitBridge, Provider } from '../../shared/types'
 import { HostBadge, WorktreeBadge } from '../board/brands'
@@ -160,6 +161,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   useEffect(() => {
     let active = true
     let pending = false
+    const read = threadReader(bridge.sessions, sessionRef)
     let asOpened = opened
     let driven = false
     let reading: Map<string, ShellChange> | null = null
@@ -177,15 +179,14 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
         const options = asOpened ? { opened: true } : undefined
         asOpened = false
         try {
-          const next = await bridge.sessions.thread(sessionRef, options)
+          const next = await read(options)
           if (!active) return
           driven = !!next.run && !isObserved(next.run)
           // Show each completed snapshot while broadcasts keep arriving. Shell storage can belong to a filed run.
           const latest = during.get(next.shellsKey)
           setSnapshot((prev) => {
-            const merged = reconcile(prev?.data ?? null, next)
-            const shells = keepShells(prev?.data.shells ?? [], latest ? applyShells(merged.shells, latest) : merged.shells)
-            return { data: { ...merged, shells }, revision }
+            const shells = keepShells(prev?.data.shells ?? [], latest ? applyShells(next.shells, latest) : next.shells)
+            return { data: { ...next, shells }, revision }
           })
           setLoadError(null)
         } catch (err) {
@@ -922,28 +923,29 @@ function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: str
   return null
 }
 
-/**
- * A re-read thread with each item that did not change (same id, same content) kept as the object already shown, so
- * the memoized Item skips it.
- */
-function reconcile(prev: SessionThread | null, next: SessionThread): SessionThread {
-  if (!prev?.thread || !next.thread) return next
-  const previous = prev.thread.items
-  const incoming = next.thread.items
-  // Most reads change only the tail. Reuse the matching prefix and index by ID only if an item moved.
-  let items = previous
-  let shown: Map<string, ThreadItem> | undefined
-  for (let i = 0; i < incoming.length; i++) {
-    const item = incoming[i]!
-    const prior = previous[i]
-    if (prior && prior.id !== item.id) shown ??= new Map(previous.map((entry) => [entry.id, entry]))
-    const old = shown ? shown.get(item.id) : prior
-    const kept = old && sameItem(old, item) ? old : item
-    if (items === previous && kept !== previous[i]) items = previous.slice(0, i)
-    if (items !== previous) items.push(kept)
+/** The refresh loop serializes reads, but React may not have committed the previous one yet. Advance the
+ * revision together with its rows here, independently of rendering and the separate live shell updates. */
+function threadReader(sessions: OrbitBridge['sessions'], ref: SessionRef) {
+  let base: number | null = null
+  let previous: ThreadItem[] | undefined
+  return async (options?: { opened?: boolean }): Promise<SessionThread> => {
+    const update = await sessions.threadUpdate?.(ref, base, options)
+    if (update && 'base' in update && update.base === base && previous) {
+      previous = applyThreadChanges(previous, update.changes)
+      base = update.revision
+      return { ...update.data, thread: { ...update.thread, items: previous } }
+    }
+    // A reset or a full-only bridge still reuses unchanged objects. Never repeat a guarded folder check.
+    const full = update && !('base' in update) ? update : null
+    const data = full ? full.data : await sessions.thread(ref, update ? undefined : options)
+    base = full?.revision ?? null
+    if (!previous || !data.thread) {
+      previous = data.thread?.items
+      return data
+    }
+    previous = applyThreadChanges(previous, threadChanges(previous, data.thread.items))
+    return { ...data, thread: { ...data.thread, items: previous } }
   }
-  if (items.length > incoming.length) items = items.slice(0, incoming.length)
-  return { ...next, thread: { ...next.thread, items } }
 }
 
 type ShellChange = Extract<ChangeEvent, { kind: 'shells' }>
@@ -962,26 +964,6 @@ function keepShells(prev: ShellRun[], next: ShellRun[]): ShellRun[] {
     return old && (Object.keys(r) as (keyof ShellRun)[]).every((k) => old[k] === r[k]) ? old : r
   })
 }
-
-const sameStrings = (a?: string[], b?: string[]): boolean =>
-  a === b || (!!a && !!b && a.length === b.length && a.every((value, i) => value === b[i]))
-
-function sameItem(a: ThreadItem, b: ThreadItem): boolean {
-  if (a.kind === 'tools' || b.kind === 'tools') {
-    return a.kind === 'tools' && b.kind === 'tools' && sameCalls(a.calls, b.calls)
-  }
-  if (a.kind === 'shell' || b.kind === 'shell') {
-    return a.kind === 'shell' && b.kind === 'shell' && a.at === b.at && a.command === b.command && a.stdout === b.stdout && a.stderr === b.stderr
-  }
-  if (a.kind === 'user' && b.kind === 'user') {
-    if (a.imagesOmitted !== b.imagesOmitted || !sameStrings(a.images, b.images) || !sameStrings(a.files, b.files)) return false
-  }
-  if (a.kind === 'assistant' && b.kind === 'assistant' && !sameStrings(a.files, b.files)) return false
-  return a.kind === b.kind && a.text === b.text && a.at === b.at
-}
-
-const sameCalls = (a: ThreadToolCall[], b: ThreadToolCall[]): boolean =>
-  a.length === b.length && a.every((c, i) => c.name === b[i]!.name && c.summary === b[i]!.summary)
 
 interface ItemProps {
   item: ThreadItem

@@ -12,6 +12,7 @@ import type { ModelRoute, OpenRouterStatus } from './openrouter'
 import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftLink, ShiftRun, ShiftsState } from './shifts'
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
+import type { ThreadUpdate } from './threadUpdates'
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
@@ -750,6 +751,8 @@ export interface OrbitBridge {
      * that can show a macOS privacy prompt. The view restored at launch and every reload leave it out.
      */
     thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
+    /** A live view can ask for only the rows changed since its last read. Null starts with a full snapshot. */
+    threadUpdate?(ref: SessionRef, base: number | null, opts?: { opened?: boolean }): Promise<ThreadUpdate>
     /** An explicit visit clears this session's existing bell entries, including ones already marked read. */
     clearNotices(ref: SessionRef): Promise<void>
     /** What a new session under this card's top session starts with (provider, model, folder, Fork); rejects when unknown. */

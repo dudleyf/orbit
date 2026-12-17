@@ -15,6 +15,7 @@ import { sessionLink } from '../../shared/orbitLinks'
 import { homeRelative as relativeTo, isObserved, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
+import { ThreadUpdates } from '../../shared/threadUpdates'
 import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
@@ -976,6 +977,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     return r
   }
 
+  const threadUpdates = new ThreadUpdates()
   const bridge: FixtureBridge = {
     fixture: true,
     inApplications: true,
@@ -1922,6 +1924,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return clone(r)
       },
       thread: async (ref) => sessionThread(ref),
+      threadUpdate: (ref, base, options) => threadUpdates.read(ref, base, () => bridge.sessions.thread(ref, options)),
       childDefaults: async (ref) => clone(childDefaults(ref)),
       // The fixture has no disk: every folder is there.
       goneFolders: async () => [],
@@ -1935,7 +1938,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       // The fixture's records are its events, and every change it makes already broadcasts the thread.
       watch: async () => {},
-      unwatch: async () => {},
+      unwatch: async (ref) => threadUpdates.clear(ref),
       // The fixture has no disk to run commands on.
       shell: async () => {
         throw new Error('The fixture runs no shell commands')

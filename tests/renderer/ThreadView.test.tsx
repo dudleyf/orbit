@@ -10,6 +10,7 @@ import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
+import { ThreadUpdates } from '../../src/shared/threadUpdates'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
 import type { SessionCost } from '../../src/shared/cost'
 import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
@@ -1673,8 +1674,83 @@ describe('ThreadView', () => {
   })
 })
 
+describe('ThreadUpdates', () => {
+  it('sends a full record for a stale revision, another session or a newly filed outside session', async () => {
+    const updates = new ThreadUpdates()
+    const outside = async () => thread({ ref: OUTSIDE_REF })
+    const run = async () => thread()
+    const initial = await updates.read(OUTSIDE_REF, null, outside)
+    const missed = await updates.read(OUTSIDE_REF, initial.revision, outside)
+    expect(missed).toMatchObject({ base: initial.revision, changes: { prefix: 4, items: [] } })
+    const reset = await updates.read(OUTSIDE_REF, initial.revision, outside)
+    expect(reset).toEqual({ revision: reset.revision, data: await outside() })
+    const filed = await updates.read(OUTSIDE_REF, reset.revision, run)
+    expect(filed).not.toHaveProperty('base')
+    expect(await updates.read(RUN_REF, filed.revision, run)).not.toHaveProperty('base')
+  })
+
+  it('does not retain a late read after switching or leaving a session', async () => {
+    const updates = new ThreadUpdates()
+    const late = deferred<SessionThread>()
+    const first = updates.read(RUN_REF, null, () => late.promise)
+    const outside = async () => thread({ ref: OUTSIDE_REF })
+    const current = await updates.read(OUTSIDE_REF, null, outside)
+    updates.clear(RUN_REF)
+    late.resolve(thread())
+    await first
+    expect(await updates.read(OUTSIDE_REF, current.revision, outside)).toHaveProperty('base', current.revision)
+    const leaving = updates.read(OUTSIDE_REF, null, outside)
+    updates.clear(OUTSIDE_REF)
+    expect(await updates.read(OUTSIDE_REF, (await leaving).revision, outside)).not.toHaveProperty('base')
+  })
+})
+
 describe('ThreadView: live refresh', () => {
   const change = { kind: 'thread', key: 'run:r1' } as const
+
+  it('streams only changed rows, keeps the rest mounted and refreshes session metadata', async () => {
+    const first = thread()
+    const f = fakeBridge(first)
+    const updates = new ThreadUpdates()
+    const read = vi.fn(async (ref: SessionRef, base: number | null) =>
+      structuredClone(await updates.read(ref, base, f.fake.sessions.thread)))
+    f.bridge.sessions.threadUpdate = read
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} />)
+    const original = await screen.findByText('Done: the script now checks the tag first.')
+    const initial = await read.mock.results[0]!.value
+    expect(read).toHaveBeenNthCalledWith(1, RUN_REF, null, { opened: true })
+    const reply: ThreadItem = { kind: 'assistant', id: 'new', text: 'Streaming reply', at: null }
+    f.set(thread({ title: 'Renamed', thread: { items: [...first.thread!.items, reply] } }))
+    await act(async () => f.emit(change))
+    expect(read).toHaveBeenNthCalledWith(2, RUN_REF, initial.revision, undefined)
+    const next = await read.mock.results[1]!.value
+    expect(next).toMatchObject({ base: initial.revision, changes: { prefix: 4, items: [reply] } })
+    expect(next.data).not.toHaveProperty('thread')
+    expect(screen.getByRole('heading', { name: 'Renamed' })).toBeInTheDocument()
+    expect(screen.getByText('Streaming reply')).toBeInTheDocument()
+    expect(screen.getByText('Done: the script now checks the tag first.')).toBe(original)
+    f.set(thread({ thread: null }))
+    await act(async () => f.emit(change))
+    expect(screen.getByText("Orbit cannot read this session's record")).toBeInTheDocument()
+    f.set(first)
+    await act(async () => f.emit(change))
+    expect(screen.getByText('Done: the script now checks the tag first.')).toBeInTheDocument()
+    expect(screen.queryByText('Streaming reply')).toBeNull()
+  })
+
+  it('recovers an unexpected base with a full read without repeating the guarded folder check', async () => {
+    const f = fakeBridge(thread({ title: 'Recovered' }))
+    const { thread: _record, ...data } = thread({ title: 'Invalid patch' })
+    const read = vi.fn<NonNullable<OrbitBridge['sessions']['threadUpdate']>>()
+      .mockResolvedValueOnce({ revision: 1, data: thread() })
+      .mockResolvedValueOnce({ revision: 3, base: 2, data, thread: {}, changes: { prefix: 4, suffix: 0, items: [] } })
+    f.bridge.sessions.threadUpdate = read
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    await act(async () => f.emit(change))
+    expect(screen.getByRole('heading', { name: 'Recovered' })).toBeInTheDocument()
+    expect(f.fake.sessions.thread.mock.calls).toEqual([[RUN_REF, undefined]])
+  })
 
   it('skips streaming steps on other runs and still reads a batch that includes this one', async () => {
     const f = fakeBridge(thread())

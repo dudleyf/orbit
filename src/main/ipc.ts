@@ -23,6 +23,7 @@ import { type CliProvider, isCliProvider } from '../shared/types'
 import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { discover } from './previews'
+import { ThreadUpdates } from '../shared/threadUpdates'
 import { SCRATCH, sessionFromKey, sessionKey as threadKey, type SessionRef } from '../shared/thread'
 import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
 import { mentioned } from '../shared/attachments'
@@ -387,6 +388,14 @@ export interface IpcOptions {
   onAgentUpdated?: (provider: UpdatableProvider) => void
   /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
   onClaudeVersion?: (version: string | null) => void
+}
+
+const threadUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
+
+/** A reload or renderer crash leaves the window alive. In-flight reads belong to the discarded page. */
+export function forgetThreadUpdates(contents: Electron.WebContents) {
+  threadUpdates.get(contents)?.clear()
+  threadUpdates.delete(contents)
 }
 
 /**
@@ -950,16 +959,27 @@ export function registerIpc(
   }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
-  handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>
-    sessionThread(sessions, parseSessionRef(ref), { opened: (opts as { opened?: unknown } | null)?.opened === true }),
-  )
+  handle('orbit:sessions:thread', (event, raw: unknown, opts: unknown, base: unknown) => {
+    const ref = parseSessionRef(raw)
+    const opened = (opts as { opened?: unknown } | null)?.opened === true
+    const load = () => sessionThread(sessions, ref, { opened })
+    if (base === undefined) return load()
+    let reader = threadUpdates.get(event.sender)
+    if (!reader) {
+      reader = new ThreadUpdates()
+      threadUpdates.set(event.sender, reader)
+    }
+    return reader.read(ref, typeof base === 'number' ? base : null, load)
+  })
   handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
   handle('orbit:sessions:setExtraFolders', (_e, ref: unknown, folders: unknown) => setSessionExtraFolders(sessions, parseSessionRef(ref), folders))
   // Which of a composer's extra folders are gone, so it marks their chips (a refused send names only the first).
   handle('orbit:sessions:goneFolders', (_e, folders: unknown) => goneFolders(folders))
   handle('orbit:sessions:watch', (_e, ref: unknown) => watches?.watch(parseSessionRef(ref)))
-  handle('orbit:sessions:unwatch', (_e, ref: unknown) => {
-    watches?.unwatch(parseSessionRef(ref))
+  handle('orbit:sessions:unwatch', (event, raw: unknown) => {
+    const ref = parseSessionRef(raw)
+    threadUpdates.get(event.sender)?.clear(ref)
+    watches?.unwatch(ref)
   })
   // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
   // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of

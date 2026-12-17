@@ -1,17 +1,19 @@
-// Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size].
+// Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size] [--full].
 // Uses local Chrome, a production renderer and an in-memory bridge. No running Orbit, provider or user data required.
 // The time to the task after a rendering opportunity approximates presentation. This excludes native IPC and disk reads.
 import assert from 'node:assert/strict'
 import { basename, resolve } from 'node:path'
 import { chromium } from 'playwright'
 
-const root = resolve(process.argv[2] ?? 'out/renderer')
-const count = Number(process.argv[3] ?? 2400)
+const args = process.argv.slice(2).filter((arg) => arg !== '--full')
+const full = process.argv.includes('--full')
+const root = resolve(args[0] ?? 'out/renderer')
+const count = Number(args[1] ?? 2400)
 assert(Number.isSafeInteger(count) && count >= 60, 'Use at least 60 rows so the thread scrolls')
 const switches = 12
 
 // Runs before the fixture bridge is installed. The two pinned runs have separate drafts and the same mix of messages.
-function workload(count) {
+function workload({ count, full }) {
   const items = Array.from({ length: count }, (_, i) => {
     const id = 'message' + i
     if (i % 3 === 0) return { id, at: null, kind: 'user', text: 'Check the changes for issue ' + i + ' and report any regression.' }
@@ -23,11 +25,20 @@ function workload(count) {
   const ids = ['p1', 'l2']
   const listeners = new Set()
   const stats = window.stats = { tick: 0, keys: [], duringLoad: [], frames: [], recent: [], complete: [] }
+  // Clone at the simulated IPC boundary. Compare the same renderer and stream with full snapshots or updates.
+  const transfers = stats.transfers = []
+  const transfer = (payload, rows) => {
+    const started = performance.now()
+    const copy = structuredClone(payload)
+    transfers.push({ rows, ms: performance.now() - started })
+    return copy
+  }
   let bridge
   Object.defineProperty(window, 'orbit', {
     get: () => bridge,
     set(b) {
       bridge = b
+      stats.supportsUpdates = !!b.sessions.threadUpdate
       const listen = b.onChange, thread = b.sessions.thread, list = b.sessions.list, layout = b.board.layout
       b.onChange = (fn) => {
         listeners.add(fn)
@@ -39,11 +50,18 @@ function workload(count) {
         stats.pins = ids.map((id) => rows.find((row) => row.id === id).cardKey)
         return { ...await layout(), pinned: stats.pins }
       }
+      const update = b.sessions.threadUpdate
+      if (full) delete b.sessions.threadUpdate
+      else if (update) b.sessions.threadUpdate = async (...args) => {
+        const reply = await update(...args)
+        return transfer(reply, reply.changes?.items.length ?? reply.data.thread?.items.length ?? 0)
+      }
       b.sessions.thread = async (ref, options) => {
         const data = await thread(ref, options)
         if (!ids.includes(ref.id)) return data
         const latest = { id: 'latest', kind: 'assistant', text: 'Latest ' + ref.id + ' update ' + stats.tick, at: null }
-        return { ...data, thread: { items: [...structuredClone(items), latest] } }
+        const snapshot = { ...data, thread: { items: [...items, latest] } }
+        return full || !update ? transfer(snapshot, count + 1) : snapshot
       }
       b.sessions.list = async (requested) => (await list(requested)).map((row) =>
         ids.includes(row.id) ? { ...row, lastActivityAt: new Date().toISOString() } : row)
@@ -114,15 +132,17 @@ try {
     const path = url.pathname === '/' ? 'index.html' : 'assets/' + basename(url.pathname)
     await route.fulfill({ path: resolve(root, path) }).catch(() => route.abort())
   })
-  await page.addInitScript(workload, count)
+  await page.addInitScript(workload, { count, full })
   await page.goto('http://fixture.local/', { waitUntil: 'networkidle' })
   const pins = await page.evaluate(() => window.stats.pins)
   assert(pins, 'Build the renderer with ORBIT_FIXTURES=1 first')
+  if (!full) assert(await page.evaluate(() => window.stats.supportsUpdates), 'Use a renderer with threadUpdate or pass --full')
   await page.evaluate(() => { window.stats.timer = window.stats.start() })
   for (let i = 0; i <= switches; i++) {
     await page.locator('[role=tab][data-pin="' + pins[i % 2] + '"]').click()
     await page.waitForFunction((n) => window.stats.complete.length === n, i + 1)
   }
+  await page.evaluate(() => { window.stats.transfers.length = 0 })
   const box = page.getByRole('combobox', { name: 'Message', exact: true })
   await box.click()
   const input = 'review the live session updates while typing'
@@ -139,8 +159,11 @@ try {
     const s = window.stats
     s.recording = false
     clearInterval(s.timer)
-    return { recent: s.recent, complete: s.complete, keys: s.keys, frames: s.frames, top: s.scroll().scrollTop, updates: s.tick }
+    return { transfers: s.transfers, recent: s.recent, complete: s.complete, keys: s.keys, frames: s.frames, top: s.scroll().scrollTop, updates: s.tick }
   })
+  assert(result.transfers.length > 0, 'The stream should refresh the thread')
+  const maxRowsPerRefresh = Math.max(...result.transfers.map((t) => t.rows))
+  assert.equal(maxRowsPerRefresh, full ? count + 1 : 1, 'Unexpected transfer for a single streaming edit')
   assert(result.top < top, 'The wheel should move the thread')
   // Also type immediately on switching, and count keys that land before history is ready.
   await page.evaluate(() => { window.stats.keys = []; window.stats.timer = window.stats.start() })
@@ -154,6 +177,8 @@ try {
   assert.deepEqual(errors, [])
   console.log({
     count, updates: result.updates, firstOpenMs: +result.recent[0].toFixed(1),
+    mode: full ? 'full' : 'incremental', maxRowsPerRefresh,
+    refreshClone: distribution(result.transfers.map((t) => t.ms)),
     switchToLatest: distribution(result.recent.slice(1)), switchToFullHistory: distribution(result.complete.slice(1)),
     keyToFrame: distribution(result.keys), keyAfterSwitch: distribution(early.keys),
     keyDuringLoad: early.duringLoad.length ? distribution(early.duringLoad) : { samples: 0 },

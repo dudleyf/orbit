@@ -59,7 +59,7 @@ import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { startCheckSweep } from './checkSweep'
-import { broadcast, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { broadcast, forgetThreadUpdates, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
 import { codexBinPath } from './providers/codex/binary'
@@ -329,7 +329,9 @@ function createWindow(): void {
   // None of these runs the page's cleanup, so main ends what the page left behind: live voice, every open dictation, and
   // the thread views' watches, after which approvals no longer count those sessions as on screen. A reloaded page
   // watches the threads it shows again as they mount.
+  const contents = win.webContents
   const pageGone = (): void => {
+    forgetThreadUpdates(contents)
     void liveVoice?.stopAll()
     speech?.cancelAll()
     watches?.closeAll()

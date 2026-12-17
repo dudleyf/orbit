@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ThreadUpdate } from '../../src/shared/threadUpdates'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import { SITE_GROUP_MAX, SITE_KEY_MAX } from '../../src/shared/siteGroups'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
@@ -27,7 +28,7 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
+const { broadcast, forgetThreadUpdates, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
@@ -1588,6 +1589,27 @@ describe('session channels', () => {
     expect(await call('orbit:sessions:reply', { type: 'run', id: run.id }, 'More')).toEqual({ type: 'run', id: run.id })
     await expect(call('orbit:sessions:reply', { type: 'run', id: run.id }, 7)).rejects.toThrow(EMPTY_MESSAGE)
     expect(claude.callsOf('send').map((c) => c.text)).toEqual(['More'])
+  })
+
+  it('keeps live thread revisions per window, resets on unwatch and leaves standalone reads intact', async () => {
+    const { call } = setup()
+    const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
+    const ref = { type: 'run', id: run.id }
+    const sender = {}
+    const read = (base: number | null, window = sender) =>
+      handlers.get('orbit:sessions:thread')!({ sender: window }, ref, undefined, base) as Promise<ThreadUpdate>
+    const first = await read(null)
+    expect(first.data).toMatchObject({ thread: { items: [] } })
+    expect(await call('orbit:sessions:thread', ref)).toMatchObject({ thread: { items: [] } })
+    expect(await read(first.revision, {})).not.toHaveProperty('base')
+    const next = await read(first.revision)
+    expect(next).toMatchObject({ base: first.revision, changes: { prefix: 0, suffix: 0, items: [] } })
+    expect(next.data).not.toHaveProperty('thread')
+    await handlers.get('orbit:sessions:unwatch')!({ sender }, ref)
+    const reopened = await read(next.revision)
+    expect(reopened).not.toHaveProperty('base')
+    forgetThreadUpdates(sender as Electron.WebContents)
+    expect(await read(reopened.revision)).not.toHaveProperty('base')
   })
 
   it("runs `!` commands in the session's folder without a turn; the next reply carries them, once", async () => {
