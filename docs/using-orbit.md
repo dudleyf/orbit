@@ -4,7 +4,7 @@ See the [README](../README.md#install) for installation and the [feature table](
 
 ## Start and find work
 
-- First-run setup can install Claude Code, Codex via the ChatGPT app, and Google's Antigravity CLI for Gemini. Pick a theme and review defaults for navigation, sessions, housekeeping and Tasks. You can change these later in Settings.
+- First-run setup can install Claude Code, Codex via the ChatGPT app, and Google's Antigravity CLI for Gemini. Choose which installed agents to use and the default for new sessions. Review navigation, sessions, housekeeping and Tasks, then pick a theme. You can change these later in Settings.
 - Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To change the starting model and effort, open **Settings › Providers › Default model**.
 - To give a session access to more than one project folder, use **+ › Add folder** or type `@` followed by the folder path. Use `@` to find files across the session's folders. Added folders appear as chips in the prompt box and can be removed from there.
 - To attach a copied image, click **Paste image** when the clipboard contains one. Use **+ › Paste last screenshot** to attach the latest macOS screenshot saved to your Desktop.

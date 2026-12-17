@@ -1,6 +1,6 @@
 import { Text } from '@orbit/design-system'
 import { useState } from 'react'
-import type { CliProvider, OrbitBridge } from '../../shared/types'
+import type { OrbitBridge } from '../../shared/types'
 import { ForYouSettings } from '../ForYouSettings'
 import { HousekeepingPicker } from '../HousekeepingPicker'
 import { NavigationSettings, type NavigationPreferences } from '../NavigationSettings'
@@ -12,13 +12,11 @@ import { SetupActions } from './SetupActions'
 export function DefaultsStep({
   settings,
   navigation,
-  preferred,
   onContinue,
   onBack,
 }: {
   settings: OrbitBridge['settings']
   navigation: NavigationPreferences
-  preferred: CliProvider
   onContinue(): void
   onBack(): void
 }) {
@@ -30,20 +28,22 @@ export function DefaultsStep({
   return (
     <>
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
-        Choose how you want to navigate Orbit, open sessions, and let agents handle housekeeping and Tasks.
+        Choose how sessions open and how agents help with your task list.
       </Text>
       <div className={`${settingsStyles.compactRows} ${styles.defaults}`}>
         <div role="group" aria-label="Navigation and sessions" className={settingsStyles.group}>
+          <Text variant="body-emphasis-md" as="h2" className={styles.sectionTitle}>Workspace</Text>
           <NavigationSettings preferences={navigation} activeNavOnly />
           <OpenStartedPicker settings={settings} onSaving={setSessionSaving} />
         </div>
-        <div role="group" aria-label="Housekeeping" className={settingsStyles.group}>
-          <HousekeepingPicker settings={settings} preferred={preferred} onSaving={setHousekeepingSaving} />
-          <Text variant="body-sm" tone="tertiary">Use housekeeping to generate session titles and spot questions that need your attention.</Text>
-        </div>
         <div className={settingsStyles.group}>
-          <Text variant="body-emphasis-sm" as="h2" className={styles.sectionTitle}>Tasks</Text>
-          <ForYouSettings settings={settings} preferred={preferred} onSaving={setTasksSaving} />
+          <Text variant="body-emphasis-md" as="h2" className={styles.sectionTitle}>Tasks</Text>
+          <ForYouSettings settings={settings} onSaving={setTasksSaving} />
+          <Text variant="body-sm" tone="tertiary">After each session, Orbit can update your list or suggest tasks for you to review.</Text>
+        </div>
+        <div role="group" aria-label="Housekeeping" className={settingsStyles.group}>
+          <HousekeepingPicker settings={settings} onSaving={setHousekeepingSaving} />
+          <Text variant="body-sm" tone="tertiary">Generates session titles and flags questions that need your attention.</Text>
         </div>
       </div>
       <SetupActions busy={busy} onContinue={onContinue} onBack={onBack} />

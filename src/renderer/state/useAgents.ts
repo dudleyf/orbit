@@ -55,10 +55,10 @@ export interface Agents {
    */
   setDefault(next: AgentDefault, provider: CliProvider): Promise<void>
   /**
-   * Setup's Continue: stores the preferred agent, then that setup is finished (ONBOARDED_KEY) and no longer pending
+   * Finishing setup stores any provider visibility changes and the preferred agent, then that setup is finished (ONBOARDED_KEY) and no longer pending
    * (ONBOARDING_PENDING_KEY). Rejects when a write fails.
    */
-  finishSetup(p: CliProvider): Promise<void>
+  finishSetup(p: CliProvider, excluded?: CliProvider[]): Promise<void>
   /**
    * Stores the hidden set (Settings > Providers), shown everywhere at once (pickers, setup, the host filter, Settings)
    * before the write lands. Rejects when the write fails, and then the stored set shows again.
@@ -155,20 +155,25 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     }
   }, [bridge])
 
+  const acceptDetection = useCallback((detection: AgentDetection) => {
+    // A check begun in setup can finish after the last Continue. Keep the saved choices and the live
+    // hidden set (maintained by the settings subscription), even if the check saw the earlier ones.
+    setState((s) => s.onboarded && !detection.onboarded ? { ...s, raw: detection.detected } : fromDetection(detection))
+  }, [])
+
   const refresh = useCallback(async () => {
     const [detection, hiddenNow] = await Promise.all([bridge.agents.detect(true), readHidden(bridge)])
-    setState(fromDetection(detection))
-    setHiddenState(hiddenNow)
+    acceptDetection(detection)
     return withHidden(detection.detected, hiddenNow)
-  }, [bridge])
+  }, [bridge, acceptDetection])
   const install = useCallback(
     async (p: CliProvider) => {
       const result = await bridge.agents.install(p)
       // Main detected afresh as the install ended; its cached answer is that detection.
-      setState(fromDetection(await bridge.agents.detect()))
+      acceptDetection(await bridge.agents.detect())
       return result
     },
-    [bridge],
+    [bridge, acceptDetection],
   )
   const setPreferred = useCallback(
     async (p: CliProvider) => {
@@ -193,15 +198,6 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     },
     [bridge, setPreferred],
   )
-  const finishSetup = useCallback(
-    async (p: CliProvider) => {
-      await bridge.settings.set(AGENT_PREFERRED_KEY, p)
-      await bridge.settings.set(ONBOARDED_KEY, '1')
-      await bridge.settings.set(ONBOARDING_PENDING_KEY, '0')
-      setState((s) => ({ ...s, stored: p, onboarded: true }))
-    },
-    [bridge],
-  )
   const setHidden = useCallback(
     async (next: CliProvider[]) => {
       setHiddenState(next)
@@ -213,6 +209,25 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       }
     },
     [bridge],
+  )
+  const finishSetup = useCallback(
+    async (p: CliProvider, excluded?: CliProvider[]) => {
+      const previous = hidden ?? []
+      const changed = excluded && (excluded.length !== previous.length || excluded.some((id) => !previous.includes(id)))
+      if (changed) await setHidden(excluded)
+      try {
+        await bridge.settings.set(AGENT_PREFERRED_KEY, p)
+      } catch (err) {
+        // As with setDefault, restore the paired setting if the provider write failed.
+        if (changed) await setHidden(previous).catch(() => {})
+        throw err
+      }
+      // A failure here leaves both choices in place for the next launch of setup.
+      await bridge.settings.set(ONBOARDED_KEY, '1')
+      await bridge.settings.set(ONBOARDING_PENDING_KEY, '0')
+      setState((s) => ({ ...s, stored: p, onboarded: true }))
+    },
+    [bridge, hidden, setHidden],
   )
   const { raw, stored, onboarded } = state
   const value = useMemo(() => {
@@ -247,4 +262,15 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
 /** The installed agents and the preferred agent, from the nearest AgentsProvider. */
 export function useAgents(): Agents {
   return useContext(AgentsContext)
+}
+
+/** Preview the pending choices in the defaults step without changing the board or saving half of setup. */
+export function SetupAgents({ preferred, hidden, children }: {
+  preferred: CliProvider
+  hidden: CliProvider[]
+  children: ReactNode
+}) {
+  const agents = useAgents()
+  const value = { ...agents, preferred, hidden, detected: withHidden(agents.raw, hidden) }
+  return createElement(AgentsContext.Provider, { value }, children)
 }

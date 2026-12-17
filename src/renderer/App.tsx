@@ -742,9 +742,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               )}
               {/* Setup covers the view (and Settings) the way Settings covers the view. */}
               {setupShown && (
-                <div className={styles.settingsLayer}>
+                <div className={styles.setupLayer}>
                   {errorLine}
-                  <SetupPage state={setupShown} settings={bridge.settings} navigation={orbit} />
+                  <SetupPage inApplications={bridge.inApplications} state={setupShown} settings={bridge.settings} navigation={orbit} />
                 </div>
               )}
             </main>

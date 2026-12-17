@@ -317,6 +317,7 @@ function createWindow(): void {
     titleBarStyle: 'hiddenInset',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
+      additionalArguments: app.isPackaged && app.isInApplicationsFolder() ? ['--orbit-in-applications'] : [],
       contextIsolation: true,
       sandbox: true,
     },

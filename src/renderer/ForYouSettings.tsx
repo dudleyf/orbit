@@ -13,7 +13,7 @@ import {
   isForYouProvider,
 } from '../shared/foryou'
 import { listedModels, modelKey } from '../shared/models'
-import type { CliProvider, OrbitBridge } from '../shared/types'
+import type { OrbitBridge } from '../shared/types'
 import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { SettingsError, StaleNote } from './HousekeepingPicker'
@@ -53,13 +53,11 @@ const readStored = async (settings: OrbitBridge['settings']): Promise<Stored> =>
  * shows for that provider, and the stored one whether shown or not. It offers the providers that can run (any not found
  * missing); a stored one whose agent is missing stays shown and says what runs instead.
  */
-export function ForYouSettings({ settings, preferred: setupPreferred, onSaving }: {
+export function ForYouSettings({ settings, onSaving }: {
   settings: OrbitBridge['settings']
-  preferred?: CliProvider
   onSaving?(saving: boolean): void
 }) {
-  const { detected, preferred: currentPreferred } = useAgents()
-  const preferred = setupPreferred ?? currentPreferred
+  const { detected, preferred } = useAgents()
   const { shown: modelsShown } = useModels()
   const { value: stored, write, error } = useSettingsChoice(settings, UNSET, readStored, onSaving)
   const mode = forYouMode(stored.mode)

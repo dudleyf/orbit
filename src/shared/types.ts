@@ -516,6 +516,8 @@ export interface SearchResults extends ListHits {
 
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
+  /** A packaged copy running from Applications, not from the disk image. */
+  readonly inApplications: boolean
   screenshots: {
     hasClipboardImage(): Promise<boolean>
     /** The current clipboard image as PNG. */

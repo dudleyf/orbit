@@ -6,6 +6,7 @@ import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
+  inApplications: process.argv.includes('--orbit-in-applications'),
   screenshots: {
     hasClipboardImage: () => ipcRenderer.invoke('orbit:screenshots:hasClipboardImage'),
     read: () => ipcRenderer.invoke('orbit:screenshots:read'),

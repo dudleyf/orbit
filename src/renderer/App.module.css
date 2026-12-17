@@ -42,6 +42,24 @@
   overflow: auto;
 }
 
+.setupLayer {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-base);
+  display: flex;
+  flex-direction: column;
+  padding-top: 32px;
+}
+
+/* Keep the window draggable above setup, including when its navigation is on the left. */
+.setupLayer::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 32px;
+  -webkit-app-region: drag;
+}
+
 .settingsLayer {
   position: absolute;
   inset: 0;

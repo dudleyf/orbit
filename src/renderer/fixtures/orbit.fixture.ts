@@ -978,6 +978,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   const bridge: FixtureBridge = {
     fixture: true,
+    inApplications: true,
     // Every word as a case-insensitive substring, like the real index; dismissed decisions are left out.
     addOutside: (row) => {
       outside.push(clone(row))

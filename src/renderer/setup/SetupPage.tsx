@@ -1,7 +1,9 @@
 import { Button, InputControlItem, RadioGroup, Text } from '@orbit/design-system'
-import { useEffect, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
-import { installedAgents, ONBOARDING_PENDING_KEY } from '../../shared/agents'
+import { Check, CircleCheck } from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import orbitIcon from '../../../build/icon.png'
+import { HOST_COLOR, HostMark } from '../board/brands'
+import { effectiveHidden, installedAgents, ONBOARDING_PENDING_KEY } from '../../shared/agents'
 import type { AgentPresence, SetupAsking } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
 import { CLI_PROVIDERS } from '../../shared/types'
@@ -13,7 +15,7 @@ import type { NavigationPreferences } from '../NavigationSettings'
 import { DefaultsStep } from './DefaultsStep'
 import { SetupActions } from './SetupActions'
 import { PROVIDER_NAME } from '../../shared/providerNames'
-import { useAgents } from '../state/useAgents'
+import { SetupAgents, useAgents } from '../state/useAgents'
 import { useDot } from '../state/useDot'
 import { saveFailed } from '../state/useSettingsChoice'
 import styles from './SetupPage.module.css'
@@ -30,30 +32,57 @@ const STEP_TITLE = {
   defaults: 'Review your defaults',
   theme: 'Choose a color theme',
 }
-function StepTitle({ step }: { step: keyof typeof STEP_TITLE }) {
+const STEPS = ['agent', 'defaults', 'theme'] as const
+const STEP_LABEL = { agent: 'Agents', defaults: 'Defaults', theme: 'Appearance' }
+
+function StepTitle({ step, installed = false }: { step: keyof typeof STEP_TITLE; installed?: boolean }) {
+  const { onboarded } = useAgents()
   const title = useRef<HTMLHeadingElement>(null)
   useEffect(() => title.current?.focus(), [step])
   return (
-    <Text ref={title} variant="heading-h3" as="h1" tabIndex={-1}>
-      {STEP_TITLE[step]}
-    </Text>
+    <header className={styles.header}>
+      <div className={styles.progress}>
+        <img src={orbitIcon} width="60" height="60" alt="" />
+        {!onboarded && (
+          <ol aria-label="Setup progress">
+            {STEPS.map((key, i) => (
+              <li key={key} aria-current={key === step ? 'step' : undefined}>
+                <span>{i < STEPS.indexOf(step) ? <Check size={13} /> : i + 1}</span>
+                {STEP_LABEL[key]}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+      <div className={styles.heading}>
+        <Text ref={title} variant="heading-h2" as="h1" tabIndex={-1}>
+          {STEP_TITLE[step]}
+        </Text>
+        {installed && !onboarded && (
+          <Text variant="body-emphasis-sm" tone="system-success" role="status">
+            <CircleCheck size={16} aria-hidden /> Orbit installed
+          </Text>
+        )}
+      </div>
+    </header>
   )
 }
 
-/** First run chooses an installed agent, reviews defaults, then picks a color theme. Recovery only asks for an agent. */
-export function SetupPage({ state, settings, navigation }: {
-  state: SetupAsking
+interface SetupProps {
+  inApplications: boolean
   settings: OrbitBridge['settings']
   navigation: NavigationPreferences
-}) {
+}
+
+export function SetupPage({ state, ...props }: SetupProps & { state: SetupAsking }) {
   return (
     <div className={styles.page}>
       <div className={styles.panel}>
         {state.kind === 'choose' ? (
-          <Choose installed={state.installed} stale={state.stale} settings={settings} navigation={navigation} />
+          <Choose state={state} {...props} />
         ) : (
           <>
-            <StepTitle step="agent" />
+            <StepTitle step="agent" installed={props.inApplications} />
             <NoneFound />
           </>
         )}
@@ -62,16 +91,23 @@ export function SetupPage({ state, settings, navigation }: {
   )
 }
 
-function Choose({ installed, stale, settings, navigation }: {
-  installed: CliProvider[]
-  stale: CliProvider | null
-  settings: OrbitBridge['settings']
-  navigation: NavigationPreferences
-}) {
-  const { detected, finishSetup, onboarded, preferred } = useAgents()
-  const [picked, setPicked] = useState<CliProvider>(installed.includes(preferred) ? preferred : installed[0]!)
-  // A Check again can change the list under the pick: one no longer installed falls back to the first.
-  const choice = installed.includes(picked) ? picked : installed[0]!
+function Choose({ state, settings, navigation, inApplications }: SetupProps & { state: Extract<SetupAsking, { kind: 'choose' }> }) {
+  const { raw, finishSetup, onboarded, preferred, storedHidden, hidden: savedHidden } = useAgents()
+  // First run can re-enable hidden agents. Recovery only replaces the default.
+  const installed = raw && !onboarded ? installedAgents(raw) : state.installed
+  const [excluded, setExcluded] = useState(storedHidden)
+  const hidden = effectiveHidden(raw, excluded)
+  const selected = onboarded ? installed : installed.filter((p) => !hidden.includes(p))
+  const [picked, setPicked] = useState(preferred)
+  const choice = selected.includes(picked) ? picked : selected[0]!
+  const toggle = (p: CliProvider) => {
+    if (choice === p) {
+      const replacement = selected.find((other) => other !== p)
+      if (!replacement) return
+      setPicked(replacement)
+    }
+    setExcluded(selected.includes(p) ? [...hidden, p] : hidden.filter((other) => other !== p))
+  }
   const [progress, setProgress] = useState<{ agent: CliProvider; step: 'defaults' | 'theme' } | null>(null)
   const step = progress?.agent === choice ? progress.step : 'agent'
   useEffect(() => {
@@ -79,8 +115,8 @@ function Choose({ installed, stale, settings, navigation }: {
   }, [progress, choice])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const others = CLI_PROVIDERS.filter((p) => !installed.includes(p))
-  // Picking ChatGPT asks whether Chad already has a ChatGPT dot; Continue waits for the answer and stores it.
+  const others = CLI_PROVIDERS.filter((p) => raw?.[p] !== 'installed')
+  // Only the default agent triggers the ChatGPT dot question.
   const { setEnabled: setDot } = useDot()
   const [hasDot, setHasDot] = useState<boolean | null>(null)
   const asksDot = choice === 'codex'
@@ -91,7 +127,7 @@ function Choose({ installed, stale, settings, navigation }: {
     try {
       // The dot's answer first: finishing setup closes the page.
       if (asksDot && hasDot !== null) await setDot(hasDot)
-      await finishSetup(choice)
+      await finishSetup(choice, onboarded ? undefined : hidden)
     } catch (err) {
       setError(saveFailed(err))
       setSaving(false)
@@ -117,13 +153,14 @@ function Choose({ installed, stale, settings, navigation }: {
     return (
       <>
         <StepTitle step={step} />
-        <DefaultsStep
-          settings={settings}
-          navigation={navigation}
-          preferred={choice}
-          onContinue={() => setProgress({ agent: choice, step: 'theme' })}
-          onBack={() => setProgress(null)}
-        />
+        <SetupAgents preferred={choice} hidden={hidden}>
+          <DefaultsStep
+            settings={settings}
+            navigation={navigation}
+            onContinue={() => setProgress({ agent: choice, step: 'theme' })}
+            onBack={() => setProgress(null)}
+          />
+        </SetupAgents>
       </>
     )
   }
@@ -144,24 +181,32 @@ function Choose({ installed, stale, settings, navigation }: {
 
   return (
     <>
-      <StepTitle step="agent" />
+      <StepTitle step="agent" installed={inApplications} />
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
-        Which agent should Orbit use by default? New sessions start on this agent unless you choose another.
+        {onboarded
+          ? 'Choose a default agent for new sessions.'
+          : 'Choose the agents you want to use. You can change these later in Settings › Providers.'}
       </Text>
-      {stale && (
+      {state.stale && (
         <Text variant="body-sm" tone="secondary">
-          {PROVIDER_NAME[stale]}, your default agent, is no longer installed.
+          {PROVIDER_NAME[state.stale]}, your default agent, is {savedHidden.includes(state.stale) ? 'hidden' : 'no longer installed'}.
         </Text>
       )}
-      <div className={styles.list}>
+      <div className={styles.list} role="group" aria-label="Agents">
+        {installed.map((p) => (
+          <AgentRow key={p} provider={p} presence="installed" checked={selected.includes(p)}
+            locked={saving || (selected.length === 1 && choice === p)} onToggle={onboarded ? undefined : () => toggle(p)} />
+        ))}
+        {others.map((p) => <AgentRow key={p} provider={p} presence={raw?.[p] ?? 'unknown'} />)}
+      </div>
+      <div className={styles.question}>
+        <Text variant="body-emphasis-sm" tone="primary">Default agent for new sessions</Text>
         <RadioGroup aria-label="Default agent" className={styles.radios}>
-          {installed.map((p, i) => (
-            <Pick key={p} provider={p} picked={p === choice} onPick={() => setPicked(p)} index={i} />
+          {selected.map((p) => (
+            <InputControlItem key={p} aria-label={PROVIDER_NAME[p]} label={PROVIDER_NAME[p]}
+              state={p === choice ? 'selected' : 'enabled'} disabled={saving} onToggle={() => setPicked(p)} />
           ))}
         </RadioGroup>
-        {others.map((p, i) => (
-          <AgentRow key={p} provider={p} presence={detected?.[p] ?? 'unknown'} indent index={installed.length + i} />
-        ))}
       </div>
       {asksDot && <DotQuestion answer={hasDot} onAnswer={setHasDot} />}
       <CheckAgain before={installed} nothingNew="No other agents found.">
@@ -204,8 +249,7 @@ function ThemeStep({
   return (
     <>
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
-        Pick a color theme. Orbit starts on the one that matches your Mac's appearance. You can change it, and the text
-        and icon themes, in Settings &gt; Appearance.
+        Orbit starts on the one that matches your Mac's appearance. Select a theme to preview it.
       </Text>
       <div className={styles.themes}>
         <AppearanceSettings settings={settings} only="color" onSaving={setThemeSaving} disabled={saving} />
@@ -230,25 +274,12 @@ function DotQuestion({ answer, onAnswer }: { answer: boolean | null; onAnswer(ha
       <Text variant="body-sm" tone="secondary">
         {DOT_QUESTION}
       </Text>
-      <div className={styles.list}>
-        <RadioGroup aria-label={DOT_QUESTION} className={styles.radios}>
-          {options.map(({ has, label }) => (
-            <InputControlItem
-              key={label}
-              variant="radio"
-              className={styles.choice}
-              aria-label={label}
-              label={
-                <Text as="span" variant="body-emphasis-sm" tone="primary">
-                  {label}
-                </Text>
-              }
-              state={answer === has ? 'selected' : 'enabled'}
-              onToggle={() => onAnswer(has)}
-            />
-          ))}
-        </RadioGroup>
-      </div>
+      <RadioGroup aria-label={DOT_QUESTION} className={styles.radios}>
+        {options.map(({ has, label }) => (
+          <InputControlItem key={label} aria-label={label} label={label}
+            state={answer === has ? 'selected' : 'enabled'} onToggle={() => onAnswer(has)} />
+        ))}
+      </RadioGroup>
     </div>
   )
 }
@@ -261,8 +292,8 @@ function NoneFound() {
         or install it yourself and check again.
       </Text>
       <div className={styles.list}>
-        {CLI_PROVIDERS.map((p, i) => (
-          <AgentRow key={p} provider={p} presence="missing" index={i} />
+        {CLI_PROVIDERS.map((p) => (
+          <AgentRow key={p} provider={p} presence="missing" />
         ))}
       </div>
       <CheckAgain before={[]} nothingNew="Still none found." />
@@ -270,13 +301,7 @@ function NoneFound() {
   )
 }
 
-/**
- * The page's action row: `children` (Continue), then Check again, which runs detection again so an agent installed
- * outside Orbit turns up without a restart. A check that finds no agent installed beyond `before` says
- * `nothingNew` (one gone and another found is something new); one that finds something changes the page (a new radio,
- * or the board); a failed one says why. With every agent already in `before` there is nothing left to find: only
- * `children`.
- */
+/** Detect installs made outside Orbit. Report a check that found no additional agents. */
 function CheckAgain({ children, before, nothingNew }: { children?: ReactNode; before: CliProvider[]; nothingNew: string }) {
   const unfound = CLI_PROVIDERS.some((p) => !before.includes(p))
   const { refresh } = useAgents()
@@ -301,7 +326,6 @@ function CheckAgain({ children, before, nothingNew }: { children?: ReactNode; be
   return (
     <>
       <div className={styles.actions}>
-        {children}
         {unfound && (
           <Button hierarchy="secondary" size="sm" disabled={checking} onClick={() => void check()}>
             {checking ? 'Checking' : 'Check again'}
@@ -312,65 +336,40 @@ function CheckAgain({ children, before, nothingNew }: { children?: ReactNode; be
             {result}
           </Text>
         )}
+        {children}
       </div>
       {error && <SettingsError error={error} />}
     </>
   )
 }
 
-/** An agent's name over what it is. */
-function Name({ provider, dimmed = false }: { provider: CliProvider; dimmed?: boolean }) {
-  return (
-    <span className={styles.name}>
-      <Text as="span" variant="body-emphasis-sm" tone={dimmed ? 'tertiary' : 'primary'}>
-        {PROVIDER_NAME[provider]}
-      </Text>
-      <Text as="span" variant="body-sm" tone="tertiary">
-        {AGENT_WHAT[provider]}
-      </Text>
+function AgentRow({ provider, presence, checked, locked, onToggle }: {
+  provider: CliProvider
+  presence: AgentPresence
+  checked?: boolean
+  locked?: boolean
+  onToggle?(): void
+}) {
+  const fallback = presence === 'installed' ? 'Found' : presence === 'missing' ? 'Not found' : 'Could not check'
+  const label = (
+    <span className={styles.identity} style={{ color: HOST_COLOR[provider] }}>
+      <HostMark provider={provider} size={24} />
+      <span>
+        <Text as="span" variant="body-emphasis-md" tone="primary">{PROVIDER_NAME[provider]}</Text>
+        <Text as="span" variant="body-sm" tone="secondary">{AGENT_WHAT[provider]}</Text>
+      </span>
     </span>
   )
-}
-
-/**
- * An installed agent: its radio, then Found at the right, or for Claude while signed out, Sign in; a failed sign-in
- * says why under it.
- */
-function Pick({ provider, picked, onPick, index }: { provider: CliProvider; picked: boolean; onPick(): void; index: number }) {
   return (
-    <div className={styles.pick} style={rise(index)}>
-      <AgentStatus provider={provider} presence="installed" fallback="Found" noteClassName={styles.failure}>
-        {(status) => (
-          <div className={styles.pickRow}>
-            <InputControlItem
-              variant="radio"
-              className={styles.choice}
-              aria-label={PROVIDER_NAME[provider]}
-              aria-description={AGENT_WHAT[provider]}
-              label={<Name provider={provider} />}
-              state={picked ? 'selected' : 'enabled'}
-              onToggle={onPick}
-            />
-            <span className={styles.status}>{status}</span>
-          </div>
-        )}
-      </AgentStatus>
-    </div>
-  )
-}
-
-/**
- * An agent that cannot be picked: dimmed, Not found with Install (which installs it from Orbit, then detects again), or
- * a note when its lookup failed; a failed install says why, with its output, under it. Indented under radios so the
- * names line up.
- */
-function AgentRow({ provider, presence, indent = false, index }: { provider: CliProvider; presence: AgentPresence; indent?: boolean; index: number }) {
-  return (
-    <div className={styles.agent} data-indent={indent || undefined} style={rise(index)}>
-      <AgentStatus provider={provider} presence={presence} fallback={presence === 'missing' ? 'Not found' : 'Could not check'} noteClassName={styles.failure}>
+    <div className={styles.agent}>
+      <AgentStatus provider={provider} presence={presence} fallback={fallback} noteClassName={styles.failure}>
         {(status) => (
           <div className={styles.row}>
-            <Name provider={provider} dimmed />
+            {onToggle ? (
+              <InputControlItem variant="checkbox" className={styles.choice}
+                aria-label={PROVIDER_NAME[provider]} aria-description={AGENT_WHAT[provider]}
+                label={label} state={checked ? 'selected' : 'enabled'} disabled={locked} onToggle={onToggle} />
+            ) : label}
             <span className={styles.status}>{status}</span>
           </div>
         )}
@@ -378,6 +377,3 @@ function AgentRow({ provider, presence, indent = false, index }: { provider: Cli
     </div>
   )
 }
-
-/** Each row rises in a beat after the one above it. */
-const rise = (index: number): CSSProperties => ({ '--rise-index': index }) as CSSProperties
