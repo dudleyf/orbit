@@ -66,7 +66,7 @@ export function AddBox({ bridge, groups, settings }: { bridge: Pick<OrbitBridge,
         pickers={
           <>
             <ModelPicker choice={choice} onChange={setPicked} disabled={busy} offerFast={false} />
-            <EffortPicker model={choice.model} provider={choice.provider} effort={choice.effort} disabled={busy} onPick={(effort) => setPicked({ ...choice, effort })} />
+            <EffortPicker compact model={choice.model} provider={choice.provider} effort={choice.effort} disabled={busy} onPick={(effort) => setPicked({ ...choice, effort })} />
             <FolderPicker
               value={folder}
               recent={list}

@@ -5,9 +5,10 @@ import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thr
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
 import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../shared/extraFolders'
-import { startedIn } from '../../shared/outside'
+import { isObserved, startedIn } from '../../shared/outside'
+import { describePending } from '../../shared/pendingPrompt'
 import { isFinalAnswer } from '../../shared/runs'
-import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
+import { ACTIVE_STATUSES, isActive, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
 import { type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunStatus, type SessionStep } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
@@ -587,17 +588,18 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
   })
 }
 
-/** Records that the run was heard from, without storing an event; skipped when it was within TOUCH_EVERY_MS. */
-export function touch(db: DatabaseSync, runId: string): void {
+/** True when this heartbeat wrote a new activity time. Skip writes within TOUCH_EVERY_MS. */
+export function touch(db: DatabaseSync, runId: string): boolean {
   const now = Date.now()
   const { touchedAt } = clocks(db)
-  if (now - (touchedAt.get(runId) ?? 0) < TOUCH_EVERY_MS) return
+  if (now - (touchedAt.get(runId) ?? 0) < TOUCH_EVERY_MS) return false
   // An observed run's last activity is its record's, never a heartbeat from a child of Orbit's still holding it.
-  stmt(
+  const { changes } = stmt(
     db,
     "UPDATE runs SET last_event_at = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE run_id = ?2 AND state = 'filed' AND driven_at IS NULL)",
   ).run(now, runId)
   touchedAt.set(runId, now)
+  return Number(changes) > 0
 }
 
 /**
@@ -634,6 +636,8 @@ export function setRunStatus(
         opts.allowTerminal ? 1 : 0,
       )
     const moved = Number(res.changes) === 1
+    // Retain a marker so the next ordinary message can revoke the prior prompt's instructions.
+    if (moved && !isActive(status)) stmt(db, 'UPDATE delegation_turns SET seq = -1 WHERE run_id = ?').run(runId)
     if (moved && isTerminal(status)) expirePending(db, runId)
     return moved
   })
@@ -885,6 +889,8 @@ export interface BoardRun extends TurnStep {
   doneAt: string | null
   /** Why it needs Chad (runWaitingReason): an open approval or question, or a question written as text; absent when it does not. */
   waitingReason?: NeedsYouReason
+  /** The oldest open approval's id when it accepts a one-time approval in Orbit. */
+  approvalId?: string
   /** The session it was started under, as provider:native_ref; null when none. */
   parentRef: string | null
   /** The provider can report the parent after this session was filed as a run. */
@@ -975,31 +981,49 @@ export function runTurnStep(db: DatabaseSync, runId: string): TurnStep | null {
   return row ? toTurnStep(row) : null
 }
 
-/** Every run on the board, newest activity first. */
-export function listBoardRuns(db: DatabaseSync): BoardRun[] {
+/** Board runs, newest activity first. A live step reads only the runs that changed. */
+export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
   const rows = stmt(
     db,
     `SELECT ${RUN_COLUMNS},
        CASE WHEN es.native_ref = r.native_ref THEN es.parent_ref END AS outside_parent_ref,
-       EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
+       approval.id AS approval_id,
+       CASE WHEN r.provider = 'dot' THEN approval.prompt END AS dot_approval_prompt,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
        -- An observed run's step is its record's (Run.outside.step); one Orbit drives has its own events' while a turn runs.
        ${TURN_STEP_COLUMNS}
-     ${RUN_FROM} ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
-  ).all() as unknown as (RunRow & TurnStepRow & {
-    done_at: number | null; open_approval: number; open_question: number; parent_ref: string | null; outside_parent_ref: string | null
+     ${RUN_FROM}
+     LEFT JOIN pending_requests approval ON approval.id = (
+       SELECT p.id FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval'
+       ORDER BY p.created_at, p.rowid LIMIT 1
+     )
+     ${runIds ? 'WHERE r.id IN (SELECT value FROM json_each(?))' : ''}
+     ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
+  ).all(...(runIds ? [JSON.stringify(runIds)] : [])) as unknown as (RunRow & TurnStepRow & {
+    done_at: number | null
+    approval_id: string | null
+    dot_approval_prompt: string | null
+    open_question: number
+    parent_ref: string | null
+    outside_parent_ref: string | null
   })[]
   return rows.map((r) => {
     const run = toRun(r)
     const open: PendingRequest['kind'][] = []
-    if (r.open_approval) open.push('approval')
+    const id = r.approval_id
+    if (id) open.push('approval')
     if (r.open_question) open.push('question')
     const waitingReason = runWaitingReason(run, open)
+    // CLI approvals accept once. The dot can also ask for an answer that only ChatGPT can collect.
+    const dotPrompt = parseJsonObject(r.dot_approval_prompt)
+    const dotApproval = dotPrompt ? describePending({ kind: 'approval', prompt: dotPrompt }) : null
+    const canApprove = !isObserved(run) && (run.provider !== 'dot' || (dotApproval?.kind === 'approval' && !dotApproval.acceptBlocked))
     return {
       run,
       instruction: r.instruction,
       doneAt: iso(r.done_at),
       ...(waitingReason ? { waitingReason } : {}),
+      ...(id && canApprove ? { approvalId: id } : {}),
       parentRef: r.parent_ref,
       outsideParentRef: r.outside_parent_ref,
       ...toTurnStep(r),

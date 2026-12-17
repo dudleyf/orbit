@@ -55,7 +55,7 @@ export function WorktreeConfirm({ kept, onKeep, onRemove }: WorktreeConfirmProps
     <Dialog.Root open={kept !== null} onOpenChange={(open) => !open && keep()}>
       <DialogPortal>
         <Dialog.Overlay className={dialog.overlay} />
-        <Dialog.Content className={`${dialog.content} ${styles.content}`}>
+        <Dialog.Content className={`${dialog.content} ${dialog.confirm}`}>
           {kept && (
             <VStack gap="padding-2xl">
               <Dialog.Title asChild>

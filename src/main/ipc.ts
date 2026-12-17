@@ -1,10 +1,17 @@
 import { captureTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
+import { PortableAgents, readAgentJson } from './portableAgents'
+import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
+import { MANAGED_AGENTS_LABEL, parsePortableDefinition, type Revision } from '../shared/portableAgents'
+import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
-import { BrowserWindow, dialog, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
+import { clipboardImage, lastScreenshot } from './screenshots'
+import { isDelegationStrategy } from '../shared/delegation'
+import { guardedPath } from '../shared/folderAccess'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
 import type { DotStatus } from '../shared/dot'
 import { NO_OPENROUTER, type OpenRouterStatus } from '../shared/openrouter'
@@ -26,15 +33,18 @@ import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
 import { checkKind } from '../shared/todos'
 import { NO_UPDATE } from '../shared/updates'
 import { type CliProvider, isCliProvider } from '../shared/types'
-import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
+import type { ChangeEvent, MobileStatus, NewTodo, OrbitBridge, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
-import { SCRATCH, type SessionRef } from '../shared/thread'
+import { discover } from './previews'
+import { ThreadUpdates } from '../shared/threadUpdates'
+import { SCRATCH, sessionFromKey, sessionKey as threadKey, type SessionRef } from '../shared/thread'
 import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
 import { mentioned } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { isValidAnswer } from '../shared/answer'
+import { transaction } from './store/db'
 import { getRun, markOutputSeen } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, siteLayout, ungroupSites } from './store/siteGroups'
@@ -46,9 +56,10 @@ import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
 import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
-import { openExternalUrl, openPrivacySettings } from './navigation'
+import { isAppUrl, openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
-import type { Notifications } from './notifications'
+import { clearSessionNotices, type Notifications } from './notifications'
+import { runLink } from '../shared/orbitLinks'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
 import { MAX_QUERY, searchSessions } from './outside/sessionSearch'
@@ -60,7 +71,7 @@ import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseNewSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseNewSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
@@ -215,7 +226,10 @@ function shiftName(v: unknown): string {
 /** A new shift item from the renderer, as a copy of its known fields only, each checked for shape. */
 function parseShiftItem(v: unknown): NewShiftItem {
   if (!isRecord(v)) throw new Error('Invalid shift item')
+  const delegation = v['delegation']
+  if (delegation !== undefined && !isDelegationStrategy(delegation)) throw new Error('Invalid delegation strategy')
   return {
+    ...(delegation && { delegation }),
     task: shiftTask(v['task']),
     folder: shiftFolder(v['folder']),
     model: shiftChoice(v['model'], 'model'),
@@ -307,7 +321,7 @@ export interface IpcOptions {
   /** The launch's start (see registerIpc). Without one nothing waits, and no window is told anything at its end. */
   ready?: Promise<unknown>
   /** `readUsage`: reads named sessions' usage up to now (SessionWatcher.readUsage), for session_cost. */
-  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'>; readUsage: ReadUsage }
+  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries' | 'codexTerminal' | 'codexResume'>; readUsage: ReadUsage }
   forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
   /** The Agents tab's hub, once the launch has made it; before that the tab lists nothing. */
   standing?: () => StandingHub | undefined
@@ -331,7 +345,7 @@ export interface IpcOptions {
   pushRename?: PushRename
   shells?: ShellRuns
   /** The sessions' terminals: those in a worktree end before it is removed, and a session marked done closes its idle ones. */
-  terminals?: Pick<TerminalManager, 'closeInside' | 'closeIdle'>
+  terminals?: Pick<TerminalManager, 'closeInside' | 'closeIdle'> & Partial<Pick<TerminalManager, 'roots' | 'activity'>>
   /** The composer's `/` menu, and which command Chad's typed message calls; without it, the menu is unavailable and messages are text. */
   commands?: Pick<CommandCatalog, 'list' | 'call'>
   /**
@@ -341,6 +355,7 @@ export interface IpcOptions {
   grantFolder?: (path: string) => void
   /** The guarded folder checks (macOSBlocks), shared with the run hook that checks a folder a run got into. */
   folderChecks?: FolderChecks
+  mobile?: { url: string; controller(): { status(): MobileStatus; act: OrbitBridge['mobile']['act'] } | undefined }
   /**
    * Each provider's phone connection (Settings > Providers > Phone): its status, and Codex's paired phones and pairing
    * codes. Without it every provider reads as off and Codex has no phones.
@@ -357,6 +372,7 @@ export interface IpcOptions {
    * saved.
    */
   openrouter?: Pick<OpenRouterService, 'status' | 'refresh' | 'saveKey' | 'removeKey'>
+  routerAvailable?: () => boolean
   /**
    * Shifts (the Shifts page, Add to a shift, a thread's shift link): its runner starts and stops runs, and `changed`
    * tells the page and the board rows an edit landed. Without it groups and items can still be read and edited, but
@@ -387,6 +403,14 @@ export interface IpcOptions {
   onAgentUpdated?: (provider: UpdatableProvider) => void
   /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
   onClaudeVersion?: (version: string | null) => void
+}
+
+const threadUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
+
+/** A reload or renderer crash leaves the window alive. In-flight reads belong to the discarded page. */
+export function forgetThreadUpdates(contents: Electron.WebContents) {
+  threadUpdates.get(contents)?.clear()
+  threadUpdates.delete(contents)
 }
 
 /**
@@ -431,9 +455,11 @@ export function registerIpc(
     update = (provider, stop) => updateAgent(provider, appRunCli, stop),
     onAgentUpdated,
     onClaudeVersion,
+    mobile,
     remoteControl,
     dot,
     openrouter,
+    routerAvailable,
     shifts,
     openSession = () => {
       throw new Error('Orbit cannot open sessions from links here')
@@ -441,10 +467,10 @@ export function registerIpc(
   }: IpcOptions,
 ): void {
   // A session with a tool approval open in Orbit shows Needs you on the board.
-  const waiting = approvals ? (provider: Provider, ref: string) => approvals.waiting(provider, ref) : undefined
+  const approvalFor = approvals ? (provider: Provider, ref: string) => approvals.forSession(provider, ref)[0] : undefined
   // Every board read: open approvals, the dot's tasks while it is connected, and every task id it named this launch, the
   // same set Orbit's updates to the dot read (so the board's rows and the updates' agree on the dot's own work).
-  const rowOptions = (): BoardRowOptions => ({ waiting, dot: dot?.board?.() ?? null, ...(dot?.taskIds ? { dotTaskIds: dot.taskIds() } : {}) })
+  const rowOptions = (): BoardRowOptions => ({ approvalFor, dot: dot?.board?.() ?? null, ...(dot?.taskIds ? { dotTaskIds: dot.taskIds() } : {}) })
   // Registered with no launch to wait for (a test that is not about one), nothing waits.
   const ready = launch ?? Promise.resolve()
   const handle = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown) =>
@@ -469,6 +495,25 @@ export function registerIpc(
   void launch?.then(tellRereads, tellRereads)
   // The launch, as a page follows it: answers once `ready` settles, or fails with it.
   handle('orbit:launched', () => {})
+
+  async function chooseFolder(e: IpcMainInvokeEvent, props: OpenDialogOptions) {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const result = win ? await dialog.showOpenDialog(win, props) : await dialog.showOpenDialog(props)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  }
+
+  handle('orbit:screenshots:hasClipboardImage', () => clipboard.has('image/png'))
+  handle('orbit:screenshots:read', () => clipboardImage(clipboard))
+  handle('orbit:screenshots:last', (e) => {
+    const desktop = guardedPath('~/Desktop', homedir())
+    return lastScreenshot(desktop, () => chooseFolder(e, {
+      properties: ['openDirectory'],
+      defaultPath: desktop,
+      message: 'Choose your Desktop folder so Orbit can find your latest screenshot.',
+      buttonLabel: 'Choose Desktop',
+    }))
+  })
+
   /** A write that tells every window `event` once it succeeds. */
   const mutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R, event: ChangeEvent) =>
     handle(channel, (_e, ...args) => {
@@ -521,10 +566,11 @@ export function registerIpc(
     return supervisor.setModel(runId, model)
   })
   // The supervisor claims the delivery before sending, so "Send again" sends once however many calls arrive.
-  handle('orbit:runs:resolveDelivery', (_e, runId: unknown, action: unknown, deliverySeq: unknown) => {
+  handle('orbit:runs:resolveDelivery', async (_e, runId: unknown, action: unknown, deliverySeq: unknown) => {
     if (typeof runId !== 'string' || !runId) throw new Error('Invalid run')
     if (action !== 'resend' && action !== 'dismiss') throw new Error('Invalid delivery action')
     if (deliverySeq !== undefined && !Number.isSafeInteger(deliverySeq)) throw new Error('Invalid delivery')
+    if (action === 'resend') await checkResend(sessions, runId)
     return supervisor.resolveDelivery(runId, action, deliverySeq as number | undefined)
   })
   handle('orbit:runs:markSeen', (_e, runId: string) => {
@@ -612,6 +658,20 @@ export function registerIpc(
     const paths = hookPaths()
     return paths ? approvalHookInfo(hookProviderArg(p), paths) : null
   })
+  function mobileController(e: IpcMainInvokeEvent) {
+    if (!mobile) return
+    const frame = e.senderFrame
+    if (!frame || frame !== e.sender.mainFrame || !isAppUrl(frame.url, mobile.url)) throw new Error('Open Mobile in Orbit Settings.')
+    return mobile.controller()
+  }
+  handle('orbit:mobile:status', (e): MobileStatus => mobileController(e)?.status() ?? { state: 'unavailable', revision: 0 })
+  handle('orbit:mobile:act', (e, action: unknown, revision: unknown) => {
+    const controller = mobileController(e)
+    if (!controller) throw new Error('Orbit Mobile is unavailable in this build.')
+    if ((action !== 'pair' && action !== 'reconnect' && action !== 'cancel' && action !== 'revoke') ||
+        typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw new Error('Invalid mobile action')
+    return controller.act(action, revision)
+  })
   // Settings > Providers > Phone. The renderer names a provider, never anything else.
   handle('orbit:remoteControl:status', (_e, p: unknown): RemoteControlStatus => {
     if (!isRemoteControlProvider(p)) throw new Error('Invalid provider')
@@ -693,6 +753,17 @@ export function registerIpc(
     broadcast(board)
     broadcast({ kind: 'outside' })
   })
+  const removeNotices = (session: Parameters<typeof runLink>[0]) => {
+    const link = runLink(session)
+    return link && clearSessionNotices(db, link)
+  }
+  const clearNotices = (session: Parameters<typeof runLink>[0]) => {
+    if (removeNotices(session)) broadcast({ kind: 'notifications' })
+  }
+  handle('orbit:sessions:clearNotices', (_e, ref: unknown) => {
+    const resolved = resolveSession(db, parseSessionRef(ref))
+    clearNotices('run' in resolved ? resolved.run : resolved.outside)
+  })
   // Opens a session in its own app: the link is built here by its source from stored ids (claude:// or codex://
   // only), never taken from the renderer. A session that only resumes in a terminal has no app to open. A run (a
   // run's card, or a filed session's thread view) opens the same way, by its provider and native ref.
@@ -710,12 +781,14 @@ export function registerIpc(
       if (refused) throw new Error(refused)
       await shell.openExternal(url)
       if (run.provider === 'claude') supervisor.releaseWhenIdle(run.id)
+      clearNotices(run)
       if (markOutputSeen(db, run.id)) broadcast({ kind: 'sessions' })
       return
     }
     const url = openWays(outside.sources, session).url
     if (!url) throw new Error('This session has no app to open it in.')
     await shell.openExternal(url)
+    clearNotices(session)
     markSeen(db, session.id)
     broadcast({ kind: 'outside' })
   })
@@ -723,7 +796,7 @@ export function registerIpc(
     // Its checks close with it (or reopen): Tasks and the cards then reload.
     if ((setSessionDone(db, { type: 'outside', id: id(sessionId, 'session') }, done === true) ?? 0) > 0) notifyTodos()
     broadcast({ kind: 'outside' })
-    if (done === true) closeIdleTerminals({ type: 'outside', id: sessionId as string })
+    if (done === true) onSessionsDone([{ type: 'outside', id: sessionId as string }])
   })
   handle('orbit:outside:scan', async () => {
     await outside.scan()
@@ -834,15 +907,40 @@ export function registerIpc(
       broadcast(changed)
     }
   })
-  /** A session marked done closes its idle terminals; one running a job runs on until Chad closes it. Best effort. */
-  const closeIdleTerminals = (ref: SessionRef) => {
-    try {
-      const resolved = resolveSession(db, ref)
-      void terminals?.closeIdle(terminalKey('run' in resolved ? resolved.run.id : null, ref))
-    } catch {
-      // A session gone meanwhile has no terminals of its own to close.
+  /** Clear notices and close idle terminals only after the marks commit. Running jobs continue. */
+  const onSessionsDone = (refs: SessionRef[]) => {
+    const keys = new Set<string>()
+    let changed = false
+    for (const ref of refs) {
+      try {
+        const resolved = resolveSession(db, ref)
+        keys.add(terminalKey('run' in resolved ? resolved.run.id : null, ref))
+        if (removeNotices('run' in resolved ? resolved.run : resolved.outside)) changed = true
+      } catch {
+        // A session gone meanwhile has no terminals of its own to close.
+      }
     }
+    if (keys.size) void terminals?.closeIdle(keys)
+    if (changed) broadcast({ kind: 'notifications' })
   }
+  // One transaction and one refresh per affected list, even for a card with hundreds of side sessions.
+  handle('orbit:board:markDone', (_e, input: unknown) => {
+    if (!Array.isArray(input) || !input.length) throw new Error('Invalid sessions')
+    const refs = input.map(parseSessionRef)
+    const checks = transaction(db, () => {
+      let count = 0
+      for (const ref of refs) {
+        const closed = setSessionDone(db, ref, true)
+        if (closed === null) throw new Error('A session is no longer on the board. Try again.')
+        count += closed
+      }
+      return count
+    })
+    if (checks) notifyTodos()
+    if (refs.some((r) => r.type === 'outside')) broadcast({ kind: 'outside' })
+    if (refs.some((r) => r.type === 'run')) broadcast({ kind: 'sessions' })
+    onSessionsDone(refs)
+  })
   // Board sessions: runs and the thread view. Starting and replying go through the supervisor, which
   // broadcasts the run's changes itself; a reply that files an outside session also tells the outside list.
   const sessions: SessionsDeps = {
@@ -852,9 +950,10 @@ export function registerIpc(
     home: homedir(),
     folderChecks,
     grantFolder,
-    threadChanged: (key) => broadcast({ kind: 'thread', key }),
+    threadChanged: (key, filed) => broadcast({ kind: 'thread', key, ...filed }),
     ...(held ? { held } : {}),
     ...(providerShown ? { providerShown } : {}),
+    routerAvailable,
     ...(approvals ? { approvals } : {}),
     ...(shells ? { shells } : {}),
     waitingFor: (runId) => supervisor.heldFor(runId),
@@ -867,6 +966,51 @@ export function registerIpc(
     boardChanged: () => broadcast({ kind: 'board' }),
     ...outside.replies,
   }
+  const portable = new PortableAgents(orbitHome)
+  const saveAgent = (raw: unknown, previous?: Revision) => {
+    const draft = portable.save(raw, previous)
+    broadcast({ kind: 'portable' })
+    return draft
+  }
+  const withModel = <T>(
+    task: 'draft_reviewer' | 'test_reviewer',
+    model: unknown,
+    fn: (hk: import('./housekeeping').Housekeeper) => Promise<T>,
+  ) =>
+    jobs.limited(async () => {
+      const hk = jobs.housekeeper()
+      if (!hk || !model || hk.modelFor?.(task) !== model) throw new Error('Preview model changed or unavailable. Reopen Agents.')
+      return fn(hk)
+    })
+  handle('orbit:portable:list', () => ({ ...portable.list(), model: previewModel(jobs.housekeeper()) }))
+  handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision) => saveAgent(raw, previous))
+  handle('orbit:portable:history', (_e, id: string) => portable.history(id))
+  handle('orbit:portable:remove', (_e, previous: Revision) => {
+    portable.remove(previous)
+    broadcast({ kind: 'portable' })
+  })
+  handle('orbit:portable:generate', (_e, request: unknown, model: unknown) =>
+    withModel('draft_reviewer', model, (hk) => generateReviewer(hk, request)),
+  )
+  handle('orbit:portable:preview', (_e, raw: unknown, model: unknown) =>
+    withModel('test_reviewer', model, (hk) => testReviewer(hk, raw)),
+  )
+  handle('orbit:portable:open', (_e, host: unknown) => {
+    if (host !== 'chatgpt' && host !== 'claude') throw new Error('Unknown host.')
+    return shell.openExternal(host === 'chatgpt' ? 'https://chatgpt.com/' : 'https://claude.ai/code/routines')
+  })
+  const filters = [{ name: 'Orbit agent', extensions: ['json'] }]
+  handle('orbit:portable:export', async (_e, raw: unknown) => {
+    const definition = parsePortableDefinition(raw)
+    const choice = await dialog.showSaveDialog({ title: 'Export agent definition', defaultPath: 'agent.json', filters })
+    if (choice.canceled || !choice.filePath) return false
+    await writeFileAtomic(choice.filePath, JSON.stringify(definition, null, 2) + '\n', 0o600)
+    return true
+  })
+  handle('orbit:portable:import', async () => {
+    const choice = await dialog.showOpenDialog({ title: 'Import agent definition', properties: ['openFile'], filters })
+    return choice.canceled || !choice.filePaths[0] ? null : parsePortableDefinition(readAgentJson(choice.filePaths[0]))
+  })
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
   // before its runs are reconciled). The tools make a start or send one action for skill discovery themselves, so a
@@ -880,27 +1024,46 @@ export function registerIpc(
       read: (runId, args) => ready.then(() => tools.read(runId, args)),
       list: (runId) => ready.then(() => tools.list(runId)),
       cost: (runId) => ready.then(() => tools.cost(runId)),
+      draft: (runId, args, kind) =>
+        ready.then(() => {
+          if (!getRun(db, runId)) throw new Error('Unknown session.')
+          const draft = saveAgent(kind === 'plan' ? { ...args, schemaVersion: 2 } : reviewer(args))
+          return 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL + '. No deployment or subscription was created.'
+        }),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
     })
   }
-  early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)
+  early('orbit:sessions:list', (_e, ids?: unknown) => boardRows(db, outside.sources, {
+    ...rowOptions(), only: 'runs', runIds: ids === undefined ? undefined : parseIds(ids, 'run ids'),
+  }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
-  handle('orbit:sessions:thread', (_e, ref: unknown, opts: unknown) =>
-    sessionThread(sessions, parseSessionRef(ref), { opened: (opts as { opened?: unknown } | null)?.opened === true }),
-  )
+  handle('orbit:sessions:thread', (event, raw: unknown, opts: unknown, base: unknown) => {
+    const ref = parseSessionRef(raw)
+    const opened = (opts as { opened?: unknown } | null)?.opened === true
+    const load = () => sessionThread(sessions, ref, { opened })
+    if (base === undefined) return load()
+    let reader = threadUpdates.get(event.sender)
+    if (!reader) {
+      reader = new ThreadUpdates()
+      threadUpdates.set(event.sender, reader)
+    }
+    return reader.read(ref, typeof base === 'number' ? base : null, load)
+  })
   handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
   handle('orbit:sessions:setExtraFolders', (_e, ref: unknown, folders: unknown) => setSessionExtraFolders(sessions, parseSessionRef(ref), folders))
   // Which of a composer's extra folders are gone, so it marks their chips (a refused send names only the first).
   handle('orbit:sessions:goneFolders', (_e, folders: unknown) => goneFolders(folders))
   handle('orbit:sessions:watch', (_e, ref: unknown) => watches?.watch(parseSessionRef(ref)))
-  handle('orbit:sessions:unwatch', (_e, ref: unknown) => {
-    watches?.unwatch(parseSessionRef(ref))
+  handle('orbit:sessions:unwatch', (event, raw: unknown) => {
+    const ref = parseSessionRef(raw)
+    threadUpdates.get(event.sender)?.clear(ref)
+    watches?.unwatch(ref)
   })
   // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
   // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of
   // his words. A slash command carries none: they wait for the next message that is not one.
-  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
+  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown, liveCodex: unknown) => oneDiscoveryPerAction(async () => {
     const from = parseSessionRef(ref)
     try {
       refuseReplyEarly(sessions, from)
@@ -911,7 +1074,7 @@ export function registerIpc(
         message,
         async () => {
           const reply = await typed({ session: from }, message, picked)
-          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried })
+          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried }, liveCodex === true)
           return await (shells && !reply.command ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
         },
         recorded,
@@ -944,17 +1107,49 @@ export function registerIpc(
     const extras = runId ? (getRun(db, runId)?.extraFolders ?? []) : []
     return folder ? listSessionFiles(folder, extras) : { files: [], truncated: false }
   })
-  handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown) => {
+  handle('orbit:sessions:activity', () => {
+    const entries = [...(shells?.activity() ?? []), ...(terminals?.activity?.() ?? [])]
+    return entries.map(([key, signals]) => {
+      const ref = sessionFromKey(key)
+      const runId = ref?.type === 'outside' ? getExternalSession(db, ref.id)?.runId : null
+      return [runId ? threadKey({ type: 'run', id: runId }) : key, signals]
+    })
+  })
+  const previews = (ref: SessionRef) => {
+    const resolved = resolveSession(db, ref)
+    const run = 'run' in resolved ? resolved.run : null
+    const ptyKey = terminalKey(run?.id ?? null, ref)
+    const commandsKey = shellKey(sessions, ref)
+    return discover(() => {
+      const agent = run && supervisor.previewPid(run)
+      return [...(shells?.roots(commandsKey) ?? []), ...(terminals?.roots?.(ptyKey) ?? []), ...(agent ? [agent] : [])]
+    })
+  }
+  handle('orbit:sessions:previews', (_e, ref: unknown) => previews(parseSessionRef(ref)))
+  handle('orbit:sessions:openPreview', async (_e, ref: unknown, requested: unknown, https: unknown) => {
+    const available = await previews(parseSessionRef(ref))
+    const match = isRecord(requested) && available.find((p) => p.address === requested['address'] && p.pid === requested['pid'])
+    if (!match) throw new Error('That preview is no longer running in this session.')
+    await shell.openExternal((https === true ? 'https://' : 'http://') + match.address + '/')
+  })
+  handle('orbit:sessions:dismissCheck', (_e, ref: unknown, id: unknown) => {
+    if (typeof id === 'string') shells?.dismiss(shellKey(sessions, parseSessionRef(ref)), id)
+  })
+  handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown, watched: unknown) => {
     if (!shells) throw new Error('Shell commands are not available')
     if (typeof command !== 'string' || !command.trim()) throw new Error(EMPTY_COMMAND)
     const from = parseSessionRef(ref)
-    shells.start(shellKey(sessions, from), sessionFolder(sessions, from), command.trim())
+    shells.start(shellKey(sessions, from), sessionFolder(sessions, from), command.trim(), watched === true)
   })
   // Send again on a failed held reply, from the session's thread view (the reply waits for its session's outside row).
   handle('orbit:sessions:retryHeld', (_e, ref: unknown) => {
     const resolved = resolveSession(db, parseSessionRef(ref))
     const own = ownOutsideSession(db, resolved)
     if (own) held?.retry(own.id)
+  })
+  handle('orbit:sessions:dismissHeld', (_e, ref: unknown, row: unknown) => {
+    const own = ownOutsideSession(db, resolveSession(db, parseSessionRef(ref)))
+    if (own && typeof row === 'number') held?.dismiss(own.id, row)
   })
   // A `!` typed in a composer: the terminal's environment is read now, so the command does not wait on the shell profile.
   // A failure is reported by the command that needs it.
@@ -982,19 +1177,14 @@ export function registerIpc(
     if (checks === null) throw new Error('Unknown run')
     if (checks > 0) notifyTodos()
     broadcast({ kind: 'sessions' })
-    if (done) closeIdleTerminals({ type: 'run', id: runId as string })
+    if (done) onSessionsDone([{ type: 'run', id: runId as string }])
   })
   handle('orbit:sessions:folders', () => recentFolders(db, 'background'))
   handle('orbit:sessions:checkFolder', (_e, folder: unknown, text: unknown) => {
     if (typeof folder !== 'string' || typeof text !== 'string') throw new Error('Invalid folder check')
     return checkFolder(db, folder, text)
   })
-  handle('orbit:sessions:chooseFolder', async (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
-    const props: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] }
-    const result = win ? await dialog.showOpenDialog(win, props) : await dialog.showOpenDialog(props)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
-  })
+  handle('orbit:sessions:chooseFolder', (e) => chooseFolder(e, { properties: ['openDirectory', 'createDirectory'] }))
   // Follow-ups: every change here is Chad's (Tasks' own changes come from its session in main). A change tells the
   // tab to refresh once it is done; one that changed nothing (a no-op edit, closing a closed todo) tells nothing.
   const todoMutate = <A extends unknown[], R>(channel: string, fn: (...args: A) => R) =>

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { GROUP_KEYS_MAX, groupCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
+import { childPinCardKey, childPinKey, GROUP_KEYS_MAX, groupCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
 import type { BoardGroup, BoardLayout, Provider } from '../../shared/types'
 import { stmt, transaction } from './db'
 
@@ -26,8 +26,10 @@ export function boardLayout(db: DatabaseSync): BoardLayout {
  * it) becomes `provider:nativeRef`. Any other key, and a run key of an unknown run, is returned as is.
  */
 function currentKey(db: DatabaseSync, key: string): string {
-  const card = parseCardKey(key)
-  return card?.kind === 'run' ? (runCardKey(db, card.runId) ?? key) : key
+  const child = childPinCardKey(key)
+  const card = parseCardKey(child ?? key)
+  const current = card?.kind === 'run' ? runCardKey(db, card.runId) : null
+  return current ? (child ? childPinKey(current) : current) : key
 }
 
 /** A run's card key as stored now: `provider:nativeRef` once its native ref is known, else `run:<id>`; null for an unknown run. */
@@ -166,6 +168,7 @@ export function dropCard(db: DatabaseSync, key: string, now = Date.now()): void 
   transaction(db, () => {
     move(db, key, null, now)
     unpin(db, key)
+    unpin(db, childPinKey(key))
     settle(db)
   })
 }
@@ -188,8 +191,8 @@ export function ungroup(db: DatabaseSync, groupId: string, now = Date.now()): vo
 }
 
 /**
- * Pins or unpins a card: a session or a group by its card key. A new pin goes last in the tab order; pinning a pinned
- * card keeps its time and place. A group's key must name a live group.
+ * Pins or unpins a card or child thread. A new pin goes last; a repeated pin keeps its time and place.
+ * A group's key must name a live group.
  */
 export function setPinned(db: DatabaseSync, cardKey: string, pinned: boolean, now = Date.now()): void {
   transaction(db, () => {
@@ -236,10 +239,12 @@ export function movePin(db: DatabaseSync, cardKey: string, beforeCardKey: string
 export function rekeyCard(db: DatabaseSync, from: string, to: string, now = Date.now()): boolean {
   if (from === to) return false
   return transaction(db, () => {
+    // Direct child pins have no group. As with card pins, the old key's pin and position win if both exist.
+    const childMoved = stmt(db, 'UPDATE OR REPLACE board_cards SET card_key = ? WHERE card_key = ?').run(childPinKey(to), childPinKey(from)).changes
     const old = stmt(db, 'SELECT group_id, pinned_at, pin_position FROM board_cards WHERE card_key = ?').get(from) as
       | { group_id: string | null; pinned_at: number | null; pin_position: number | null }
       | undefined
-    if (!old) return false
+    if (!old) return Number(childMoved) > 0
     stmt(db, 'DELETE FROM board_cards WHERE card_key = ?').run(from)
     if (old.group_id !== null) move(db, to, old.group_id, now)
     if (old.pinned_at !== null) setPin(db, to, old.pinned_at, old.pin_position)

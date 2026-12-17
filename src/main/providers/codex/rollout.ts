@@ -8,7 +8,8 @@ import { isMissing } from '../../fsErrors'
 import { parseJsonObject } from '../../jsonl'
 import { parseCodexThread } from '../../outside/thread/codex'
 import { COMPRESSED_SUFFIX, isCompressedRecord, isoAt, LineSplitter, readTailLines, type RecordLine } from '../../outside/thread/tail'
-import type { BackgroundSpan } from '../types'
+import { OUTSIDE_STALE_AFTER_MS } from '../../../shared/status'
+import type { BackgroundSpan, WorkPause } from '../types'
 import { escapeRegExp, newestHeadline } from '../../../shared/text'
 import { NEWLINE } from '../claude/history'
 import { codexHome } from './lockdown'
@@ -110,6 +111,7 @@ export interface RolloutTurnsRead {
   ended: BackgroundSpan[]
   open: string | null
   lastLine: string | null
+  pauses: (WorkPause & { id: string })[]
 }
 
 /**
@@ -131,9 +133,12 @@ export async function rolloutTurnSpans(
   const spans: BackgroundSpan[] = [...(from?.ended ?? [])]
   let open: string | null = from?.open ?? null
   let lastLine: string | null = from?.lastLine ?? null
+  let pauses = from?.pauses.map((p) => ({ ...p })) ?? []
   const close = (endedAt: string | null, lastAt?: string) => {
-    spans.push({ id: `${name}@${open}`, startedAt: open!, endedAt, ...(lastAt ? { lastAt } : {}), ownRecord: true })
+    spans.push({ id: `${name}@${open}`, startedAt: open!, endedAt, ...(lastAt ? { lastAt } : {}),
+      ...(pauses.length ? { pauses: pauses.map(({ start, end }) => ({ start, end })) } : {}), ownRecord: true })
     open = null
+    pauses = []
   }
   const lines = new LineSplitter(({ text }) => {
     const event = lifecycle(text)
@@ -141,7 +146,24 @@ export async function rolloutTurnSpans(
       if (event.kind === 'start') {
         if (open !== null) close(lastLine ?? open)
         open = event.at
-      } else if (open !== null) close(event.at)
+      } else if (open !== null) {
+        const last = lastLine ?? open
+        const abandoned = event.aborted && Date.parse(event.at) - Date.parse(last) >= OUTSIDE_STALE_AFTER_MS
+        close(abandoned ? last : event.at)
+      }
+    } else if (open && text.includes('function_call') &&
+        (pauses.some((p) => p.end === null) || /request_user_input|wait_agent|wait_for_session|sleep/.test(text))) {
+      const line = parseJsonObject<{ timestamp?: string; payload?: { type?: string; name?: string; call_id?: string } }>(text)
+      const item = line?.payload
+      const at = Date.parse(line?.timestamp ?? '')
+      if (item?.call_id && Number.isFinite(at)) {
+        if (item.type === 'function_call' && /^(request_user_input|wait_agent|wait_for_session|sleep)$/.test(item.name ?? '')) {
+          pauses.push({ id: item.call_id, start: at, end: null })
+        } else if (item.type === 'function_call_output') {
+          const pending = pauses.find((p) => p.id === item.call_id)
+          if (pending) pending.end = at
+        }
+      }
     }
     lastLine = LINE_TIME_RE.exec(text)?.[1] ?? lastLine
   })
@@ -152,7 +174,7 @@ export async function rolloutTurnSpans(
     throw err
   }
   // The next read starts at the line not yet ended, which Codex may still be writing; this one reads it as it stands.
-  const read: RolloutTurnsRead = { offset: start + lines.next, ended: [...spans], open, lastLine }
+  const read: RolloutTurnsRead = { offset: start + lines.next, ended: [...spans], open, lastLine, pauses: pauses.map((p) => ({ ...p })) }
   lines.end()
   if (open !== null) close(null, new Date(mtimeMs).toISOString())
   return { spans, read }
@@ -162,12 +184,12 @@ export async function rolloutTurnSpans(
 const LINE_TIME_RE = /^\{"timestamp":"([^"]+)"/
 
 /** The lifecycle event a rollout line is, with its time (null when it has none that reads); null for any other line. */
-function lifecycle(line: string): { kind: 'start' | 'end'; at: string | null } | null {
+function lifecycle(line: string): { kind: 'start' | 'end'; at: string | null; aborted: boolean } | null {
   if (!line.includes('task_') && !line.includes('turn_aborted')) return null
   const o = parseJsonObject<{ type?: unknown; timestamp?: unknown; payload?: { type?: unknown } }>(line)
   const type = eventType(o)
   const kind = type === null ? undefined : LIFECYCLE[type]
-  return kind ? { kind, at: isoAt(o!.timestamp) } : null
+  return kind ? { kind, at: isoAt(o!.timestamp), aborted: type === 'turn_aborted' } : null
 }
 
 /** The type of the `event_msg` a parsed rollout line holds; null for any other line. */

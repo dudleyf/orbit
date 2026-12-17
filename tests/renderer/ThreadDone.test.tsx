@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { childPinKey } from '../../src/shared/board'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { OutsideRow, WorktreeCleanup } from '../../src/shared/types'
@@ -118,5 +119,100 @@ describe('Mark done from a session thread', () => {
       await act(async () => settle({ status: 'kept', name: 'fix-login', branch: 'claude/foo', uncommitted: 2, unsaved: 0, running: 0 }))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
+  })
+})
+
+describe('Marking a parent and its side sessions done', () => {
+  const side = outsideRow({ id: 'c', firstMessage: 'Side ask', parentId: top.id })
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+
+  it('moves a folded card to Previous work after marking all 264 open descendants done, including a pinned child', async () => {
+    const tree = { name: 'billing', path: '~/work/.claude/worktrees/billing' }
+    const rows = Array.from({ length: 264 }, (_, i) => outsideRow({
+      id: String(i), provider: 'codex', parentId: i ? '0' : top.id, worktree: tree, lastTurn: i === 1 ? 'in_progress' : 'completed',
+    }))
+    const finished = { ...side, markedDoneAt: new Date().toISOString() }
+    const pin = childPinKey(rows[0]!.cardKey)
+    const bridge = createFixtureBridge({
+      outside: [top, ...rows, finished, outsideRow({ id: 'other' })],
+      board: { groups: [], groupOf: {}, pinned: [pin] },
+    })
+    const batch = vi.spyOn(bridge.board, 'markDone')
+    const clean = vi.spyOn(bridge.board, 'cleanUpWorktree')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Tree ask done' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('264 side sessions')
+    expect(batch).not.toHaveBeenCalled()
+    click('Mark all done')
+    const previous = await screen.findByRole('region', { name: 'Previous work' })
+    const card = await within(previous).findByRole('listitem', { name: 'Tree ask' })
+    expect(within(card).getByRole('button', { name: 'Mark Tree ask done' })).toHaveAttribute('aria-pressed', 'true')
+    expect((await bridge.board.layout()).pinned).toEqual([pin])
+    expect(batch).toHaveBeenCalledTimes(1)
+    expect(batch.mock.calls[0]![0].map((r) => r.id).sort()).toEqual([top, ...rows].map((r) => r.id).sort())
+    expect(clean).toHaveBeenCalledTimes(1)
+    expect((await bridge.outside.list()).filter((r) => !r.markedDoneAt).map((r) => r.id)).toEqual(['other'])
+  })
+
+  it('cancels without writing, allows parent only, then offers to finish the remaining child from the checked parent', async () => {
+    const { bridge, setDone } = await openOn('t', [top, side])
+    const trigger = screen.getByRole('button', { name: 'Mark done' })
+    trigger.focus()
+    click('Mark done')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(setDone).not.toHaveBeenCalled()
+    click('Mark done')
+    click('Parent only')
+    const recent = await screen.findByRole('region', { name: 'Recent · Idle' })
+    const parent = await within(recent).findByRole('button', { name: 'Mark Tree ask done' })
+    expect(parent).toHaveAttribute('aria-pressed', 'true')
+    expect(setDone.mock.calls).toEqual([['t', true]])
+    fireEvent.click(parent)
+    expect(screen.getByRole('dialog')).toHaveTextContent('1 side session still open')
+    const batch = vi.spyOn(bridge.board, 'markDone')
+    await act(async () => bridge.addOutside(outsideRow({ id: 'new', parentId: 'c' })))
+    expect(screen.getByRole('dialog')).toHaveTextContent('2 side sessions still open')
+    click('Mark all done')
+    await within(await screen.findByRole('region', { name: 'Previous work' })).findByRole('listitem', { name: 'Tree ask' })
+    expect(batch.mock.calls[0]![0].map((ref) => ref.id).sort()).toEqual(['c', 'new'])
+    expect((await bridge.outside.list()).every((r) => r.markedDoneAt)).toBe(true)
+  })
+
+  it('skips cleanup for a child that resumes while the first worktree is being checked', async () => {
+    const tree = (name: string) => ({ name, path: `~/repo/.claude/worktrees/${name}` })
+    const { bridge } = await openOn('t', [{ ...top, worktree: tree('one') }, { ...side, worktree: tree('two') }])
+    let finish!: () => void
+    const clean = vi.spyOn(bridge.board, 'cleanUpWorktree').mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ status: 'none' })
+    }))
+    click('Mark done')
+    click('Mark all done')
+    await waitFor(() => expect(clean).toHaveBeenCalledTimes(1))
+    const list = bridge.outside.list
+    const resumed = new Date(Date.now() + 1000).toISOString()
+    vi.spyOn(bridge.outside, 'list').mockImplementation(async () => (await list()).map((r) => r.id === side.id ? { ...r, lastActivityAt: resumed } : r))
+    await act(async () => bridge.addOutside(outsideRow({ id: 'other' })))
+    const recent = screen.getByRole('region', { name: 'Recent · Idle' })
+    expect(within(recent).getByRole('listitem', { name: 'Tree ask' })).toBeInTheDocument()
+    await act(async () => finish())
+    expect(clean).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the parent thread open on a failed batch and returns to the board once saved', async () => {
+    const { bridge } = await openOn('t', [top, side])
+    vi.spyOn(bridge.board, 'markDone').mockRejectedValueOnce(new Error('store is locked'))
+    click('Mark done')
+    click('Mark all done')
+    expect(await screen.findByRole('alert')).toHaveTextContent('store is locked')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    click('Mark all done')
+    const previous = await screen.findByRole('region', { name: 'Previous work' })
+    await within(previous).findByRole('listitem', { name: 'Tree ask' })
+    click('Mark Tree ask done')
+    await within(screen.getByRole('region', { name: 'Recent · Idle' })).findByRole('listitem', { name: 'Tree ask' })
+    click('Mark Tree ask done')
+    await within(previous).findByRole('listitem', { name: 'Tree ask' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

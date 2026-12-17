@@ -1,8 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { isOpenableHref, parseInline, parseMarkdown } from '../../src/renderer/thread/parseMarkdown'
-import type { Block } from '../../src/renderer/thread/parseMarkdown'
+import { isOpenableHref, parseInline, parseMarkdown } from '../../src/shared/parseMarkdown'
+import type { Block } from '../../src/shared/parseMarkdown'
 
 describe('parseMarkdown', () => {
+  it('can bound the block tree for a mobile snapshot without changing the default parser', () => {
+    const markdown = '> '.repeat(100) + 'quote'
+    expect(parseMarkdown(markdown, 1)).toEqual([
+      { t: 'quote', c: [{ t: 'p', c: [{ t: 'text', v: '> '.repeat(99) + 'quote' }] }] },
+    ])
+    expect(parseMarkdown(markdown)).toMatchObject([{ t: 'quote', c: [{ t: 'quote' }] }])
+  })
+
+  it('preserves inner whitespace and literal hashes while trimming a closing heading marker', () => {
+    const title = 'Start' + ' '.repeat(12_000) + 'end#'
+    expect(parseMarkdown('## ' + title + '    ###  \n# ###')).toEqual([
+      { t: 'h', level: 2, c: [{ t: 'text', v: title }] },
+      { t: 'h', level: 1, c: [{ t: 'text', v: '###' }] },
+    ])
+  })
+
+  it('recognizes a Unicode space before closing hashes without accepting a multiline title', () => {
+    expect(parseMarkdown('intro\n# Title\u2028 ##\n# Other\u2029text')).toEqual([
+      { t: 'p', c: [{ t: 'text', v: 'intro' }] },
+      { t: 'h', level: 1, c: [{ t: 'text', v: 'Title' }] },
+      { t: 'p', c: [{ t: 'text', v: '# Other\u2029text' }] },
+    ])
+  })
+
   it('reads headings, paragraphs, rules and fenced code (an unclosed fence runs to the end)', () => {
     expect(parseMarkdown('# Title\n\nOne line\nnext line\n\n---\n\n```ts\nconst a = 1\n\n**not bold**\n```\n\n```\nopen')).toEqual([
       { t: 'h', level: 1, c: [{ t: 'text', v: 'Title' }] },

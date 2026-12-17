@@ -1,7 +1,7 @@
-import { Button, HStack, HoverTooltip, Text } from '@orbit/design-system'
-import { ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
-import { useContext, useEffect, useState } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import { Button, HStack, HoverTooltip, Text, useHoverTooltip } from '@orbit/design-system'
+import { ArrowRight, ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { STOPPING } from '../../shared/runs'
 import type { CommandTarget } from '../../shared/commands'
 import type { Attachment } from '../../shared/attachments'
@@ -10,7 +10,6 @@ import type { SessionRef } from '../../shared/thread'
 import type { useAction } from '../state/useAction'
 import { SettingsError } from '../HousekeepingPicker'
 import { ShiftAdded, useAddToShift, type ShiftAdd } from '../shifts/ShiftLinks'
-import { RatioChip } from '../usage/RatioChip'
 import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
 import { useVoiceFor } from '../voice/VoiceProvider'
@@ -18,7 +17,7 @@ import { AttachmentProblem, AttachmentStrip } from './Attachments'
 import { labelled } from './labelled'
 import type { FolderMenu } from './FolderSet'
 import { PlusMenu } from './PlusMenu'
-import { updateDraft, useDraft, useDraftHolder, useDraftValue } from './drafts'
+import { updateDraft, useDraft, useDraftHolder, useDraftSnapshot, useDraftValue, type Draft } from './drafts'
 import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import type { SessionComposerProps, ShiftTarget } from './SessionComposer'
@@ -57,7 +56,7 @@ export interface ComposerShellProps extends ShellProps {
   lead?: ReactNode
   /** When a send needs explicit confirmation, require the named button instead of Enter in the box. */
   confirmSend?: string
-  /** A reply's session cost, kept with the week's ratio at the row's right end. */
+  /** A reply's session cost, at the row's right end. */
   cost?: ReactNode
   /**
    * Sends the trimmed text and the attached files (empty when none); a rejection keeps both, and so does resolving
@@ -66,7 +65,7 @@ export interface ComposerShellProps extends ShellProps {
    */
   onSend(text: string, images: Attachment[], command?: string): Promise<unknown>
   /** Runs a `!` message's command instead of sending it (replying); the attached files stay for the next send. */
-  onShell?: ((command: string) => Promise<unknown>) | undefined
+  onShell?: ((command: string, watched?: boolean) => Promise<unknown>) | undefined
   warmShell?: (() => void) | undefined
   /** False while the mode is not ready to send, without a reason to show. */
   canSend?: boolean
@@ -75,14 +74,13 @@ export interface ComposerShellProps extends ShellProps {
   /** The session voice talks to (replying); null with no `onVoiceStart` dictates into the box. */
   session?: SessionRef | null
   answer?: VoiceAnswer | null
+  suggestion?: { id: string; text: string } | null
   /** A new-session box: what is said (after anything typed) starts the session, as Send would, and voice carries on there. */
   onVoiceStart?(text: string, images: Attachment[]): Promise<unknown>
   /** What Up and Down step through, oldest first; absent: the prompts kept in `sentStore`. */
   prompts?: (() => readonly string[]) | undefined
   /** The promptHistory store this box's sent prompts are kept in; absent: the one every composer but Tasks' shares. */
   sentStore?: string
-  /** The week's ratio at the row's right end; false where it says nothing (Tasks, whose session costs no one's hours). */
-  ratio?: boolean
   /** Bumped to send what the box holds now, as Send would. */
   resend?: number
   /** Where the session can take extra folders: the `+` menu's Add folder (PlusMenu, useExtraFolders). None without it. */
@@ -131,10 +129,10 @@ export function ComposerShell({
   voice: voiceBridge,
   session = null,
   answer = null,
+  suggestion = null,
   onVoiceStart,
   sentStore,
   prompts = () => sentPrompts(sentStore),
-  ratio = true,
   resend = 0,
   draft,
   folders,
@@ -143,7 +141,19 @@ export function ComposerShell({
   label,
 }: ComposerShellProps) {
   const kept = useDraftHolder(draft)
-  const [text, setText] = useDraft(kept)
+  const dismissed = useDraftValue(kept, 'dismissedSuggestion')
+  const input = useRef<InputActions>(null)
+  // Only the input and its completion menu need each character. Controls change when the
+  // message becomes sendable, or when a reply enters or leaves shell mode.
+  const kind = useDraftSnapshot(kept, () => {
+    const command = onShell ? shellCommand(kept.text) : null
+    if (command !== null) return command ? 'command' : 'empty-command'
+    return kept.text.trim() ? 'message' : 'empty'
+  })
+  const typingShell = kind === 'command' || kind === 'empty-command'
+  const clearIfUnchanged = (typed: string) => {
+    if (kept.text === typed) updateDraft(kept, { text: '' })
+  }
   const attachments = useAttachments(kept)
   const { run, busy, error } = action
   const shiftAdd = useAddToShift()
@@ -151,33 +161,17 @@ export function ComposerShell({
   // this box waits on it too, so the same message cannot go twice.
   const draftSending = useDraftValue(kept, 'sending')
   const sending = busy || draftSending
-  const empty = text.trim().length === 0 && attachments.files.length === 0
+  const empty = kind === 'empty' && attachments.files.length === 0
   // One way out at a time: a send and an Add to a shift never take the same words together.
-  const canSend = attachments.canSend(text) && !sending && !shiftAdd.busy && !blocked && modeReady
+  const canSend = attachments.canSend(kind !== 'empty') && !sending && !shiftAdd.busy && !blocked && modeReady
   const showStop = (stopping || working) && !!onStop && empty
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
-  const addToBox = (words: string) => setText((t) => joinWords(t, words))
+  const addToBox = (words: string) => updateDraft(kept, { text: joinWords(kept.text, words) })
   const addToShift = async (to: ShellShift) => {
     const typed = kept.text
-    if (await shiftAdd.add(to.shifts, () => to.item(text))) setText((t) => (t === typed ? '' : t))
+    if (await shiftAdd.add(to.shifts, () => to.item(typed))) clearIfUnchanged(typed)
   }
-  // `!cmd` while replying: Claude Code's shell mode, which runs the command rather than sending it. Its words are the
-  // shell's (git's `@`, a path's `/`), so no menu opens in it.
-  const command = onShell ? shellCommand(text) : null
-  const slash = useSlashMenu({
-    text,
-    setText,
-    target: command === null ? commands.target : null,
-    fileTarget: command === null ? (commands.files === undefined ? commands.target : commands.files) : null,
-    filesVersion: commands.filesVersion,
-    fileExtras: commands.fileExtras,
-    orbit: commands.orbit,
-    canSend,
-    list: useContext(CommandList),
-    files: useContext(FileList),
-  })
-  const history = usePromptHistory(prompts, text, setText)
 
   /**
    * Sends `message` (with the attached files unless `withFiles` is false) through `go`: the box clears, the files go,
@@ -198,7 +192,9 @@ export function ComposerShell({
           held = true
           return
         }
-        if (withFiles) setText((t) => (t === typed ? '' : t))
+        // The send can finish before the thread refresh replaces the previous answer.
+        if (answer) updateDraft(kept, { dismissedSuggestion: answer.id })
+        if (withFiles) clearIfUnchanged(typed)
         voice.expectAnswer(message, showing)
         done()
       })
@@ -214,13 +210,13 @@ export function ComposerShell({
   // dictated into the box. When they cannot go now (blocked, not ready, another send out) or the send fails, they wait
   // in the box instead of being lost.
   const onSpoken = async (words: string) => {
-    const ready = !sending && !blocked && modeReady
+    const ready = !sending && !blocked && modeReady && !confirmSend
     if (ready && session) {
       if ((await submit(words, onSend, false)) !== 'sent') addToBox(words)
       return
     }
-    const message = joinWords(text, words).trim()
-    if (!ready || !onVoiceStart || !attachments.canSend(message)) return addToBox(words)
+    const message = joinWords(kept.text, words).trim()
+    if (!ready || !onVoiceStart || !attachments.canSend(!!message)) return addToBox(words)
     voice.end()
     setVoiceStarting(true)
     let outcome: Submitted = 'failed'
@@ -236,81 +232,70 @@ export function ComposerShell({
   }
   const voice = useVoiceFor({ bridge: voiceBridge ?? null, session, answer, onFinal: onSpoken })
 
-  // The line under the box after an add stays until new words are typed.
-  useEffect(() => {
-    if (text) shiftAdd.clear()
-  }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const typingShell = command !== null
   useEffect(() => {
     if (typingShell) warmShell?.()
   }, [typingShell]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const send = () => {
-    if (!canSend) return
-    slash.sendOrRun(text, () => {
-      const message = text.trim()
-      if (command !== null) {
-        void run(async () => {
-          if (!command) throw new Error(EMPTY_COMMAND)
-          await onShell!(command)
-          setText('')
-        })
-        return
-      }
-      const picked = slash.pickedFor(text)
-      // Typed prompts only: Up recalls what was typed, never dictation.
-      void submit(message, async (m, images) => {
-        const result = await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
-        if (result !== HELD) recordSent(m, sentStore)
-        return result
+  const deliver = (text: string, picked: string | undefined, watched: boolean) => {
+    const command = onShell ? shellCommand(text) : null
+    if (command !== null) {
+      void run(async () => {
+        if (!command) throw new Error(EMPTY_COMMAND)
+        if (watched) await onShell!(command, true)
+        else await onShell!(command)
+        clearIfUnchanged(text)
       })
+      return
+    }
+    // Typed prompts only: Up recalls what was typed, never dictation.
+    void submit(text.trim(), async (m, images) => {
+      const result = await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
+      if (result !== HELD) recordSent(m, sentStore)
+      return result
     })
-  }
-
-  // A send asked for from outside the box (a held start let go), on the render that carries the new picks.
-  useEffect(() => {
-    if (resend) send()
-  }, [resend]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
-    // recalled prompt shows.
-    if (history(e, slash.open) || slash.onKeyDown(e)) return
-    if (e.key !== 'Enter' || e.shiftKey) return
-    // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
-    if (composing(e)) return
-    e.preventDefault()
-    if (!confirmSend) send()
   }
 
   return (
     <div className={styles.wrap}>
       {lead}
+      {voiceStarting && (
+        <Text variant="body-sm" tone="secondary" role="status" className={styles.line}>
+          Starting the session with what you said. Voice picks up there.
+        </Text>
+      )}
+      {voice.line && <VoiceStatus line={voice.line} />}
+      {voice.problem && (
+        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.line}>
+          {voice.problem}
+        </Text>
+      )}
       {/* A box that takes words only takes no pasted or dropped files either. */}
       <div {...(attach ? attachments.surfaceProps(styles.surface) : { className: styles.surface })}>
         <AttachmentStrip attachments={attachments} disabled={sending} />
-        <SlashMenu menu={slash} />
-        <textarea
-          {...slash.boxProps}
-          aria-label={label ?? 'Message'}
-          rows={1}
-          className={styles.input}
+        <ComposerInput
+          actions={input}
+          draft={kept}
+          commands={commands}
+          prompts={prompts}
           placeholder={placeholder}
-          onKeyDown={onKeyDown}
+          suggestion={empty && !sending && !voice.on && !shiftAdd.busy && suggestion?.id !== dismissed ? suggestion : null}
+          label={label}
+          canSend={canSend}
+          typingShell={typingShell}
+          resend={resend}
+          confirmSend={confirmSend}
+          deliver={deliver}
+          clearShift={shiftAdd.line ? shiftAdd.clear : undefined}
         />
         <div className={styles.row}>
-          <HStack gap="gap-xs" align="center" className={styles.pickers}>
-            {attach && <PlusMenu attachments={attachments} folders={folders} disabled={sending} label={label} />}
+          <HStack gap="gap-sm" align="center" className={styles.pickers}>
+            {attach && <PlusMenu focusBox={() => input.current?.focus()} attachments={attachments} folders={folders} disabled={sending} label={label} />}
             {pickers}
           </HStack>
-          {/* The row's right end: the session's cost and the week's ratio, then voice and Send. It never wraps, and stays
+          {/* The row's right end: the session's cost, then voice and Send. It never wraps, and stays
               on the row's first line however the controls before it wrap (extra-folder chips), so it never moves. */}
-          <HStack gap="gap-xs" align="center" className={styles.actions}>
-            <span className={styles.end}>
-              {cost}
-              {ratio && <RatioChip className={styles.ratio} />}
-            </span>
+          <HStack gap="gap-sm" align="center" className={styles.actions}>
+            {cost}
             {shift && (
               <HoverTooltip inline focusable={false} content="Add to a shift">
                 <Button
@@ -323,6 +308,11 @@ export function ComposerShell({
                   onClick={() => void addToShift(shift)}
                 />
               </HoverTooltip>
+            )}
+            {kind === 'command' && (
+              <Button size="xs" hierarchy="ghost" disabled={!canSend} title="Run as a check. Keep output local and show failures on Home." onClick={() => input.current?.send(true)}>
+                Watch
+              </Button>
             )}
             {voice.available && <VoiceControls voice={voice} label={label} />}
             {showStop ? (
@@ -339,7 +329,7 @@ export function ComposerShell({
                 />
               </HoverTooltip>
             ) : confirmSend ? (
-              <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={send}>{confirmSend}</Button>
+              <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={() => input.current?.send()}>{confirmSend}</Button>
             ) : (
               <Button
                 hierarchy="primary"
@@ -349,27 +339,12 @@ export function ComposerShell({
                 aria-label={labelled('Send', label)}
                 className={styles.round}
                 disabled={!canSend}
-                onClick={send}
+                onClick={() => input.current?.send()}
               />
             )}
           </HStack>
         </div>
       </div>
-      {voiceStarting && (
-        <Text variant="body-xs" tone="tertiary" role="status" className={styles.line}>
-          Starting the session with what you said. Voice picks up there.
-        </Text>
-      )}
-      {voice.line && (
-        <Text variant="body-xs" tone={voice.line.tone} role="status" className={styles.line}>
-          {voice.line.text}
-        </Text>
-      )}
-      {voice.problem && (
-        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.line}>
-          {voice.problem}
-        </Text>
-      )}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.line}>
           {error}
@@ -383,9 +358,9 @@ export function ComposerShell({
           {blocked}
         </Text>
       ) : (
-        (command !== null || note) && (
+        (typingShell || note) && (
           <Text variant="body-xs" tone="tertiary" className={styles.line}>
-            {command !== null ? SHELL_NOTE : note}
+            {typingShell ? <><span>{SHELL_NOTE}</span>{kind === 'command' && " · Watch keeps the output here instead."}</> : note}
           </Text>
         )
       )}
@@ -393,12 +368,150 @@ export function ComposerShell({
   )
 }
 
-/**
- * The mic beside Send. Off: one mic button that starts voice. On: Mute (the mic stops listening, voice stays on) and a
- * labeled End voice, so neither reads as Stop, which ends the session's turn; while a reply is spoken, Stop speaking
- * comes first. Muting or ending voice never stops the session.
- */
+interface InputActions {
+  focus(): void
+  send(watched?: boolean): void
+}
+
+function ComposerInput({
+  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, resend, confirmSend, deliver, clearShift,
+}: {
+  actions: RefObject<InputActions>
+  draft: Draft
+  commands: ComposerShellProps['commands']
+  prompts: () => readonly string[]
+  placeholder: string
+  suggestion: ComposerShellProps['suggestion']
+  label?: string
+  canSend: boolean
+  typingShell: boolean
+  resend: number
+  confirmSend?: string
+  deliver(text: string, picked: string | undefined, watched: boolean): void
+  clearShift?: () => void
+}) {
+  const [text, setText] = useDraft(draft)
+  const slash = useSlashMenu({
+    text,
+    setText,
+    target: typingShell ? null : commands.target,
+    fileTarget: typingShell ? null : commands.files,
+    filesVersion: commands.filesVersion,
+    fileExtras: commands.fileExtras,
+    orbit: commands.orbit,
+    canSend,
+    list: useContext(CommandList),
+    files: useContext(FileList),
+  })
+  const history = usePromptHistory(prompts, text, setText)
+  const hint = !text ? suggestion : null
+  const acceptHint = () => {
+    if (!hint || draft.text) return
+    updateDraft(draft, { dismissedSuggestion: hint.id, text: hint.text })
+    slash.boxProps.ref.current?.focus()
+  }
+
+  // The line under the box after an add stays until new words are typed.
+  useEffect(() => {
+    if (text) clearShift?.()
+  }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const send = (watched = false) => {
+    if (canSend) slash.sendOrRun(text, () => deliver(text, slash.pickedFor(text), watched))
+  }
+  useImperativeHandle(actions, () => ({ focus: () => slash.boxProps.ref.current?.focus(), send }))
+
+  // A send asked for from outside the box (a held start let go), on the render that carries the new picks.
+  useEffect(() => {
+    if (resend) send()
+  }, [resend]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
+    // recalled prompt shows.
+    if (history(e, slash.open) || slash.onKeyDown(e)) return
+    if (hint && !composing(e) && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        acceptHint()
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        updateDraft(draft, { dismissedSuggestion: hint.id })
+        return
+      }
+    }
+    if (e.key !== 'Enter' || e.shiftKey) return
+    // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
+    if (composing(e)) return
+    e.preventDefault()
+    if (!confirmSend) send()
+  }
+
+  return (
+    <>
+      <SlashMenu menu={slash} />
+      <textarea
+        {...slash.boxProps}
+        aria-label={label ?? 'Message'}
+        rows={1}
+        className={styles.input}
+        placeholder={hint ? '' : placeholder}
+        aria-description={hint ? `Suggested reply. ${hint.text} Press Right Arrow to edit or Escape to dismiss.` : undefined}
+        onKeyDown={onKeyDown}
+      />
+      {hint && (
+        <div className={styles.suggestion}>
+          <span aria-hidden>{hint.text}</span>
+          <Button size="xs" hierarchy="secondary" endIcon={<ArrowRight />}
+            aria-label={`Use suggested reply. ${hint.text}`} title={hint.text} onClick={acceptHint}>
+            Use
+          </Button>
+        </div>
+      )}
+    </>
+  )
+}
+
+function VoiceStatus({ line }: { line: NonNullable<ComposerVoice['line']> }) {
+  return (
+    <div role="status" className={styles.voice}>
+      <Text variant="body-emphasis-sm" tone={line.tone}>
+        {line.text}
+      </Text>
+      {line.caption && <VoiceCaption key={line.text} text={line.caption} />}
+    </div>
+  )
+}
+
+/** Follow the current speaker unless the reader scrolled back. A speaker change starts fresh. */
+function VoiceCaption({ text }: { text: string }) {
+  const words = useRef<HTMLParagraphElement>(null)
+  const following = useRef(true)
+  useLayoutEffect(() => {
+    if (following.current && words.current) words.current.scrollTop = words.current.scrollHeight
+  }, [text])
+
+  return (
+    <Text
+      ref={words}
+      variant="body-md"
+      tone="primary"
+      className={styles.caption}
+      onScroll={({ currentTarget: el }) => {
+        following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+      }}
+    >
+      {text}
+    </Text>
+  )
+}
+
+/** Muting, silencing a spoken reply and ending voice are separate from stopping the session's turn. */
 function VoiceControls({ voice, label }: { voice: Pick<ComposerVoice, 'on' | 'muted' | 'speaking' | 'start' | 'end' | 'silence' | 'toggleMute'>; label?: string | undefined }) {
+  const endTip = useHoverTooltip<HTMLButtonElement>(voice.on ? 'End voice. The session keeps working' : null)
   if (!voice.on) {
     return (
       <HoverTooltip inline focusable={false} content="Talk instead of typing">
@@ -425,11 +538,17 @@ function VoiceControls({ voice, label }: { voice: Pick<ComposerVoice, 'on' | 'mu
           onClick={voice.toggleMute}
         />
       </HoverTooltip>
-      <HoverTooltip inline focusable={false} content="End voice. The session keeps working">
-        <Button hierarchy="secondary" size="sm" startIcon={<PhoneOff />} aria-label={label ? labelled('End voice', label) : undefined} className={styles.round} onClick={voice.end}>
-          End voice
-        </Button>
-      </HoverTooltip>
+      <Button
+        {...endTip.trigger}
+        hierarchy="ghost"
+        size="sm"
+        iconOnly
+        startIcon={<PhoneOff color="var(--fg-system-destructive)" />}
+        aria-label={labelled('End voice', label)}
+        className={styles.endVoice}
+        onClick={voice.end}
+      />
+      {endTip.tooltip}
     </>
   )
 }

@@ -242,6 +242,18 @@ export function showTerminal(bridge: OrbitBridge, id: string, key: string, conta
   fitTerminal(id)
 }
 
+/**
+ * Claude draws one screen at the size of the last terminal that resized. When focus returns here after another
+ * terminal attached, the pty still has our dimensions. Change one row first so it actually reports the resize.
+ */
+export function reclaimSharedSize(bridge: OrbitBridge, id: string): void {
+  const live = lives.get(id)
+  if (!live?.element.isConnected) return
+  const { cols, rows } = live.term
+  bridge.terminals.resize(id, cols, rows > 1 ? rows - 1 : 2)
+  resizeLater(bridge, id, live, cols, rows)
+}
+
 /** Takes a terminal's screen out of `container` (another is shown there now); the terminal itself is kept. */
 export function hideTerminal(id: string, container: HTMLElement): void {
   const live = lives.get(id)

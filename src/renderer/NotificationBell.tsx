@@ -11,14 +11,13 @@ import { useAttended } from './state/attended'
 import { useAction } from './state/useAction'
 import { useNotifications } from './state/useNotifications'
 import { useNow } from './state/useNow'
-import { useToday } from './state/useToday'
 import dialogStyles from './dialog.module.css'
 import styles from './NotificationBell.module.css'
 
-/** How often a session notification's "5m ago" moves on. */
+/** How often a notification's "5m ago" moves on. */
 const AGO_TICK_MS = 60_000
 
-/** When a session's notification was sent: "5m ago" through Yesterday, then its day, with the year when not this one's. */
+/** When a notification was sent: "5m ago" through Yesterday, then its day, with the year when not this one's. */
 function sentLabel(at: string, now: number): string {
   const day = todayLocal(Date.parse(at))
   const today = todayLocal(now)
@@ -95,11 +94,7 @@ export const NotificationBell = memo(function NotificationBell({
                 No notifications
               </Text>
             ) : (
-              <ul className={styles.items}>
-                {list.map((n) => (
-                  <Row key={n.id} n={n} bridge={bridge} onOpened={opened} onInstallUpdate={onInstallUpdate} />
-                ))}
-              </ul>
+              <Rows list={list} bridge={bridge} onOpened={opened} onInstallUpdate={onInstallUpdate} />
             )}
             {error && (
               <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.empty}>
@@ -139,30 +134,38 @@ function Head({ title, when }: { title: string; when: string }) {
   )
 }
 
-/** One notification, as its kind shows. */
-function Row({
-  n,
+// One clock for the whole list, running only while the bell is open.
+function Rows({
+  list,
   bridge,
   onOpened,
   onInstallUpdate,
 }: {
-  n: OrbitNotification
+  list: OrbitNotification[]
   bridge: Pick<OrbitBridge, 'openLink'>
   onOpened(): void
   onInstallUpdate(): Promise<void>
 }) {
-  if (n.kind === 'release') return <ReleaseRow n={n} />
-  if (n.kind === 'update') return <UpdateRow n={n} onInstall={onInstallUpdate} />
-  return <SessionRow n={n} bridge={bridge} onOpened={onOpened} />
+  const now = useNow(AGO_TICK_MS)
+  return (
+    <ul className={styles.items}>
+      {list.map((n) => {
+        const when = n.kind !== 'release' || n.at ? sentLabel(n.at!, now) : dayLabel(n.date, todayLocal(now))
+        if (n.kind === 'release') return <ReleaseRow key={n.id} n={n} when={when} />
+        if (n.kind === 'update') return <UpdateRow key={n.id} n={n} when={when} onInstall={onInstallUpdate} />
+        return <SessionRow key={n.id} n={n} when={when} bridge={bridge} onOpened={onOpened} />
+      })}
+    </ul>
+  )
 }
 
 /** A downloaded update: a button that restarts into it, held from the click until the install answers. */
-function UpdateRow({ n, onInstall }: { n: UpdateNotification; onInstall(): Promise<void> }) {
+function UpdateRow({ n, when, onInstall }: { n: UpdateNotification; when: string; onInstall(): Promise<void> }) {
   const restart = useAction()
   return (
     <li>
       <button type="button" className={`${styles.item} ${styles.open}`} data-tone={noticeTone(n)} disabled={restart.busy} onClick={() => void restart.run(onInstall)}>
-        <Head title={n.title} when="" />
+        <Head title={n.title} when={when} />
         <Text variant="body-sm" tone="secondary" as="span">
           {restart.busy ? 'Restarting…' : 'Restart to update'}
         </Text>
@@ -172,11 +175,10 @@ function UpdateRow({ n, onInstall }: { n: UpdateNotification; onInstall(): Promi
 }
 
 /** A release: its title, date and notes. */
-function ReleaseRow({ n }: { n: ReleaseNotification }) {
-  const today = useToday()
+function ReleaseRow({ n, when }: { n: ReleaseNotification; when: string }) {
   return (
     <li className={styles.item}>
-      <Head title={n.title} when={dayLabel(n.date, today)} />
+      <Head title={n.title} when={when} />
       <ReleaseNoteLines notes={n.notes} />
     </li>
   )
@@ -186,11 +188,10 @@ function ReleaseRow({ n }: { n: ReleaseNotification }) {
  * A session's notification, led by the session it is from (what Chad looks for; UNTITLED_SESSION when it had no title
  * yet) and how long ago it was sent. Under them, one entering Needs you shows its title (Needs you) and why, when known,
  * as labels; one the session sent shows its title and what it said. The whole row is a button that opens the session,
- * then `onOpened` (the list closes); a failure stays under it, saying why. Its clock ticks only while the list shows it.
+ * then `onOpened` (the list closes); a failure stays under it, saying why.
  */
-function SessionRow({ n, bridge, onOpened }: { n: SessionNotification; bridge: Pick<OrbitBridge, 'openLink'>; onOpened(): void }) {
+function SessionRow({ n, when, bridge, onOpened }: { n: SessionNotification; when: string; bridge: Pick<OrbitBridge, 'openLink'>; onOpened(): void }) {
   const opening = useAction()
-  const now = useNow(AGO_TICK_MS)
   return (
     <li>
       <button
@@ -199,7 +200,7 @@ function SessionRow({ n, bridge, onOpened }: { n: SessionNotification; bridge: P
         data-tone={noticeTone(n)}
         onClick={() => void opening.run(() => bridge.openLink(n.link, null)).then((opened) => opened && onOpened())}
       >
-        <Head title={n.session.trim() || UNTITLED_SESSION} when={sentLabel(n.at, now)} />
+        <Head title={n.session.trim() || UNTITLED_SESSION} when={when} />
         {n.needsYou ? (
           <HStack as="span" gap="gap-sm" wrap>
             <Tag color="warning">{n.title}</Tag>

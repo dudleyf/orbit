@@ -1,6 +1,7 @@
 import { DropdownMenu } from '@orbit/design-system'
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { MenuList } from '../../src/renderer/MenuList'
 
 describe('DropdownMenu contextmenu handling', () => {
   it('suppresses the window context menu on menu rows while keeping inputs and textareas unprevented', () => {
@@ -23,4 +24,37 @@ describe('DropdownMenu contextmenu handling', () => {
     const textareaEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
     expect(screen.getByRole('textbox', { name: 'Notes' }).dispatchEvent(textareaEvent)).toBe(true)
   })
+})
+
+it('preserves a menu’s own width constraints when it fits', () => {
+  render(<div><DropdownMenu role="menu" style={{ minWidth: 220, maxWidth: 300 }} /></div>)
+  fireEvent.resize(window)
+  expect(screen.getByRole('menu')).toHaveStyle({ minWidth: '220px', maxWidth: '300px' })
+})
+
+it('brings the active choice into view when arrow keys wrap in a scrolling menu', () => {
+  const choose = vi.fn()
+  render(
+    <div>
+      <div role="log" />
+      <MenuList
+        label="Delegation"
+        items={['Off', 'Balanced', 'Economy'].map((label) => ({ label, onSelect: () => choose(label) }))}
+        onClose={() => {}}
+      />
+    </div>,
+  )
+  const menu = screen.getByRole('menu')
+  Object.defineProperties(menu, { scrollHeight: { value: 240 }, clientHeight: { value: 120 } })
+  const last = screen.getByRole('menuitem', { name: 'Economy' })
+  last.scrollIntoView = vi.fn()
+  fireEvent.keyDown(menu, { key: 'ArrowUp' })
+  expect(last.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', container: 'nearest' })
+  vi.mocked(last.scrollIntoView).mockClear()
+  fireEvent.scroll(screen.getByRole('log'))
+  expect(last.scrollIntoView).not.toHaveBeenCalled()
+  fireEvent.resize(window)
+  expect(last.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', container: 'nearest' })
+  fireEvent.keyDown(menu, { key: 'Enter' })
+  expect(choose).toHaveBeenCalledWith('Economy')
 })

@@ -1,7 +1,7 @@
 import { errorMessage } from '../../shared/errors'
 import type { Housekeeper } from '../housekeeping'
 import { ConnectorsUnavailableError, type TicketsOutput } from '../housekeeping/types'
-import type { TicketState } from '../../shared/tickets'
+import type { TicketLookup, TicketState } from '../../shared/tickets'
 
 /** How often open tickets' states are looked up again. */
 export const TICKET_REFRESH_MS = 600_000
@@ -9,8 +9,8 @@ export const TICKET_REFRESH_MS = 600_000
 export const TICKETS_PER_REFRESH = 50
 
 export interface TicketRefresherDeps {
-  /** Ids of linked tickets not yet completed or canceled, at most `limit` (the store's openTicketIds). */
-  openIds: (limit: number) => string[]
+  /** Linked tickets not yet completed or canceled, at most `limit` (the store's openTickets). */
+  openTickets: (limit: number) => TicketLookup[]
   /**
    * Stores a lookup's answer: the ids it asked about (each stamped as refreshed) and the states found, of which only
    * those for ids asked about are taken, as of `at`, when the lookup started; true when any state changed (the store's
@@ -81,8 +81,8 @@ export class TicketRefresher {
 
   private async refresh(): Promise<boolean> {
     if (this.disposed || !this.housekeeper()) return false
-    const ids = this.deps.openIds(TICKETS_PER_REFRESH)
-    if (ids.length === 0) return false
+    const tickets = this.deps.openTickets(TICKETS_PER_REFRESH)
+    if (tickets.length === 0) return false
     const limit = this.deps.limit ?? ((fn) => fn())
     // When the lookup started, before it ran (a state a record shows from while it ran is newer than the lookup's);
     // null when it never did (housekeeping turned off while it waited for its slot).
@@ -95,7 +95,8 @@ export class TicketRefresher {
         if (!hk) return []
         this.used.add(hk)
         lookup.at = (this.deps.now ?? Date.now)()
-        return (await hk.run<TicketsOutput>('tickets', ids.join('\n'))).value.tickets
+        const input = tickets.map(({ id, uuid }) => uuid ? `${id} ${uuid}` : id).join('\n')
+        return (await hk.run<TicketsOutput>('tickets', input)).value.tickets
       })
     } catch (err) {
       // Claude is not installed, so there is no Linear connector: nothing was looked up, nothing is stamped or logged.
@@ -104,7 +105,7 @@ export class TicketRefresher {
       this.log(`[orbit] ticket state refresh failed: ${errorMessage(err)}`)
     }
     if (lookup.at === null || this.disposed) return false
-    const changed = this.deps.apply(ids, found, lookup.at)
+    const changed = this.deps.apply(tickets.map(({ id }) => id), found, lookup.at)
     if (changed) this.onChange()
     return changed
   }

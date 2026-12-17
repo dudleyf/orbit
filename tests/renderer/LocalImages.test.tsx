@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PendingCard } from '../../src/renderer/thread/PendingCard'
 import { ImageViewer, LocalImageRow } from '../../src/renderer/thread/LocalImages'
 import { Markdown } from '../../src/renderer/thread/Markdown'
-import { parseInline } from '../../src/renderer/thread/parseMarkdown'
+import { parseInline } from '../../src/shared/parseMarkdown'
 import { imagesInText, LOCAL_IMAGE_SCHEME, localImageUrl } from '../../src/shared/localImages'
 import type { PendingRequest } from '../../src/shared/types'
 

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseCodexThread } from '../../src/main/outside/thread/codex'
 import { COMPRESSED_SUFFIX } from '../../src/main/outside/thread/tail'
 import { acceptMessage, savedIds } from '../../src/main/attachments'
 import { sweepAttachments } from '../../src/main/retention'
@@ -30,6 +31,7 @@ import { WriterHeldError } from '../../src/main/providers/types'
 import {
   CLAUDE_HANDOFF_BUSY,
   CLAUDE_HANDOFF_TERMINAL,
+  checkResend,
   claudeHandoffRefusal,
   CODEX_COMMAND_HELD,
   CODEX_WRITER_HELD,
@@ -253,7 +255,7 @@ describe('startSession', () => {
     const input = { ...valid(), text: 'Please /simplify this', images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }] }
     const reference = '<orbit_context>\nReference /deploy\n</orbit_context>'
     const classify = async () => { throw new Error('Prepared messages are not commands') }
-    const run = await startSession(deps, input, classify, undefined, reference)
+    const run = await startSession(deps, input, classify, undefined, { reference })
     const text = input.text + '\n\n' + reference
     expect(runInstruction(db, run.id)).toBe(input.text)
     expect(claude.callsOf('start')).toMatchObject([{ firstMessage: text, mentions: ['simplify'], images: [{ mediaType: 'image/png' }] }])
@@ -265,7 +267,7 @@ describe('startSession', () => {
 
   it('cleans up a Scratch folder if the creation callback rolls back', async () => {
     const reject = () => { throw new Error('Link refused') }
-    await expect(startSession(deps, { ...valid(), folder: SCRATCH }, undefined, reject, 'Reference')).rejects.toThrow('Link refused')
+    await expect(startSession(deps, { ...valid(), folder: SCRATCH }, undefined, reject, { reference: 'Reference' })).rejects.toThrow('Link refused')
     expect(readdirSync(scratchRoot())).toEqual([])
     expect(db.prepare('SELECT id FROM runs').all()).toEqual([])
   })
@@ -290,6 +292,17 @@ describe('startSession', () => {
     expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
     expect(claude.calls).toEqual([])
   })
+})
+
+it('frames the first answer as an interview and keeps the session title free of the template', async () => {
+  const text = 'Help triage escalations from the support channel'
+  const run = await startSession(deps, { ...valid(), text, agentInterview: true })
+  expect(runInstruction(db, run.id)).toBe(text)
+  const first = claude.callsOf('start')[0]!.firstMessage
+  expect(first).toContain(text)
+  expect(first).toContain('one question at a time')
+  expect(first).toContain('ask before saving')
+  expect(first).toContain('draft_agent')
 })
 
 describe('extra folders', () => {
@@ -1165,10 +1178,19 @@ describe('sessionThread', () => {
     const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000b1', { lastTurn: 'in_progress', quietMs: 1_000 })
     const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, startedAt: new Date(NOW - 60_000).toISOString(), thought: 'Running the tests' }
     setTrackedRecord(db, id, { lastTurn: 'in_progress', recordActivityAt: NOW - 1_000, awaitingUser: false, jobsText: null, stepText: stepText(step), sig: 's2' })
-    expect((await sessionThread(deps, { type: 'outside', id })).step).toEqual(step)
+    expect(await sessionThread(deps, { type: 'outside', id })).toMatchObject({ step, answerComplete: false })
     expect(outsideRows(db, root, deps.sources).find((r) => r.id === id)?.step).toEqual(step)
     setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW, awaitingUser: false, jobsText: null, stepText: null, sig: 's3' })
-    expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('step')
+    const ref = '00000000-0000-4000-8000-0000000000b1'
+    const answer = (at: number): Thread => ({
+      items: [{ kind: 'assistant', id: 'a', text: 'I can review the launch plan.', at: new Date(at).toISOString() }],
+    })
+    setThread(ref, answer(NOW))
+    const ended = await sessionThread(deps, { type: 'outside', id })
+    expect(ended).not.toHaveProperty('step')
+    expect(ended.answerComplete).toBe(true)
+    setThread(ref, { items: [...THREAD.items, ...answer(NOW + 1_000).items] })
+    expect((await sessionThread(deps, { type: 'outside', id })).answerComplete).toBe(false)
   })
 
   describe('a queued message', () => {
@@ -1658,6 +1680,91 @@ describe('replyToSession', () => {
     return { deps: withHeld, held, events }
   }
 
+  it('uses the same rollout for Codex completion and distinguishes idle from active shared terminals', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000bc'
+    const id = outsideSession('codex', ref, { startedIn: 'terminal', quietMs: 0 })
+    const target = { type: 'outside' as const, id }
+    const state = vi.fn().mockResolvedValue('idle')
+    const sources = deps.sources.map((s) => s.provider === 'codex' ? { ...s, parseThread: parseCodexThread } : s)
+    const shared = { ...deps, sources, codexTerminal: { send: vi.fn(), state, socket: vi.fn() } }
+    const event = (type: string) => ({ type: 'event_msg', payload: { type } })
+    const answer = { type: 'response_item', timestamp: new Date(NOW + 620).toISOString(),
+      payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'I can review the release notes.' }] } }
+    const lines = [event('task_started'), answer, event('task_complete')]
+    const write = () => writeFileSync(recordOf(ref), lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+    write()
+    expect(await sessionThread(shared, target)).toMatchObject({ codexTerminal: 'external', answerComplete: true })
+    state.mockResolvedValueOnce('active')
+    expect((await sessionThread(shared, target)).answerComplete).toBe(false)
+    lines.push(event('task_started'), answer)
+    write()
+    expect((await sessionThread(shared, target)).answerComplete).toBe(false)
+    lines.push(event('turn_aborted'))
+    write()
+    expect((await sessionThread(shared, target)).answerComplete).toBe(false)
+  })
+
+  it('replies natively to a live Codex CLI during the quiet period, and never takes over on disconnect', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000bc'
+    const id = outsideSession('codex', ref, { startedIn: 'terminal', quietMs: 0, lastTurn: 'in_progress' })
+    const target = { type: 'outside' as const, id }
+    const send = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+    const state = vi.fn().mockResolvedValueOnce('active').mockResolvedValueOnce('waiting').mockResolvedValue(null)
+    const shared = { ...deps, codexTerminal: { send, state, socket: vi.fn() } }
+    expect(await sessionThread(shared, target)).toMatchObject({ codexTerminal: 'external', reply: { mode: 'continue' } })
+    expect(await replyToSession(shared, target, msg('Try tea'), true)).toEqual(target)
+    expect(send).toHaveBeenCalledWith(ref, msg('Try tea'))
+    expect(await sessionThread(shared, target)).toMatchObject({ codexTerminal: 'waiting', reply: { mode: 'blocked' } })
+    await expect(replyToSession(shared, target, msg('Try again'), true)).rejects.toThrow(/session changed/)
+    expect((await sessionThread(shared, target)).reply.mode).toBe('hold')
+    expect(getExternalSession(db, id)?.runId).toBeNull()
+    expect(codex.calls).toEqual([])
+  })
+
+  it('distinguishes a relayed reply from a shared prompt and refuses stale sends into the latter', async () => {
+    const ref = '01234567-0000-4000-8000-0000000000b9'
+    finished(ref)
+    const id = outsideSession('claude', ref, { startedIn: 'terminal' })
+    const target = { type: 'outside' as const, id }
+    setAppStates(db, 'claude', new Map([[ref, { desktopSessionId: null, lastFocusedAt: null, awaitingPerson: false, parentRef: null, hostRunning: true }]]))
+    expect(await sessionThread(deps, target)).toMatchObject({
+      claudeTerminal: 'relay', resumeCommand: `claude --resume ${ref} --bg`, reply: { message: expect.stringContaining('another session') },
+    })
+    const deliver = vi.fn()
+    const jobId = '01234567'
+    const shared = { ...deps, live: { backgroundJob: () => jobId, holderNow: async () => ({ jobId, deliver }) } }
+    expect(await sessionThread(shared, target)).toMatchObject({
+      claudeTerminal: 'shared', resumeCommand: 'claude attach 01234567', reply: { mode: 'blocked' },
+    })
+    await expect(replyToSession(shared, target, msg('Yes'))).rejects.toThrow(/shared Claude terminal/)
+    const h = holding(shared)
+    h.held.hold(id, msg('Earlier'))
+    await expect(replyToSession(h.deps, target, msg('Yes'))).rejects.toThrow(/shared Claude terminal/)
+    await h.held.sendDue()
+    const failed = h.held.list(id)[0]!
+    expect(failed).toMatchObject({ text: 'Earlier', failedId: expect.any(Number) })
+    h.held.dismiss(id, failed.failedId! + 1)
+    expect(h.held.list(id)).toEqual([failed])
+    h.held.dismiss(id, failed.failedId!)
+    expect(h.held.list(id)).toEqual([])
+    h.held.dispose()
+    // Filing and observing an active turn must not close the attachment.
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(run.id)
+    const filed = { type: 'run' as const, id: run.id }
+    expect(await sessionThread(shared, filed)).toMatchObject({ claudeTerminal: 'shared' })
+    expect(await sessionThread(deps, filed)).toMatchObject({ claudeTerminal: 'relay', resumeCommand: `claude --resume ${ref} --bg` })
+    await expect(checkResend(shared, run.id)).rejects.toThrow(/shared Claude terminal/)
+    const active = holding(shared)
+    active.held.hold(id, msg('Before filing'))
+    await active.held.sendDue()
+    expect(active.held.list(id)[0]).toMatchObject({ failedId: expect.any(Number) })
+    expect(active.events).toContainEqual({ kind: 'thread', key: sessionKey(filed) })
+    active.held.dispose()
+    expect(deliver).not.toHaveBeenCalled()
+    expect(claude.calls).toEqual([])
+  })
+
   it('a Claude session working in background takes a reply into its live process; with none, its jobs died with it', async () => {
     const ref = '00000000-0000-4000-8000-0000000000b9'
     finished(ref)
@@ -1936,11 +2043,13 @@ describe('replyToSession', () => {
 
   it('a held reply that fails to send keeps its text and says why', async () => {
     const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000ba', { lastTurn: 'in_progress', quietMs: 60_000 })
-    const h = holding({ ...deps, supervisor: { ...sup, continueRun: vi.fn(async () => { throw new Error('Spawn failed') }), startRun: sup.startRun.bind(sup), readHistory: sup.readHistory.bind(sup) } })
+    const threadChanged = vi.fn()
+    const h = holding({ ...deps, threadChanged, supervisor: { ...sup, continueRun: vi.fn(async () => { throw new Error('Spawn failed') }), startRun: sup.startRun.bind(sup), readHistory: sup.readHistory.bind(sup) } })
     await replyToSession(h.deps, { type: 'outside', id }, msg('Hello'))
     setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's3' })
     await h.held.sendDue()
     // Filed before the continue failed, the session shows as its run; the held reply keeps its text and why.
+    expect(threadChanged).toHaveBeenCalledWith('outside:' + id, { movedTo: { type: 'run', id: expect.any(String) }, replyError: 'Spawn failed' })
     expect(h.held.get(id)).toEqual({ text: 'Hello', images: [], shells: [], error: 'Spawn failed' })
     h.held.dispose()
   })

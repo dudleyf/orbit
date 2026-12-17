@@ -40,6 +40,8 @@ export type ComposerMode =
        * thread opens whatever Settings say, and its voice carries on there.
        */
       onStart(input: NewSession, voice?: VoiceStart): Promise<unknown>
+      /** A local draft interview starts in Scratch and keeps folder choices separate from Home. */
+      interview?: boolean
       /** Recent working folders, newest first. */
       folders(): Promise<string[]>
       /** The native folder dialog; null when cancelled. */
@@ -86,22 +88,26 @@ export type ComposerMode =
        * Runs a `!` message's command in the session's folder, starting no turn; the next reply carries it and its
        * output. Without it, a `!` message is sent as typed.
        */
-      onShell?(command: string): Promise<unknown>
+      onShell?(command: string, watched?: boolean): Promise<unknown>
       /** A `!` was typed: gets the shell ready, so the command does not wait when sent. */
       warmShell?(): void
       /** The session the mic talks to; without it the mic dictates into the box. */
       session?: SessionRef
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
+      /** False when the session already needs a decision or has a reply waiting. */
+      suggestFollowUp?: boolean
       /**
        * The run's effort and speed, which can change mid-session (an Orbit run on a catalog model, controllable):
        * its effort menu and, on a model that offers fast mode, a Fast toggle then show beside the model's words
        * (RunSettings). Absent: the model's words alone.
        */
       agent?: RunAgent
+      /** A card or shift lead whose delegation strategy can change here. */
+      delegationRunId?: string
       /** The session's earlier prompts, oldest first, read when Up is pressed: what Up and Down step through. */
       prompts?(): readonly string[]
-      /** What the session's work cost, its own and its side sessions', shown just before the week's ratio; none without it. */
+      /** What the session's work cost, its own and its side sessions', shown with the send controls; none without it. */
       cost?: Pick<CostChipProps, 'own' | 'sides'>
       /** The session's extra folders, absolute, as saved; none when absent. They show as chips. */
       extraFolders?: string[]

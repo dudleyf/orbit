@@ -136,6 +136,9 @@ export class PtyHost {
     if (!live.pending) return
     const data = live.pending
     live.pending = ''
+    // A short program can report a question and exit entirely between two identical idle samples.
+    // Deliver the next sample after output even if the foreground hasn't changed.
+    live.activity = ''
     this.send({ type: 'data', id, data })
   }
 

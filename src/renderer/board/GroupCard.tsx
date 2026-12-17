@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { CardSignals } from '../state/signals'
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { CircleMinus, Layers, Ungroup } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -17,13 +18,13 @@ import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
 import { FoldedRows, FoldToggle, FRESH_MS, LinkButton, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine, type CardLinks } from './SessionCard'
-import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
+import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
 
 export interface GroupCardProps {
   links?: CardLinks
   /**
    * The group's card: lifted to its most pressing member, its members newest first (arrangeBoard), each keeping its row
-   * while it stays in its column (steadyOrder).
+   * while it stays in its column, except on a card in Previous work (steadyOrder).
    */
   card: Extract<BoardCard, { kind: 'group' }>
   now: number
@@ -36,6 +37,7 @@ export interface GroupCardProps {
   /** Opens a member's thread inside Orbit. */
   onView(row: OutsideRow): void
   sessionExtensions?(row: OutsideRow): ReactNode
+  onApprove?: ApproveAction
   /** Opens a member in the app it lives in. */
   onOpen(id: string): Promise<unknown>
   onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
@@ -64,6 +66,7 @@ export function GroupCard({
   board,
   onView,
   sessionExtensions,
+  onApprove,
   onOpen,
   onSetDone,
   dropProps,
@@ -100,7 +103,7 @@ export function GroupCard({
       {/* The session that needs Chad opens from here (sessionToOpen); the label above stays the rename control. */}
       {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
       <div className={styles.foot}>
-        <ReasonTag reason={card.reason} />
+        <ReasonTag reason={card.reason} row={waitingOn} onApprove={onApprove} />
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
           {[placementLook(card).note, when].filter(Boolean).join(' · ')}
           {live && <TurnTimer {...live} />}
@@ -120,6 +123,7 @@ export function GroupCard({
           </HoverTooltip>
         </div>
       </div>
+      <CardSignals rows={members.flatMap((m) => [m.row, ...m.children.map((c) => c.row)])} onView={onView} />
       <FoldedRows count={`${members.length} session${members.length === 1 ? '' : 's'}`} label={`Sessions in ${label}`} rows={members} defaultOpen>
         {members.map((member) => (
           <MemberRow

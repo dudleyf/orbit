@@ -36,6 +36,8 @@ export interface NavTabsProps {
   controls?: ReactNode
   /** A notice (the update badge): before the controls at the strip's end, or heading the rail's foot, where appearing pushes no tab. */
   notice?: ReactNode
+  /** Search, first at the strip's end (before the notice), spaced as the icons after it. */
+  search?: ReactNode
   /** The open session's title, centered in the top strip while its thread shows; the rail shows none. */
   title?: string
   /** The Linear tickets that session created, shown read only before its title. */
@@ -78,6 +80,7 @@ export function NavTabs({
   agentsCount = 0,
   controls,
   notice,
+  search,
   title,
   titleTickets,
   titleAside,
@@ -101,17 +104,19 @@ export function NavTabs({
   return layout === 'top' ? (
     <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
       <TopTabs tabs={tabs} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
-      {title ? (
+      {title && (
         <div className={styles.stripCenter}>
           <StripTitle title={title} tickets={titleTickets} />
-          {titleAside && <div className={styles.stripAside}>{titleAside}</div>}
         </div>
-      ) : (
-        <div className={styles.spacer} />
       )}
-      <div className={styles.end}>
-        {notice}
-        {controls}
+      {/* The same element with or without a title, so search keeps its query and focus as a thread opens or closes. */}
+      <div className={styles.stripRight}>
+        {title && titleAside && <div className={styles.stripAside}>{titleAside}</div>}
+        <div className={styles.end}>
+          {search && <div className={styles.search}>{search}</div>}
+          {notice}
+          {controls}
+        </div>
       </div>
     </div>
   ) : (
@@ -173,7 +178,7 @@ function TopTabs({
   useEffect(() => {
     listRef.current
       ?.querySelector<HTMLElement>(`[data-value="${CSS.escape(current)}"]`)
-      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
   }, [current])
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {

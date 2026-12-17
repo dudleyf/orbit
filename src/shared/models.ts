@@ -233,6 +233,21 @@ export function otherModelRoute(model: ModelInfo): ModelInfo | undefined {
   return other?.retired ? undefined : other
 }
 
+/**
+ * Picker defaults for Claude models offered through Antigravity. Explicit choices always win.
+ */
+export function effectiveModelVisibility(overrides: Record<string, boolean>, claudeUnavailable: boolean, geminiUnavailable: boolean, geminiDefault?: string) {
+  if (geminiUnavailable || (!claudeUnavailable && !geminiDefault)) return overrides
+  const savedGeminiModel = findModel(geminiDefault, 'gemini')
+  const defaults = providerCatalog('gemini').flatMap((model): [string, true][] => {
+    const key = modelKey(model.id, 'gemini')
+    if (key === model.id || model.retired || overrides[key] !== undefined || overrides[model.id] === false) return []
+    // An old saved Gemini default names its route via agent.preferred. With no usable Claude CLI, offer current cloud models.
+    return model === savedGeminiModel || (claudeUnavailable && model.current !== false) ? [[key, true]] : []
+  })
+  return defaults.length ? { ...overrides, ...Object.fromEntries(defaults) } : overrides
+}
+
 /** Whether the model shows in pickers. Claude Code is the default when both CLIs offer the same model. */
 export function modelShown(model: ModelInfo, shown: Record<string, boolean>): boolean {
   if (model.retired) return false
@@ -391,6 +406,15 @@ export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentC
     ? defaultEffort(model.id, model.provider)
     : allowedEffort(model.id, carrying, model.provider)
   return { provider: model.provider, model: model.id, effort, fast: fast && model.fast === true }
+}
+
+/** Resolve a model offered through two CLIs the same way on Home and the phone. */
+export function visibleChoice(choice: AgentChoice, shown: Record<string, boolean>, available: (provider: Provider) => boolean): AgentChoice {
+  const model = findModel(choice.model, choice.provider)
+  const other = model && otherModelRoute(model)
+  return model && other && !modelShown(model, shown) && modelShown(other, shown) && available(other.provider)
+    ? choiceForModel(other.id, choice.fast, choice, other.provider)
+    : choice
 }
 
 /**

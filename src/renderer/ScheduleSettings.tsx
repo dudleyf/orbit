@@ -4,9 +4,10 @@ import { DAY_SHORT, defaultSchedule, isTime, minutesOf, parseSchedule, SCHEDULE_
 import type { WeekHours, WorkSchedule } from '../shared/schedule'
 import type { OrbitBridge } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
+import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { useSettingsChoice } from './state/useSettingsChoice'
-import { formatRatio, hoursSummary } from './usage/format'
+import { coverage, hoursSummary } from './usage/format'
 import { useWeekHours } from './usage/useWeekHours'
 
 type Settings = OrbitBridge['settings']
@@ -29,9 +30,6 @@ const timesProblem = (start: string, end: string) => {
   return minutesOf(end) > minutesOf(start) ? null : 'End must be after start'
 }
 
-/** This week's hours as one line: "Agents 61h · You 24h · 2.5x", the ratio "n/a" before any scheduled time passed. */
-const hoursLine = (h: WeekHours) => `${hoursSummary(h)} · ${formatRatio(h.ratio)}`
-
 /** A row of day buttons, Sun to Sat, each pressed while its day is on; a press turns it on or off (the days kept in order). */
 export function DayToggles({ label, days, onChange }: { label: string; days: readonly number[]; onChange(days: number[]): void }) {
   const toggle = (day: number) => onChange(days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b))
@@ -49,13 +47,22 @@ export function DayToggles({ label, days, onChange }: { label: string; days: rea
   )
 }
 
-/**
- * The Schedule section of Settings: the days and hours Chad works, in a timezone (the system's unless he picks one),
- * stored as JSON under `schedule`. It is the human side of the agents-to-you hours ratio, shown under it for this week.
- * Each change is saved at once, except a start and end that do not make a day (the end not after the start), which
- * stay on screen with why until fixed. The hours come from the WeekHoursProvider, which reads them again whenever the
- * schedule is saved.
- */
+function AgentHours({ hours }: { hours: WeekHours }) {
+  const { periods, totals, detail } = hoursSummary(hours)
+  return (
+    <>
+      <div className={styles.row}>
+        <Text variant="body-emphasis-sm">Agent hours</Text>
+        <Text variant="body-sm" tone="primary" role="status">{periods}</Text>
+      </div>
+      <Text variant="body-sm" tone="secondary">{totals}{detail && ` · ${detail}`}</Text>
+      <Text variant="body-sm" tone="secondary">
+        Each ratio divides active agent hours by 40. Both periods include nights and weekends. The schedule above applies to shifts. {coverage}
+      </Text>
+    </>
+  )
+}
+
 export function ScheduleSettings({ settings }: { settings: Settings }) {
   const { value: saved, write, error } = useSettingsChoice(settings, defaultSchedule(SYSTEM_TZ), readSchedule)
   // Times being edited that cannot be saved yet; null when what shows is what is saved.
@@ -79,16 +86,10 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
 
   return (
     <div role="group" aria-label="Schedule" className={styles.group}>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Work days
-        </Text>
+      <SettingRow label="Work days" hint="Night shift can start new items until your next workday begins. If you select no days, the cutoff is 12 hours after the scheduled or manual start.">
         <DayToggles label="Work days" days={saved.days} onChange={(days) => save({ ...saved, days })} />
-      </div>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Hours
-        </Text>
+      </SettingRow>
+      <SettingRow label="Hours" hint="Enter a start and end on the same day.">
         <div className={styles.times}>
           <Input type="time" aria-label="Start" className={styles.time} value={times.start} onChange={(e) => setTime('start', e.target.value)} />
           <Text variant="body-sm" tone="tertiary">
@@ -96,12 +97,9 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
           </Text>
           <Input type="time" aria-label="End" className={styles.time} value={times.end} onChange={(e) => setTime('end', e.target.value)} />
         </div>
-      </div>
+      </SettingRow>
       {problem && <SettingsError error={problem} />}
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Time zone
-        </Text>
+      <SettingRow label="Time zone" hint="Applies to both work hours and Night shift.">
         <DropdownSelect
           name="Time zone"
           options={zoneOptions(saved.timeZone)}
@@ -110,15 +108,8 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
           size="xs"
           hierarchy="secondary"
         />
-      </div>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          This week
-        </Text>
-        <Text variant="body-sm" tone="primary" role="status">
-          {week ? hoursLine(week) : ''}
-        </Text>
-      </div>
+      </SettingRow>
+      {week && <AgentHours hours={week} />}
       {error && <SettingsError error={error} />}
     </div>
   )

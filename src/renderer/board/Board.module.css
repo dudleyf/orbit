@@ -55,6 +55,20 @@
   margin-left: auto;
 }
 
+/* Every board head is as tall as a small button, so the one holding an action (Previous work's collapse, the host
+   filter) is no taller than the rest and every column's hairline is level; the action stays inside the board's scroll
+   box, which clips anything over its top. A narrow column shortens its name rather than widening past its track. */
+.board .columnHead {
+  min-height: var(--size-height-standard-sm);
+}
+
+.board .columnHead h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .column {
   display: flex;
   flex-direction: column;
@@ -141,9 +155,12 @@
   border-radius: var(--border-radius-2xs);
 }
 
-/* Every card's title is one line; the full text is its tooltip. */
+/* Every card's title is one line; the full text is its tooltip. It never outgrows the button or row holding it: in a
+   column-flex button (.open) a block child is sized at its full text width, not the button's, and pushed the column's
+   track (and the board's scroll) wider. */
 .titleLine {
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -241,6 +258,20 @@
 }
 
 /* "Waiting on you in X": X is a link to the session the card waits on. */
+.signal {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  max-width: 100%;
+  color: var(--text-link);
+}
+
+.open:hover .signal {
+  text-decoration: underline;
+}
+
 .waitingLink {
   color: var(--text-link);
 }
@@ -256,7 +287,6 @@
   opacity: 1;
 }
 
-/* A card's foot line: one run of text that wraps at spaces, inline parts (the git chip) flowing with its words. */
 .references {
   display: inline-flex;
   flex: none;
@@ -265,9 +295,13 @@
   white-space: nowrap;
 }
 
+/* A card's foot line: one run of text that wraps at spaces, inline parts (the git chip) flowing with its words. Its
+   width is what the chip and the icons leave, never less than a few characters: a card too narrow for that wraps the
+   foot (the icons drop below) instead of letting the words run under the icons. */
 .meta {
   display: block;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 10ch;
   overflow-wrap: anywhere;
 }
 
@@ -302,7 +336,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--gap-xs) var(--gap-md);
+  gap: var(--gap-sm) var(--gap-md);
   min-width: 0;
 }
 
@@ -348,11 +382,15 @@
   flex-shrink: 0;
 }
 
-/* A board drawn without the shell's host filter (used on its own): the filter at its top right. */
-.toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: calc(-1 * var(--padding-xl));
+.approval {
+  display: grid;
+  justify-items: start;
+  gap: var(--gap-xs);
+}
+
+.approveButton.approveButton:not(:disabled) {
+  --border-interactive-secondary-hover: var(--fg-system-warning);
+  color: var(--fg-system-warning);
 }
 
 .hostFilter {

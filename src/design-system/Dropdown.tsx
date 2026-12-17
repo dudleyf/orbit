@@ -11,6 +11,8 @@ export type DropdownSize = 'xs' | 'sm'
 export interface DropdownProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
   /** The visible text: what is chosen now. */
   label: string
+  /** Ellipsize a long label when the trigger has a constrained width. */
+  truncate?: boolean
   hierarchy?: DropdownHierarchy
   size?: DropdownSize
   /** A glyph before the label. */
@@ -22,13 +24,13 @@ export interface DropdownProps extends Omit<ButtonHTMLAttributes<HTMLButtonEleme
  * (`aria-expanded`). Native props and the ref go to the `<button>`.
  */
 export const Dropdown = forwardRef<HTMLButtonElement, DropdownProps>(function Dropdown(
-  { label, hierarchy = 'secondary', size = 'sm', icon, type = 'button', className, ...props },
+  { label, truncate, hierarchy = 'secondary', size = 'sm', icon, type = 'button', className, ...props },
   ref,
 ) {
   return (
     <button ref={ref} type={type} className={cx(styles.control, dropdownStyles.dropdown, className)} data-hierarchy={hierarchy} data-size={size} {...props}>
       {icon != null && <Icon icon={icon} size={size} className={styles.glyph} />}
-      <span className={dropdownStyles.label}>{label}</span>
+      <span className={cx(dropdownStyles.label, truncate && dropdownStyles.truncate)}>{label}</span>
       <Icon icon={<ChevronDown />} size={size} className={styles.glyph} />
     </button>
   )

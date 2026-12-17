@@ -1,3 +1,4 @@
+import { DELEGATION_OPENER } from '../shared/orbitContext'
 import { ATTACHMENTS_ONLY_PROMPTS } from './providers/claude/history'
 import { HISTORY_READ_TIMEOUT_MS } from './providers/types'
 import type { ProviderAdapter, ProviderHistory, ProviderHistoryTurn, StoredTurn } from './providers/types'
@@ -24,6 +25,9 @@ function sameMessage(recorded: string | null, sent: string): boolean {
   if (want === '') return ATTACHMENTS_ONLY_PROMPTS.has(recorded)
   if (!recorded.endsWith(ELLIPSIS)) return false
   const prefix = normalize(recorded.slice(0, -ELLIPSIS.length))
+  // A truncated Claude preview can end even inside the opening tag. Compare to the stored words first.
+  const tail = prefix.slice(want.length).trimStart()
+  if (prefix.startsWith(want) && tail && normalize(DELEGATION_OPENER).startsWith(tail)) return true
   return prefix.length > 0 && want.startsWith(prefix)
 }
 

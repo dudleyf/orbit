@@ -1,3 +1,5 @@
+import { setSetting } from './store/settings'
+import { delegationRunKey, isDelegationStrategy } from '../shared/delegation'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
@@ -23,7 +25,7 @@ import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
-import { acceptMessage, discardAttachments, isRecorded, savedBytes, savedIds, sendOrDiscard } from './attachments'
+import { acceptMessage, discardAttachments, isRecorded, markRecorded, savedBytes, savedIds, sendOrDiscard } from './attachments'
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
@@ -34,7 +36,7 @@ import { costField, fileOutsideSession, gitField, openWays, runOpenWays, runStep
 import { folderFields, workFolderField } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
-import { WriterHeldError } from './providers/types'
+import { WriterHeldError, type DeliveryGuard } from './providers/types'
 import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
 import { afterCommit, iso } from './store/db'
@@ -51,6 +53,7 @@ import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
 import { assertFolder, isFolder, QUITTING, type RunSupervisor } from './supervisor'
+import { CODEX_MOVED, CODEX_WAITING, UnconfirmedTerminalSend, type SharedCodex } from './providers/codex/sharedTerminal'
 import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
@@ -60,7 +63,8 @@ export interface SessionsDeps {
   pluginApprovalRevision?: string
   pluginCurrent?: () => boolean
   db: DatabaseSync
-  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
+  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> &
+    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
   sources: SessionSource[]
   /** The home folder, for folders shown from ~. */
   home: string
@@ -70,6 +74,8 @@ export interface SessionsDeps {
   held?: HeldReplies
   /** Live Claude sessions (desktop or terminal); without it, liveness is unknown and no Claude outside session is written. */
   live?: LiveSessions
+  codexTerminal?: SharedCodex
+  codexResume?: (threadId: string) => Promise<string | null>
   /**
    * Queues a reply on a Codex thread another process (the Codex app) holds, and wakes that app to run it
    * (thread/queue/add, then codex://threads/wake). Without it, such a reply is refused with CODEX_WRITER_HELD.
@@ -89,11 +95,12 @@ export interface SessionsDeps {
   /** Records a guarded folder root a thread Chad opened got into (FolderGrants.grant); without it, none is. */
   grantFolder?: (root: string) => void
   /** The thread view showing session `key` should read it again (a folder check answered after the load did). */
-  threadChanged?: (key: string) => void
+  threadChanged?: (key: string, filed?: { movedTo: SessionRef; replyError: string }) => void
   /** What waits for a run Orbit drives behind a slash command (RunSupervisor.heldFor); without it, none shows. */
   waitingFor?: (runId: string) => HeldReply[]
   /** Whether a provider can take a held reply now (not hidden, not missing); without it, every one can. */
   providerShown?: (provider: Provider) => boolean
+  routerAvailable?: () => boolean
   /** The ChatGPT dot while it is ready: its room and name. Without it, or null, a session with the dot is refused. */
   dot?: () => { roomId: string; name: string } | null
   /** The board's layout changed (the dot's new run pinned): the windows read it again. */
@@ -102,11 +109,13 @@ export interface SessionsDeps {
 
 /** What replying needs to know about live Claude sessions, and how a reply reaches one. */
 export interface LiveSessions {
+  /** Last registry reading, for display only. Opening the terminal checks again. */
+  backgroundJob?(nativeRef: string): string | undefined
   /**
    * Fresh: null when Orbit cannot read whether a live process holds the session; false when none does; else the way
    * into the process that does, from the same reading (resolving once its record shows the turn).
    */
-  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ deliver(message: UserMessage): Promise<{ seen: Promise<boolean> }> } | false | null>
+  holderNow(nativeRef: string, desktopSessionId: string | null): Promise<{ jobId?: string | undefined; deliver(message: UserMessage): Promise<{ seen: Promise<boolean> }> } | false | null>
 }
 
 /** What a reply says when the Codex app holds the thread: its app-server refuses a second writer. */
@@ -125,7 +134,22 @@ export const openThere = (where: StartedIn): string =>
 export const LIVENESS_UNKNOWN = 'Orbit cannot tell whether this Claude session is open elsewhere, so it sends nothing'
 
 /** What the composer notes while a live process holds a Claude session: the reply goes into it, from Orbit. */
-export const liveNote = (where: StartedIn): string => `Sends into the session open in ${OUTSIDE_PLACE[where]}, as a message from Orbit`
+export const liveNote = (where: StartedIn): string =>
+  where === 'terminal'
+    ? 'Claude sees these replies as messages from another session. Give approvals in the terminal.'
+    : `Sends into the session open in ${OUTSIDE_PLACE[where]}, as a message from Orbit`
+
+const SHARED_PROMPT = 'Use the shared Claude terminal to reply directly.'
+
+/** A live terminal needs a different command from an idle session. Resuming alongside a foreground CLI risks two writers. */
+function threadReply(deps: SessionsDeps, session: ExternalSession | null, resumeCommand: string | null, reply: ReplyMode, key: string): Pick<SessionThread, 'resumeCommand' | 'reply' | 'claudeTerminal'> {
+  const result = { resumeCommand, reply: withDeliveryNote(reply, deps.deliveries?.note(key)) }
+  if (!session || !heldLive(session)) return result
+  const job = deps.live?.backgroundJob?.(session.nativeRef)
+  if (job) return { claudeTerminal: 'shared', resumeCommand: `claude attach ${job}`, reply: { mode: 'blocked', message: SHARED_PROMPT } }
+  if (whereStarted(session) !== 'terminal') return result
+  return { ...result, claudeTerminal: 'relay', resumeCommand: resumeCommand && `${resumeCommand} --bg` }
+}
 
 /** The thread view's note while a reply sent into a live session has not shown in its record yet. */
 export const SENT_WAITING = 'Sent into the session; waiting for it to pick it up'
@@ -270,6 +294,11 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
   const permissionProfile = s['permissionProfile']
   if (!isPermissionProfile(permissionProfile)) throw new Error('Invalid permission profile')
   const out: ReturnType<typeof parseNewSession> = { provider, model: model.id, effort, fast, folder, permissionProfile, text: s['text'], images: s['images'] }
+  if (s.delegation !== undefined) {
+    if (!isDelegationStrategy(s.delegation)) throw new Error('Invalid delegation strategy')
+    out.delegation = s.delegation
+  }
+  if (s.agentInterview === true) out.agentInterview = true
   const command = pickedCommand(s['command'])
   if (command) out.command = command
   if (s['extraFolders'] !== undefined) out.extraFolders = folderList(s['extraFolders'])
@@ -296,10 +325,16 @@ export async function startSession(
   typed: TypedMessage = async (_target, message) => message,
   /** Told the run's row exists (written, its CLI not yet started); nothing is when the start refuses before that. */
   onCreated?: (run: Run) => void,
-  /** Prepared by main after checking the latest Linear issue. Never read from renderer input. */
-  reference?: string,
+  { workerSignal, beforeFirstWrite, reference }: {
+    workerSignal?: AbortSignal
+    beforeFirstWrite?: () => void
+    /** Prepared by main after checking the latest Linear issue. Never read from renderer input. */
+    reference?: string
+  } = {},
 ): Promise<Run> {
   const s = parseNewSession(input)
+  if (s.agentInterview && (s.parent || s.command || PROVIDER_TRAITS[s.provider].oneConversation))
+    throw new Error('Start an agent interview in a new session without a command.')
   if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
   const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
@@ -311,7 +346,9 @@ export async function startSession(
     // A first message prepared around Chad's words is Orbit's, never a command, but the `/name` words
     // in his words are his (read now, before the context joins them). A Scratch session's commands are any scratch
     // folder's, so they are checked before its folder is made.
-    const first = context !== undefined ? mentioned(message) : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    const first = s.agentInterview || context !== undefined
+      ? mentioned(message)
+      : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
     try {
       return await deps.supervisor.startRun(s.provider, first, {
@@ -323,8 +360,12 @@ export async function startSession(
         extraFolders: s.extraFolders,
         ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
+        ...(s.agentInterview && { firstMessage: joinParagraphs(message.text, INTERVIEW) }),
         ...(context !== undefined ? { firstMessage: joinParagraphs(message.text, context) } : {}),
+        workerSignal,
+        ...(beforeFirstWrite && { beforeFirstWrite }),
         onCreated: (run) => {
+          if (s.delegation && !parent) setSetting(deps.db, delegationRunKey(run.id), s.delegation)
           onCreated?.(run)
           // A committed run keeps its files even if its acknowledgement never gets back.
           afterCommit(deps.db, () => { created = true })
@@ -335,8 +376,19 @@ export async function startSession(
       if (scratch && !created) rmSync(scratch, { recursive: true, force: true })
       throw err
     }
-  }, () => created)
+  }, (err) => created || isRecorded(err))
 }
+
+// Append the interview instructions only on the first turn. The provider transcripts hide Orbit context.
+const INTERVIEW = [
+  '<orbit_context>',
+  'Orbit agent interview. The message and attachments describe the agent to design. Do not perform that work.',
+  'Interview me one question at a time. Ask about one missing decision per turn, in plain chat. Skip anything I already answered.',
+  'Clarify what should trigger the agent, what it may read, how to decide, who gets the result and what needs approval. Do not assume a schedule, provider or access.',
+  'Show me a concise draft and ask before saving. Only after approval, save once with draft_agent. Use draft_pr_reviewer instead only for private read-only reviews of newly opened GitHub pull requests. Use no other tools during this interview.',
+  'Omit credentials, private examples, identifiers and chat history. If the save tool is unavailable, give me the draft here. Nothing is deployed.',
+  '</orbit_context>',
+].join('\n')
 
 /** What a session with the dot under another session says: the dot keeps its one conversation. */
 export const DOT_NO_PARENT = "Your dot keeps one conversation of its own; it can't start under another session"
@@ -384,7 +436,9 @@ async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNew
  */
 export function newScratchFolder(root = scratchRoot(), now = new Date()): string {
   const folder = join(root, `scratch-${todayLocal(now.getTime())}-${randomBytes(3).toString('hex')}`)
-  mkdirSync(folder, { recursive: true })
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  // Never reuse another session’s directory, even on a random-name collision.
+  mkdirSync(folder, { mode: 0o700 })
   return folder
 }
 
@@ -780,12 +834,18 @@ function holderElsewhere(
   deps: SessionsDeps,
   run: Run,
   filed = filedLive(deps.db, run),
+  own = ownOutsideSession(deps.db, { run }),
 ): { to: 'terminal' } | { to: 'waiting' } | Extract<ReplyRoute, { to: 'live' | 'codexApp' }> | null {
   if (deps.supervisor.terminalHolds?.(run.id)) return { to: 'terminal' }
-  const own = ownOutsideSession(deps.db, { run })
   if (own && deps.held?.waiting(own.id)) return { to: 'waiting' }
   const route = runRoute(run, Date.now(), filed, (ref) => deps.supervisor.appHolds?.(ref) ?? false)
   return route.to === 'live' || route.to === 'codexApp' ? route : null
+}
+
+/** Ownership for board snapshots with the corresponding session rows already loaded. */
+export function heldOnBoard(deps: SessionsDeps, run: Run, own: ExternalSession | null): boolean {
+  const filed = run.provider === 'claude' && !isActive(run.status) ? own : null
+  return holderElsewhere(deps, run, filed, own) !== null
 }
 
 /** Whether a reply on `route` goes to a process outside Orbit's (a live Claude one, or the Codex app). */
@@ -800,9 +860,10 @@ const goesElsewhere = (route: ReplyRoute): boolean => route.to === 'live' || rou
  * (not queued in the app, and marked not sent). Orbit's own process takes a session Orbit started whose liveness is
  * unknown, as replyToSession's would.
  */
-export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMessage): Promise<void> {
+export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMessage, beforeDelivery?: DeliveryGuard): Promise<void> {
   const filed = filedLive(deps.db, run)
   if (heldElsewhere(deps, run, filed)) throw new HeldElsewhereError()
+  if (run.provider === 'codex' && run.nativeRef && isObserved(run) && await deps.codexTerminal?.state(run.nativeRef)) throw new HeldElsewhereError()
   const route = runRoute(run, Date.now(), filed)
   if (route.to === 'blocked') throw new Error(route.reason)
   if (filed) {
@@ -811,13 +872,17 @@ export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMes
     if (holder === null && !(run.origin === 'orbit' && !isObserved(run))) throw new Error(LIVENESS_UNKNOWN)
   }
   try {
-    await deps.supervisor.continueRun(run.id, message)
+    await deps.supervisor.continueRun(run.id, message, beforeDelivery)
   } catch (err) {
     if (!(err instanceof WriterHeldError)) throw err
     // Recorded before the hold refused it, it goes no further (replyToSession would queue it in the app): the log says
     // that message was not sent, and a wait on it says so (deliverySince).
-    if (err.messageSeq !== undefined) appendEvent(deps.db, run.id, { type: 'delivery.uncertain', text: message.text, messageSeq: err.messageSeq })
-    throw new HeldElsewhereError()
+    if (err.messageSeq !== undefined) appendEvent(deps.db, run.id, {
+      type: 'delivery.uncertain', text: message.text, messageSeq: err.messageSeq,
+      ...(beforeDelivery?.requiresFreshInputs ? { resend: 'none' } : {}),
+    })
+    const held = new HeldElsewhereError()
+    throw err.messageSeq !== undefined || isRecorded(err) ? markRecorded(held) : held
   }
 }
 
@@ -852,6 +917,23 @@ async function deliverLive<T>(deps: SessionsDeps, what: string, fallback: string
   }
 }
 
+/** Before a send that bypasses normal live delivery, recheck the holder even if the thread still shows a composer. */
+async function checkSharedPrompt(deps: SessionsDeps, session: ExternalSession) {
+  const holder = await deps.live?.holderNow(session.nativeRef, session.desktopSessionId)
+  if (holder && holder.jobId) throw new Error(SHARED_PROMPT)
+  return holder
+}
+
+/** A retry goes through the supervisor, which would resume the CLI beside a live holder. Leave the delivery open. */
+export async function checkResend(deps: SessionsDeps, runId: string): Promise<void> {
+  const session = externalSessionOfRun(deps.db, runId)
+  if (session?.provider === 'codex' && await deps.codexTerminal?.state(session.nativeRef)) throw new Error(CODEX_MOVED)
+  if (session?.provider !== 'claude') return
+  const holder = await checkSharedPrompt(deps, session)
+  if (holder == null) throw new Error(LIVENESS_UNKNOWN)
+  if (holder) throw new Error(TERMINAL_HELD_ELSEWHERE)
+}
+
 /**
  * Before writing a Claude session's record: reads fresh whether a live process holds it (recorded, so the board and
  * thread view follow). Resolves to false when Orbit may write it; to true once the reply was delivered into the live
@@ -873,6 +955,7 @@ async function deliveredLive(
   // reading becomes unknown; any other session is known gone.
   setClaudeRunning(deps.db, [s.nativeRef], holder !== false ? true : drivenRun ? null : false)
   if (holder === false) return false
+  if (holder.jobId) throw new Error(SHARED_PROMPT)
   // Its inbox takes text, which would reach the model as typed: refused before posting, so the composer keeps it.
   if (message.command) throw new Error(commandRefusal({ to: 'live', where: whereStarted(s) }))
   // Refused only before it is posted; once posted it is sent, and its record confirms it in the background.
@@ -994,7 +1077,23 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
 const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
   recentUserMessages(db, runId, Number.MAX_SAFE_INTEGER)
     .reverse()
-    .map((m, i) => ({ kind: 'user', id: `sent-${i}`, text: m.text, at: iso(m.at), ...withFiles(m.files ?? []) }))
+    .map((m, i) => ({
+      kind: 'user',
+      id: `sent-${i}`,
+      text: i === 0 && m.text.endsWith(INTERVIEW) ? m.text.slice(0, -INTERVIEW.length).trimEnd() : m.text,
+      at: iso(m.at),
+      ...withFiles(m.files ?? []),
+    }))
+
+// The file watcher may read an outside reply before the history scan sees its turn.
+// A completion from an earlier scan cannot vouch for a newer or undated answer.
+function completedOutsideAnswer(record: ThreadRecord | null, lastTurn: string | null, activity: string | null): boolean {
+  // Codex's history time is rounded to seconds. Its rollout markers also distinguish turns within that second.
+  if (record?.answerComplete !== undefined) return record.answerComplete
+  if (lastTurn !== 'completed' || !activity) return false
+  const answer = record?.thread.items.findLast((item) => item.kind === 'assistant')
+  return !!answer?.at && Date.parse(answer.at) <= Date.parse(activity)
+}
 
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean): Promise<SessionThread> {
   const { db, home } = deps
@@ -1046,6 +1145,9 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     ...(await workFolderField(folder, at, home, access)),
     status,
     working,
+    answerComplete: isObserved(run)
+      ? completedOutsideAnswer(record, run.outside.lastTurn, run.outside.recordActivityAt)
+      : (run.status === 'idle' || run.status === 'completed') && record?.answerComplete !== false,
     ...(step ? { step } : {}),
     stoppable: traits.stoppable,
     shell: traits.shell,
@@ -1056,11 +1158,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     pending,
     approvals,
     opensIn: ways.url ? run.provider : null,
-    resumeCommand: ways.resume,
-    reply: withDeliveryNote(
-      runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)),
-      deps.deliveries?.note(key),
-    ),
+    ...threadReply(deps, working ? null : filed, ways.resume, runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)), key),
     // Replies held for the session it was filed from go first (sent from there, in order), then what waits in Orbit's run.
     held: [...(own ? (deps.held?.list(own.id) ?? []) : []), ...(deps.waitingFor?.(run.id) ?? [])],
     shells,
@@ -1093,7 +1191,10 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const resolved = resolveSession(deps.db, ref)
   const shellsKey = shellsKeyOf(deps.db, resolved)
   const shells = deps.shells?.list(shellsKey) ?? []
-  if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey, opened, probe)
+  if ('run' in resolved) {
+    const view = await runThread(deps, resolved.run, now, shells, shellsKey, opened, probe)
+    return probe ? withCodexTerminal(deps, view, resolved.run.nativeRef) : view
+  }
   const s = resolved.outside
   const at = workFolderOf(deps.db, s.provider, s.nativeRef, s.folder)
   const ways = openWays(deps.sources, s)
@@ -1102,7 +1203,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const approvals = deps.approvals?.forSession(s.provider, s.nativeRef) ?? []
   const { thread, queued } = queuedOf(record?.thread ?? null, takesQueued(s), () => deps.deliveries?.sentTo(sessionKey(ref)) ?? [])
   const status = outsideStatus(s, approvals.length > 0, now)
-  return {
+  const view: SessionThread = {
     ref,
     provider: s.provider,
     title: outsideTitle(s),
@@ -1112,6 +1213,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     ...(await workFolderField(s.folder, at, deps.home, access)),
     status,
     working: false,
+    answerComplete: completedOutsideAnswer(record, s.lastTurn, iso(s.recordActivityAt)),
     // While its header says Working (its record's last turn runs live, waiting on no one), the step its card shows.
     ...(s.step && status === WORKING ? { step: s.step } : {}),
     stoppable: PROVIDER_TRAITS[s.provider].stoppable,
@@ -1122,8 +1224,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     pending: [],
     approvals,
     opensIn: ways.url ? s.provider : null,
-    resumeCommand: ways.resume,
-    reply: withDeliveryNote(outsideReply(s, now), deps.deliveries?.note(sessionKey(ref))),
+    ...threadReply(deps, s, ways.resume, outsideReply(s, now), sessionKey(ref)),
     held: deps.held?.list(s.id) ?? [],
     shells,
     shellsKey,
@@ -1131,6 +1232,29 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     ...ticketsField(ticketsForSession(deps.db, s.provider, s.nativeRef)),
     ...costField(rowCost(costOfSession(deps.db, s.provider, s.nativeRef), s.provider, s.nativeRef)),
     ...gitField(at ? gitProgressOf(deps.db, at) : null),
+  }
+  return probe ? withCodexTerminal(deps, view, s.nativeRef) : view
+}
+
+/** Only a verified, loaded thread bypasses the quiet period. The working server remains the sole writer. */
+async function withCodexTerminal(deps: SessionsDeps, view: SessionThread, id: string | null): Promise<SessionThread> {
+  if (view.provider !== 'codex' || !id) return view
+  if (view.run && !isObserved(view.run)) {
+    const command = await deps.codexResume?.(id)
+    if (command) return { ...view, codexTerminal: 'orbit', resumeCommand: command }
+    if (view.working) return view
+  }
+  if (!view.resumeCommand) return view
+  const state = await deps.codexTerminal?.state(id)
+  if (!state) return view
+  const queued = [...view.queued, ...(deps.codexTerminal?.queued?.(id) ?? [])]
+  if (state === 'readonly') return { ...view, queued, resumeCommand: null, reply: { mode: 'blocked', message: CODEX_MOVED } }
+  const waiting = state === 'waiting'
+  return {
+    ...view, queued, codexTerminal: waiting ? 'waiting' : 'external',
+    ...(state === 'active' ? { answerComplete: false } : {}),
+    resumeCommand: `${view.resumeCommand} --remote unix://`,
+    reply: waiting ? { mode: 'blocked', message: CODEX_WAITING } : { mode: 'continue', message: state === 'active' ? 'Sends to your current Codex turn' : 'Shared with your Codex terminal' },
   }
 }
 
@@ -1265,7 +1389,7 @@ export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef): void {
  * RecordedReplyError once a run has recorded it, else before anything recorded it. A held reply is sent this way once
  * its session is quiet.
  */
-export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply: Reply): Promise<SessionRef> {
+export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply: Reply, liveCodex = false): Promise<SessionRef> {
   const resolved = resolveSession(deps.db, ref)
   // The outside session a reply may be held for: this one, or the one this run was filed from.
   const own = ownOutsideSession(deps.db, resolved)
@@ -1286,6 +1410,26 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
   const message: UserMessage = command
     ? { text: reply.text, images: reply.images, ...withCommand(reply) }
     : { text: withShellContext([...heldShells, ...(reply.shells ?? [])], reply.text), images: reply.images, ...withCommand(reply) }
+  // Only human replies enter the terminal. Agent sends continue through sendInOrbit. A detached live
+  // composer must never silently start a replacement session, or retry an uncertain post via another route.
+  const target = 'run' in resolved ? resolved.run : resolved.outside
+  const observed = 'outside' in resolved || isObserved(resolved.run)
+  if (target.provider === 'codex' && target.nativeRef && (observed || liveCodex) && deps.codexTerminal) {
+    if (own && deps.held?.waiting(own.id)) {
+      if (liveCodex) throw new Error('An earlier reply is waiting. Let it finish before sending another.')
+    } else {
+      try {
+        if (await deps.codexTerminal.send(target.nativeRef, message)) {
+          if (own) deps.held?.clear(own.id)
+          return ref
+        }
+      } catch (err) {
+        if (err instanceof UnconfirmedTerminalSend) throw new RecordedReplyError(err.message)
+        throw err
+      }
+    }
+  }
+  if (liveCodex) throw new Error(CODEX_MOVED)
   // A reply replaces the one held for the session; a command's keeps its shell output for the next message.
   const clearHeld = (id: string) => {
     keepShells(deps.held?.get(id)?.shells)
@@ -1296,18 +1440,24 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
   // Replies already waiting for the session (or the one it was filed from) go first: this one waits behind them, in the
   // order typed, each keeping its own shell output, and the check that sends them runs now. Only a first one that
   // failed is replaced (Chad is trying again).
-  const queueBehind = (id: string): SessionRef => {
-    deps.held!.hold(id, toHold)
-    void deps.held!.sendDue()
+  if (own && deps.held?.waiting(own.id)) {
+    if ('outside' in resolved) {
+      const mode = outsideReply(own, (deps.now ?? Date.now)())
+      if (mode.mode === 'blocked') throw new Error(mode.message)
+    }
+    // A stale composer must keep its draft even when a previous reply is queued.
+    if (own.provider === 'claude') await checkSharedPrompt(deps, own)
+    deps.held.hold(own.id, toHold)
+    void deps.held.sendDue()
     return ref
   }
   if ('run' in resolved) {
     const run = resolved.run
-    if (own && deps.held?.waiting(own.id)) return queueBehind(own.id)
     // A turn Orbit runs in it now: the supervisor owns that process. Otherwise another live process holding it (the
     // registry never counts Orbit's own children, running or just stopped) takes the reply; Orbit's idle child never
     // writes beside it.
     const filed = filedLive(deps.db, run)
+    if (!filed && own?.provider === 'claude' && isObserved(run)) await checkSharedPrompt(deps, own)
     // Once the reply is sent (or recorded before a refusal), the held reply's commands went with it.
     const carriedHeld = () => {
       if (heldShells.length) deps.held?.dropShells(own!.id)
@@ -1322,12 +1472,6 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
     }
   }
   let s = resolved.outside
-  if (deps.held?.waiting(s.id)) {
-    // A record Orbit cannot read is refused now, not held to fail later.
-    const mode = outsideReply(s, (deps.now ?? Date.now)())
-    if (mode.mode === 'blocked') throw new Error(mode.message)
-    return queueBehind(s.id)
-  }
   if (s.provider === 'claude') {
     if (await deliveredLive(deps, s, message, ref)) {
       clearHeld(s.id)
@@ -1343,13 +1487,17 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
     return ref
   }
   clearHeld(s.id)
+  let filed: SessionRef | undefined
   try {
     const run = await fileOutsideSession(deps.db, s.id, {
       readHistory: (provider, nativeRef) => deps.supervisor.readHistory(provider, nativeRef),
       ...(deps.log ? { log: deps.log } : {}),
     })
+    filed = { type: 'run', id: run.id }
     return await continueAndMap(deps, run.id, message)
   } catch (err) {
+    // Filing committed even if delivery failed. The success path already follows the returned run.
+    if (filed) deps.threadChanged?.(sessionKey(ref), { movedTo: filed, replyError: errorMessage(err) })
     // Refused before the session recorded it: the held reply's commands wait for the next message instead.
     if (!(err instanceof RecordedReplyError)) deps.shells?.restore(sessionKey({ type: 'outside', id: s.id }), heldShells)
     throw err
@@ -1433,7 +1581,19 @@ export class HeldReplies {
 
   /** What waits for the session, each entry its own (a failed one with why), in the order they go. */
   list(id: string): HeldReply[] {
-    return this.queue(id).map(shownReply)
+    return this.queue(id).map((entry) => ({
+      ...shownReply(entry),
+      ...(entry.error === SHARED_PROMPT && entry.row !== null ? { failedId: entry.row } : {}),
+    }))
+  }
+
+  /** After replying in Claude, discard just that failed reply, never a newer one. */
+  dismiss(id: string, row: number): void {
+    const first = this.queue(id)[0]
+    if (first?.row !== row || first.error !== SHARED_PROMPT) return
+    this.drop(id, first)
+    this.broadcast({ kind: 'sessions' })
+    this.tick()
   }
 
   /** Whether a reply waits for the session to send it, or is being sent (not counting one that failed). */
@@ -1542,6 +1702,7 @@ export class HeldReplies {
           const recorded = err instanceof RecordedReplyError ? { message: { ...reply.message, shells: [], recorded: true as const } } : {}
           outbox.update(reply, { error: errorMessage(err), ...recorded })
           this.broadcast({ kind: 'thread', key })
+          if (s.runId) this.broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: s.runId }) })
           ;(deps.log ?? console.warn)(`[orbit] held reply to session ${id} failed: ${errorMessage(err)}`)
         } finally {
           sending.done()

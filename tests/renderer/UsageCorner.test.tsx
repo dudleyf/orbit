@@ -172,6 +172,18 @@ describe('UsageCorner', () => {
 })
 
 describe('UsageCorner in the shell', () => {
+  it('leads with the hours ratio before Claude and keeps it when Claude is hidden', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), usage: THREE, settings: { 'agent.preferred': 'codex' } })
+    render(<App bridge={bridge} />)
+    await pollUntil(() => expect(items()).toHaveLength(4))
+    expect(items()[0]).toHaveAccessibleName(/^Last 7 days .*Previous 7 days/)
+    expect(items()[1]).toHaveAccessibleName(/^Claude:/)
+    await act(() => bridge.settings.set(HIDDEN_KEY, '["claude"]'))
+    await pollUntil(() => expect(items()).toHaveLength(3))
+    expect(items()[0]).toHaveAccessibleName(/^Last 7 days .*Previous 7 days/)
+    expect(items()[1]).toHaveAccessibleName(/^ChatGPT:/)
+  })
+
   it('sits in the content area after the view, and is gone while Settings covers it', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude' } })} />)
     await screen.findByRole('region', { name: 'Needs you' })

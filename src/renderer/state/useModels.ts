@@ -1,6 +1,6 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { findModel, modelKey, MODELS_SHOWN_KEY, parseShown, providerCatalog, setDiscovered, withModelShown } from '../../shared/models'
+import { effectiveModelVisibility, MODELS_SHOWN_KEY, parseShown, setDiscovered, withModelShown } from '../../shared/models'
 import { foundMissing } from '../../shared/agents'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
 import { useBridgeRead } from './useBridgeRead'
@@ -96,15 +96,7 @@ export function ModelsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
   const shown = useMemo(() => {
     const base = written && (!stored || stored.seq <= written.after) ? written.shown : (stored?.shown ?? NO_OVERRIDES)
     const overrides = picks.reduce((all, p) => withModelShown(all, p.id, p.on), base)
-    if (geminiUnavailable || (!claudeUnavailable && !geminiDefault)) return overrides
-    const savedGeminiModel = findModel(geminiDefault, 'gemini')
-    const defaults = providerCatalog('gemini').flatMap((model): [string, true][] => {
-      const key = modelKey(model.id, 'gemini')
-      if (key === model.id || model.retired || overrides[key] !== undefined || overrides[model.id] === false) return []
-      // An old saved Gemini default names its route via agent.preferred. With no usable Claude CLI, offer current cloud models.
-      return model === savedGeminiModel || (claudeUnavailable && model.current !== false) ? [[key, true]] : []
-    })
-    return defaults.length ? { ...overrides, ...Object.fromEntries(defaults) } : overrides
+    return effectiveModelVisibility(overrides, claudeUnavailable, geminiUnavailable, geminiDefault)
   // version stands for the catalog read by providerCatalog and findModel.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picks, stored, written, claudeUnavailable, geminiUnavailable, geminiDefault, version])

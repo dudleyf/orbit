@@ -2,7 +2,7 @@ import { ClaudeHousekeeper, type ClaudeHousekeeperDeps } from './claude'
 import { CodexHousekeeper, type CodexHousekeeperDeps } from './codex'
 import { usesConnectors } from './connectors'
 import { GeminiHousekeeper, type GeminiHousekeeperDeps } from './gemini'
-import { ConnectorsUnavailableError, type Housekeeper, type HousekeepingBackend } from './types'
+import { ConnectorsUnavailableError, HOUSEKEEPING_MODELS, type Housekeeper, type HousekeepingBackend } from './types'
 
 export type { Housekeeper, HousekeepingBackend, HousekeepingResult, HousekeepingTask } from './types'
 export { ConnectorsUnavailableError } from './types'
@@ -29,6 +29,7 @@ export function createHousekeeper(
   const own = backend === 'claude' ? claude : backend === 'codex' ? new CodexHousekeeper(deps.codex) : new GeminiHousekeeper(deps.gemini)
   const claudeInstalled = deps.claudeInstalled ?? (() => true)
   return {
+    modelFor: (task) => HOUSEKEEPING_MODELS[usesConnectors(task) ? 'claude' : backend],
     run: (task, input) => {
       if (!usesConnectors(task)) return own.run(task, input)
       return claudeInstalled() ? claude.run(task, input) : Promise.reject(new ConnectorsUnavailableError(task))

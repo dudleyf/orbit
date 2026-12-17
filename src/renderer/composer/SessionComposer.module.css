@@ -49,6 +49,31 @@
   color: var(--fg-placeholder);
 }
 
+/* Keep the editable surface and its first line in place as the suggestion disappears. */
+.suggestion {
+  position: absolute;
+  inset: var(--padding-md) var(--padding-md) auto;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  height: calc(var(--type-body-md-line-height) + 2 * var(--padding-xs));
+  padding-left: var(--padding-xs);
+  pointer-events: none;
+}
+
+.suggestion > span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--fg-placeholder);
+  font-size: var(--type-body-md-size);
+}
+
+.suggestion > button {
+  pointer-events: auto;
+}
+
 .row {
   display: flex;
   /* The right end stays on the first line when the controls before it wrap onto more. */
@@ -64,15 +89,27 @@
   flex-wrap: wrap;
 }
 
-/* A reply's session cost and the week's agents-to-you hours ratio, together just before the mic and Send. */
-.end {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-xs);
+/* Keep the whole square for an icon. Labelled pickers get the same inset on both sides. */
+.row button[data-icon-only][data-size='sm'] {
+  padding: 0;
 }
 
-/* Quiet words (CostChip and RatioChip set their type and tone), like a reply's fixed model and folder. */
-.ratio,
+.pickers button[aria-haspopup][data-hierarchy='ghost']:not([data-icon-only]) {
+  padding-inline: var(--padding-sm);
+}
+
+/* Reserve just enough for a folder before wrapping the row, then let its name use all the spare room.
+   The full path stays on the trigger. Only its label shrinks, never the icon or menu. */
+.pickers > .folder {
+  flex: 1 1 128px;
+  max-width: max-content;
+  min-width: 0;
+}
+
+.folder > button {
+  max-width: 100%;
+}
+
 .cost {
   padding: 0 var(--padding-xs);
   font-variant-numeric: tabular-nums;
@@ -80,6 +117,9 @@
 }
 
 .fact {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0 var(--padding-xs);
   white-space: nowrap;
 }
@@ -88,12 +128,6 @@
    box of its own; the name, then its remove. */
 .chips {
   display: contents;
-}
-
-/* A chip right after the `+` (Tasks' box, which has no pickers between) sits as far from it as a picker's words do
-   (a ghost button's own padding), so the `+`'s focus ring never overlaps its border. */
-.pickers > :first-child + .chips > :first-child {
-  margin-left: var(--padding-lg);
 }
 
 /* A chip's name: long ones end in an ellipsis (its title has the whole path). */
@@ -106,8 +140,27 @@
   border-radius: var(--border-radius-rounded);
 }
 
+.endVoice {
+  --bg-interactive-ghost-hover: transparent;
+}
+
 .line {
   padding: 0 var(--padding-md);
+}
+
+.voice {
+  margin: 0 var(--padding-md) var(--padding-xs);
+  padding-left: var(--padding-md);
+  border-left: 2px solid var(--text-link);
+  overflow-wrap: anywhere;
+}
+
+.caption {
+  position: relative;
+  margin-top: var(--padding-xs);
+  max-height: min(5lh, 20vh);
+  overflow-y: auto;
+  white-space: pre-wrap;
 }
 
 /* What a child session starts under, and Cancel, above the box; lined up with the lines under it. */
@@ -122,7 +175,7 @@
   min-width: 200px;
 }
 
-/* The row's right end: cost and ratio, the mic and Send (or Stop), side by side on one line. */
+/* The row's right end: cost, the mic and Send (or Stop), side by side on one line. */
 .actions {
   flex: none;
 }
@@ -136,10 +189,25 @@
   --border-interactive-secondary-enabled: var(--text-link);
 }
 
+/* Match the open dropdown next to an icon-only menu. */
+.row [data-icon-only][data-hierarchy='ghost'][aria-expanded='true']:not(:disabled) {
+  background: var(--bg-interactive-ghost-focus);
+}
+
 /* Send's hover leans toward the theme's text (lighter on a dark theme, darker on a light one), so its glyph only gains
    contrast. */
 .actions [data-hierarchy='primary'] {
   --bg-interactive-primary-enabled: var(--text-link);
   --bg-interactive-primary-hover: color-mix(in srgb, var(--text-link) 80%, var(--fg-primary));
   --fg-inverse-primary: var(--bg-elevation-1);
+}
+
+.delegationMenu {
+  width: 336px;
+}
+
+.delegationChoice {
+  display: flex;
+  flex-direction: column;
+  white-space: normal;
 }

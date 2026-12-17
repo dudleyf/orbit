@@ -188,6 +188,31 @@ describe('the priced costs kept between reads', () => {
     expect(usdOf()).toBe(0)
   })
 
+  it('refreshes changed sessions together without changing a published snapshot or repricing other sessions', () => {
+    used('claude', OWN, [bucket(PRICED, { output: 100 })])
+    used('codex', OWN, [bucket(UNPRICED, { input: 10 })])
+    const before = costsBySession(db)
+    const key = `claude:${REF}`
+    const old = before.get(key)!
+    used('claude', OWN, [bucket(PRICED, { output: 100 })])
+    setScan(db, 'usage_scans', 'claude', REF, AGENT, 0, 0)
+    setScan(db, 'usage_scans', 'gemini', REF, OWN, 0, NOW)
+    const sibling = costOfSession(db, 'codex', REF)
+    expect(sibling.get(`codex:${REF}`)).toBe(before.get(`codex:${REF}`))
+    expect(sibling.has(key)).toBe(false)
+    const fresh = costOfSession(db, 'claude', REF).get(key)
+    expect(fresh).toMatchObject({ usd: old.usd * 2, partial: true })
+    const after = costsBySession(db)
+    expect(after.get(key)).toEqual(fresh)
+    expect(after.get(`codex:${REF}`)).toBe(before.get(`codex:${REF}`))
+    expect(after.get(`gemini:${REF}`)).toMatchObject({ usd: 0, partial: false })
+    expect(before.get(key)).toMatchObject({ usd: fresh!.usd / 2, partial: false })
+    expect(before.size).toBe(2)
+    forgetScans(db, 'usage_scans', 'claude', REF, [])
+    expect(costsBySession(db).has(key)).toBe(false)
+    expect(after.get(key)).toEqual(fresh)
+  })
+
   it('are kept when a pass stamps a scan again with nothing new, and priced again when the scan moves', () => {
     const scan = (path: string, scannedTo: number, at: number, lastKey: string) => setScan(db, 'usage_scans', 'claude', REF, path, scannedTo, at, { lastKey })
     used('claude', OWN, [bucket(PRICED, { output: 1_000 })])

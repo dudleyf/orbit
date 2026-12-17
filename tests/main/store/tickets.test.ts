@@ -11,7 +11,7 @@ import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { markDismissed, upsertExternalSession } from '../../../src/main/store/external'
 import { forgetScans, keepScans, scanCandidates, scansOf, setScan } from '../../../src/main/store/scans'
-import { applyTicketStates, openTicketIds, recordTickets as storeTickets, ticketsBySession, ticketsForSession } from '../../../src/main/store/tickets'
+import { applyTicketStates, openTickets, recordTickets as storeTickets, ticketsBySession, ticketsForSession } from '../../../src/main/store/tickets'
 
 let root: string
 let db: DatabaseSync
@@ -51,6 +51,8 @@ const stored = (id: string) =>
     | { title: string; url: string | null; status: string | null; status_type: string | null; updated_at: string | null; state_at: number | null; refreshed_at: number | null }
     | undefined
 
+const openTicketIds = (db: DatabaseSync, limit: number) => openTickets(db, limit).map(({ id }) => id)
+
 const BOTH = ['claude', 'codex'] as const
 /** The candidates' clock: every activity in these tests is far within BACKGROUND_STALE_AFTER_MS of it unless set. */
 const NOW = 10_000
@@ -64,6 +66,46 @@ describe('ticket store', () => {
     const bySession = ticketsBySession(db)
     expect([...bySession.keys()]).toEqual([`claude:${PARENT}`])
     expect(bySession.get(`claude:${PARENT}`)).toEqual([ticket()])
+  })
+
+  it('links an older creation to a canonical issue already seen by UUID and fills its missing URL', () => {
+    const uuid = '00000000-0000-4000-8000-000000000002'
+    const old = ticket({ id: 'OLD-1', url: 'https://linear.app/fixture/issue/OLD-1/original', updatedAt: null })
+    const current = ticket({ id: 'NEW-2', url: null, status: 'Doing', statusType: 'started', updatedAt: null })
+    storeTickets(db, 'codex', FORK, { created: [], seen: [{ ticket: current, at: 200, createdAt: null, uuid }] }, 200)
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: old, at: 100, createdAt: 100, uuid }], seen: [] }, 300)
+    expect(ticketsForSession(db, 'claude', PARENT)).toEqual([{ ...current, url: 'https://linear.app/fixture/issue/NEW-2' }])
+    expect(openTicketIds(db, 10)).toEqual(['NEW-2'])
+  })
+
+  it('moves a ticket on a newer transcript read with the same UUID before an older refresh returns', () => {
+    const uuid = '00000000-0000-4000-8000-000000000003'
+    const old = ticket({ id: 'OLD-1', url: 'https://linear.app/fixture/issue/OLD-1', updatedAt: null })
+    const current = ticket({ id: 'NEW-2', url: null, status: 'Done', statusType: 'completed', updatedAt: null })
+    const creation: Found = { ticket: old, at: 100, createdAt: 100, uuid }
+    storeTickets(db, 'claude', PARENT, { created: [creation], seen: [] }, 100)
+    const asked = openTicketIds(db, 10)
+    storeTickets(db, 'codex', FORK, { created: [], seen: [{ ticket: current, at: 201, createdAt: null, uuid }] }, 201)
+    expect(applyTicketStates(db, asked, [{ id: 'NEW-2', previousId: 'OLD-1', uuid, status: 'Doing', statusType: 'started' }], 200)).toBe(false)
+    expect(ticketsForSession(db, 'claude', PARENT)).toEqual([{ ...current, url: 'https://linear.app/fixture/issue/NEW-2' }])
+    storeTickets(db, 'codex', FORK, { created: [creation], seen: [] }, 250)
+    expect(ticketsForSession(db, 'codex', FORK)).toEqual([])
+    expect(openTicketIds(db, 10)).toEqual([])
+  })
+
+  it('keeps two creator links when the canonical row has a different known UUID', () => {
+    const uuid = '00000000-0000-4000-8000-000000000004'
+    const other = '00000000-0000-4000-8000-000000000005'
+    const old = ticket({ id: 'OLD-1', url: 'https://linear.app/fixture/issue/OLD-1', updatedAt: null })
+    const current = ticket({ id: 'NEW-2', url: 'https://linear.app/fixture/issue/NEW-2', updatedAt: null })
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: old, at: 100, createdAt: 100, uuid }], seen: [] }, 100)
+    storeTickets(db, 'codex', FORK, { created: [{ ticket: current, at: 200, createdAt: 200, uuid: other }], seen: [] }, 200)
+    expect(applyTicketStates(db, ['OLD-1', 'NEW-2'], [
+      { id: 'NEW-2', previousId: 'OLD-1', uuid, status: 'Done', statusType: 'completed' },
+      { id: 'NEW-2', uuid, status: 'Done', statusType: 'completed' },
+    ], 300)).toBe(false)
+    expect(ticketsForSession(db, 'claude', PARENT)).toEqual([old])
+    expect(ticketsForSession(db, 'codex', FORK)).toEqual([current])
   })
 
   it('keeps each session tickets in creation order', () => {

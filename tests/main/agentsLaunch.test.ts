@@ -92,8 +92,18 @@ describe('createAgents', () => {
     expect(await agents.detect()).toEqual({ detected: only('gemini'), preferred: 'gemini', onboarded: false })
     expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('gemini')
     expect(agents.current()).toEqual(only('gemini'))
+    expect(agents.installed('codex')).toBe(false)
+    expect(agents.installed('gemini')).toBe(true)
     await agents.detect(true)
     expect(d.calls).toEqual([undefined, true])
+  })
+
+  it('keeps a hidden provider installed for agent hours', async () => {
+    const agents = createAgents(db, detector(everyAgent('installed')))
+    await agents.detect()
+    setSetting(db, HIDDEN_KEY, JSON.stringify(['codex']))
+    expect(agents.current()?.codex).toBe('missing')
+    expect(agents.installed('codex')).toBe(true)
   })
 
   it('answers the stored preferred agent as it is when there is a choice, and null when none is stored', async () => {

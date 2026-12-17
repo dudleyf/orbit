@@ -122,7 +122,7 @@ async function launch<T>(deps: SessionsDeps, reader: LinearReader, request: Requ
             const id = deps.pluginSource.split(':')[2]!
             deps.db.prepare('INSERT INTO plugin_origins(plugin_id,source,run_id) VALUES(?,?,?)').run(id,deps.pluginSource,run.id)
           }
-        }, fresh.body)
+        }, { reference: fresh.body })
         checkAccess()
         return created(run.id)
       } catch (error) {

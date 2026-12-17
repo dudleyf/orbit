@@ -9,6 +9,7 @@ import { macOSBlocks } from '../../../src/main/folderGrant'
 import { runRows } from '../../../src/main/outside/file'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
+import { assertCommandsOnPath } from '../../../src/main/providers/common'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, sessionCostText, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
 import { TurnWaits } from '../../../src/main/sessionTools/waits'
@@ -40,6 +41,7 @@ let folder: string
 let db: DatabaseSync
 let adapters: Record<Provider, FakeAdapter>
 let deps: SessionsDeps
+let chrome: boolean | undefined
 let start: (runId: string, args: Record<string, unknown>) => Promise<string>
 /** session_cost's read of records, for the tests that never call it. */
 const NO_USAGE_READ = async () => {}
@@ -53,7 +55,8 @@ beforeEach(() => {
   mkdirSync(folder)
   db = openDb(dbPath())
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
-  const sup = new RunSupervisor(db, adapters, () => {})
+  chrome = undefined
+  const sup = new RunSupervisor(db, adapters, () => {}, {}, { chrome: () => chrome })
   deps = { db, supervisor: sup, sources: [], home: root, now: () => Date.now(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
   start = sessionToolHandlers(deps, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
 })
@@ -141,6 +144,65 @@ describe('start_side_session', () => {
     const parent = await session()
     adapters.claude.startError = new Error('claude not found on PATH')
     await expect(start(parent.id, { prompt: 'x' })).rejects.toThrow(/did not start: .*claude not found on PATH/)
+  })
+
+  it('reports a repeated identical launch failure and clears it after a successful start', async () => {
+    const parent = await session()
+    const input = { prompt: 'Fixture task' }
+    adapters.claude.startError = new Error('Fixture start failed')
+    const attempt = (target = {}) => start(parent.id, { ...input, ...target }).then(() => '', (err: Error) => err.message)
+    expect(await attempt()).toBe('The side session did not start: Fixture start failed')
+    expect(await attempt({ provider: parent.provider, model: parent.model, folder })).toMatch(/Fixture start failed\n\nThe same launch failed again.*list_side_sessions/)
+    expect(adapters.claude.callsOf('start')).toHaveLength(3)
+    adapters.claude.startError = undefined
+    await expect(start(parent.id, { ...input, provider: parent.provider })).resolves.toMatch(/^Started side session/)
+    adapters.claude.startError = new Error('Fixture start failed')
+    expect(await attempt()).toBe('The side session did not start: Fixture start failed')
+  })
+
+  it('checks a linked worktree and declared executables before creating a run', async () => {
+    const parent = await session()
+    const worktree = join(folder, 'checkout')
+    const gitCommon = join(root, 'fixture.git')
+    const gitDir = join(gitCommon, 'worktrees', 'checkout')
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    mkdirSync(worktree)
+    writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`)
+    adapters.codex.checkLaunch = async (commands) => assertCommandsOnPath(commands, { PATH: bin })
+    const input = { prompt: 'Fixture task', folder: worktree, provider: 'codex', requiredCommands: ['fixture-tool'] }
+    await expect(start(parent.id, input)).rejects.toThrow(/Git metadata is missing or invalid/)
+    mkdirSync(gitDir, { recursive: true })
+    mkdirSync(join(gitCommon, 'objects'))
+    writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/fixture\n')
+    await expect(start(parent.id, input)).rejects.toThrow(/Git metadata is missing or invalid/)
+    writeFileSync(join(gitDir, 'commondir'), '../../missing\n')
+    await expect(start(parent.id, input)).rejects.toThrow(/Git metadata is missing or invalid/)
+    mkdirSync(join(root, 'alternate.git', 'objects'), { recursive: true })
+    rmSync(join(gitCommon, 'objects'), { recursive: true })
+    writeFileSync(join(gitDir, 'commondir'), '../../../alternate.git\n')
+    await expect(start(parent.id, input)).rejects.toThrow(/missing from the provider's PATH: fixture-tool/)
+    expect(runCount()).toBe(1)
+    expect(adapters.codex.callsOf('start')).toHaveLength(0)
+    writeFileSync(join(bin, 'fixture-tool'), '', { mode: 0o755 })
+    await expect(start(parent.id, input)).resolves.toMatch(/^Started side session/)
+    expect(adapters.codex.callsOf('start')[0].cfg.permissionProfile).toBe(parent.permissionProfile)
+  })
+
+  it('checks a known Chrome restriction and allows browser capability when its availability is unknown', async () => {
+    const parent = await session()
+    chrome = false
+    await expect(start(parent.id, { prompt: 'Fixture task', provider: 'codex', requiredCapabilities: ['chrome'] }))
+      .rejects.toThrow(/Chrome, which is turned off for codex/)
+    expect(runCount()).toBe(1)
+    expect(adapters.codex.callsOf('start')).toHaveLength(0)
+    await expect(start(parent.id, { prompt: 'Fixture task', provider: 'codex', requiredCapabilities: ['browser'] }))
+      .resolves.toMatch(/could not verify access.*\(browser\)/)
+    expect(adapters.codex.callsOf('start')).toHaveLength(1)
+    expect(adapters.codex.callsOf('start')[0].cfg.chrome).toBe(false)
+    chrome = true
+    await expect(start(parent.id, { prompt: 'Fixture task', provider: 'codex', requiredCapabilities: ['chrome'] }))
+      .resolves.toMatch(/could not verify access.*\(chrome\)/)
   })
 
   it('a side session a Stop kept from getting its task is reported as such: nothing reached it', async () => {

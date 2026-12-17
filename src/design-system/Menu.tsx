@@ -56,34 +56,66 @@ function useStayInWindow(menuRef: RefObject<HTMLElement | null>, placement: Drop
     const menu = menuRef.current
     const anchor = menu?.parentElement
     if (!menu || !anchor) return
+    // A composer inside a scrollable pane can use only the space below its header.
+    // Follow containing blocks, since an absolutely positioned menu can escape other ancestors.
+    const clips: Element[] = []
+    for (let box = menu.offsetParent; box; box = (box as HTMLElement).offsetParent) {
+      if (getComputedStyle(box).overflowY !== 'visible') clips.push(box)
+    }
+    const { minWidth, maxWidth } = menu.style
     let kept: { above: boolean; left: number } | undefined
 
     const fit = () => {
-      Object.assign(menu.style, { top: '', bottom: '', maxHeight: '', translate: '' })
+      Object.assign(menu.style, { top: '', bottom: '', maxHeight: '', minWidth, maxWidth, translate: '' })
       const trigger = anchor.getBoundingClientRect()
+      let top = 0
+      let bottom = window.innerHeight
+      let start = 0
+      let end = window.innerWidth
+      for (const clip of clips) {
+        const rect = clip.getBoundingClientRect()
+        top = Math.max(top, rect.top)
+        bottom = Math.min(bottom, rect.bottom)
+        start = Math.max(start, rect.left)
+        end = Math.min(end, rect.right)
+      }
+      // Wrapping at a pane edge changes the height we must fit.
+      const available = Math.max(0, end - start - 2 * EDGE)
+      if (menu.getBoundingClientRect().width > available) {
+        // A select's CSS minimum would otherwise override the cap.
+        menu.style.minWidth = menu.style.maxWidth = `${available}px`
+      }
       const height = menu.getBoundingClientRect().height
-      const roomBelow = window.innerHeight - trigger.bottom - OFFSET - EDGE
-      const roomAbove = trigger.top - OFFSET - EDGE
+      const roomBelow = bottom - trigger.bottom - OFFSET - EDGE
+      const roomAbove = trigger.top - top - OFFSET - EDGE
       const above = kept?.above ?? (placement === 'above' || (height > roomBelow && roomAbove > roomBelow))
       if (above) Object.assign(menu.style, { top: 'auto', bottom: `calc(100% + ${OFFSET}px)` })
       const room = above ? roomAbove : roomBelow
       if (height > room) menu.style.maxHeight = `${Math.max(0, room)}px`
       const box = menu.getBoundingClientRect()
-      const left = Math.max(EDGE, Math.min(kept?.left ?? box.left, window.innerWidth - EDGE - box.width))
+      const left = Math.max(start + EDGE, Math.min(kept?.left ?? box.left, end - EDGE - box.width))
       if (left !== box.left) menu.style.translate = `${left - box.left}px 0`
       kept = { above, left }
+
+      // Measuring the uncapped list can reset its scroll position even when the active row hasn't changed.
+      const list = menu.querySelector<HTMLElement>('[aria-activedescendant]')
+      const activeId = list?.getAttribute('aria-activedescendant')
+      if (list && activeId && list.scrollHeight > list.clientHeight) {
+        document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
+      }
     }
     const replace = () => {
       kept = undefined
       fit()
     }
-    // The page scrolling can move the trigger; the menu's own list scrolling cannot.
+    // Only scrolling an ancestor can move the trigger. Streaming threads scroll independently.
     const scrolled = (event: Event) => {
-      if (!menu.contains(event.target as Node)) fit()
+      if (event.target instanceof Node && event.target.contains(anchor)) fit()
     }
 
     fit()
     const watcher = new ResizeObserver(fit)
+    for (const clip of clips) watcher.observe(clip)
     for (const child of menu.children) watcher.observe(child)
     for (const neighbor of anchor.parentElement?.children ?? [anchor]) watcher.observe(neighbor)
     window.addEventListener('resize', replace)

@@ -3,6 +3,7 @@
  * passes it on). It answers initialize, ping and tools/list itself and hands tools/call to the session tools. Pure:
  * the tools come in as SessionToolHandlers.
  */
+import { WORKER_ROLES } from '../../shared/delegation'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
 import { CLI_PROVIDERS } from '../../shared/types'
@@ -23,6 +24,7 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
+  draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
 }
 
@@ -43,6 +45,8 @@ export const COST_TOOL = 'session_cost'
 export const SEND_TOOL = 'send_to_session'
 export const WAIT_TOOL = 'wait_for_session'
 export const READ_TOOL = 'read_session'
+export const PLAN_TOOL = 'draft_agent'
+export const DRAFT_TOOL = 'draft_pr_reviewer'
 export const NOTIFY_TOOL = 'notify'
 
 /**
@@ -91,6 +95,11 @@ const WAIT_DESCRIPTION =
   'True to wait until its turn ends and get its whole reply back in this call; false (default) to return at once ' +
   `while it works on its own (then ${WAIT_TOOL} or ${LIST_TOOL} for its reply).`
 
+const INPUTS = {
+  type: 'array', items: { type: 'string' },
+  description: 'For Scratch only. Files or folders relative to your working folder to copy in. No links, protected files or paths outside it. Up to 256 entries including folders, 20 MiB per file, 100 MiB total.',
+}
+
 const TOOLS = [
   {
     name: START_TOOL,
@@ -99,8 +108,10 @@ const TOOLS = [
       'Starts a new Orbit session (a side session, also called a child session) under this one. It runs on its own in ' +
       'parallel, shows on this session\'s card in Orbit, and knows nothing of this conversation: write the prompt as a ' +
       'complete, self-contained task (what to do, where, what done looks like). By default it runs on this session\'s ' +
-      'provider, model and folder; name another provider or model only when asked. It runs with this session\'s ' +
-      'permissions. Unless this session runs with full permissions, a folder outside its own is only for a Claude ' +
+      'provider, model and folder; choose another provider or model when asked or authorized by Orbit automatic delegation. It runs with this session\'s ' +
+      'permissions. For a standalone deliverable (a site, document or analysis), use workspace="scratch" with optional inputs. ' +
+      'Orbit makes a fresh working folder for any provider and returns copies of output/ with the reply. Use the returned paths for links. ' +
+      'For project work keep the default workspace. For a named folder, unless this session runs with full permissions, a folder outside its own is only for a Claude ' +
       `side session started by a Claude session (never one on or from ${FENCED_PROVIDERS}), and never the home folder ` +
       'or above, or a protected location (git, agent settings, CI). When a refusal gives the user a next step (start it ' +
       'from this session\'s + in Orbit), tell the user that step. Returns its orbit:// link, which opens it in Orbit.',
@@ -109,8 +120,16 @@ const TOOLS = [
       properties: {
         prompt: { type: 'string', description: 'The side session\'s first message: its whole task, self-contained.' },
         provider: { type: 'string', enum: [...CLI_PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
+        role: { type: 'string', enum: WORKER_ROLES, description: 'When automatic delegation is on, always supply a role and eligible model. Use the composer for manual choices outside the policy. Otherwise omit role.' },
         model: { type: 'string', description: 'A model id of that provider. Default: this session\'s model, or the provider\'s default.' },
-        folder: { type: 'string', description: 'The absolute folder it works in. Default: this session\'s folder.' },
+        workspace: { type: 'string', enum: ['project', 'scratch'], description: 'Default project. Scratch creates a dedicated folder. Omit folder for Scratch.' },
+        inputs: INPUTS,
+        folder: { type: 'string', description: 'The absolute project folder it works in. Default: this session\'s folder.' },
+        requiredCommands: { type: 'array', maxItems: 16, items: { type: 'string' }, description: 'Executable names that must already be on the selected provider\'s PATH. Include only hard requirements, without paths or arguments.' },
+        requiredCapabilities: {
+          type: 'array', maxItems: 16, items: { type: 'string' },
+          description: 'Capabilities the task explicitly requires. Use chrome only for Orbit-managed Chrome, whose setting Orbit can check. Use browser for general browser access. Orbit cannot verify general access or sign-in, so direct the side session to verify them before use.',
+        },
         wait: { type: 'boolean', description: WAIT_DESCRIPTION },
       },
       required: ['prompt'],
@@ -132,6 +151,7 @@ const TOOLS = [
       properties: {
         session: { type: 'string', description: SESSION_DESCRIPTION },
         prompt: { type: 'string', description: 'The message to send it.' },
+        inputs: INPUTS,
         wait: { type: 'boolean', description: WAIT_DESCRIPTION },
       },
       required: ['session', 'prompt'],
@@ -213,6 +233,43 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: DRAFT_TOOL,
+    title: 'Save a PR reviewer draft',
+    description:
+      'When asked to turn this conversation into an Orbit agent for newly opened GitHub pull requests, save a new private local draft. It reads the PR and repository at the PR head and proposes a private report. No deployment, notifications, cross-run memory or external writes. Include only reusable rules and synthetic examples. Never include credentials, raw conversation or account details.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        instructions: { type: 'string' },
+        examples: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { input: { type: 'string' }, expect: { type: 'string', enum: ['flag', 'no_finding'] } },
+            required: ['input', 'expect'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['name', 'instructions', 'examples'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: PLAN_TOOL,
+    title: 'Save a local agent draft',
+    description: 'After the user approves a proposed agent, save it as a new local draft in Orbit Managed. Include a short name and self-contained instructions covering when to act, what to do, inputs, audience, approvals and limits. Use logical resources only. Omit credentials, account details, private examples and conversation history. This does not deploy or authorize any action.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, instructions: { type: 'string' } },
+      required: ['name', 'instructions'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ] as const
 
 /** The names of every tool the server lists, for a client that must name them (agy's auto-allowed Orbit tools). */
@@ -231,10 +288,18 @@ interface McpServerSpec {
   call(name: unknown, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<string> | null
 }
 
+// The extension needs a turn-scoped host supplied by ChatGPT Desktop. The same Computer Use tool can
+// operate Chrome as a Mac app independently. Only suggest that route on an enabled Codex launch.
+const CHROME_FALLBACK =
+  'If Chrome reports "The browser access host is unavailable", use native Computer Use in cua_repl with ' +
+  'await cua.getApp("Google Chrome") and its window controls for permitted Chrome tasks. ' +
+  'Keep the same site and permission limits. Never switch after a denial or when the user requires the extension. ' +
+  'Use a new window for new work and leave existing tabs alone.'
+
 /** The `orbit` server of run `runId`: Orbit's session tools. */
-const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerSpec => ({
+const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome: boolean): McpServerSpec => ({
   name: SESSION_TOOLS_SERVER,
-  instructions: INSTRUCTIONS,
+  instructions: codexChrome ? CHROME_FALLBACK + ' ' + INSTRUCTIONS : INSTRUCTIONS,
   tools: TOOLS,
   call(name, args, signal) {
     if (name === START_TOOL) return tools.start(runId, args, signal)
@@ -242,6 +307,8 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerS
     if (name === WAIT_TOOL) return tools.wait(runId, args, signal)
     if (name === READ_TOOL) return tools.read(runId, args)
     if (name === LIST_TOOL) return tools.list(runId)
+    if (name === PLAN_TOOL && tools.draft) return tools.draft(runId, args, 'plan')
+    if (name === DRAFT_TOOL && tools.draft) return tools.draft(runId, args)
     if (name === COST_TOOL) return tools.cost(runId)
     if (name === NOTIFY_TOOL) return tools.notify(runId, args)
     return null
@@ -252,8 +319,8 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerS
  * The answer to one MCP message from run `runId`'s CLI to its `orbit` server, or null for a notification (nothing is
  * sent back). A tool that fails answers with its reason as an error result the model reads, never a protocol error.
  */
-export function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
-  return answerMcpWith(sessionToolsSpec(runId, tools), message, version, signal, calls)
+export function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls, codexChrome = false): Promise<object | null> {
+  return answerMcpWith(sessionToolsSpec(runId, tools, codexChrome), message, version, signal, calls)
 }
 
 /** The answer to one MCP message to `spec`'s server, or null for a notification. */

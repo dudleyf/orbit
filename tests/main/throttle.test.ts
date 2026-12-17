@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { throttle, throttleByKey } from '../../src/main/throttle'
+import { throttle, throttleByKey, throttleChanges } from '../../src/main/throttle'
 
 describe('throttleByKey', () => {
   afterEach(() => vi.useRealTimers())
@@ -26,6 +26,27 @@ describe('throttleByKey', () => {
 
 describe('throttle', () => {
   afterEach(() => vi.useRealTimers())
+
+  it('deduplicates changed runs and lets a full refresh win anywhere in the burst', () => {
+    vi.useFakeTimers()
+    const send = vi.fn()
+    const { change, include } = throttleChanges(send, 75)
+    include('quiet')
+    vi.advanceTimersByTime(75)
+    expect(send).not.toHaveBeenCalled()
+    change('a')
+    change('a')
+    change('b')
+    include('late')
+    vi.advanceTimersByTime(75)
+    change('b')
+    change()
+    change('c')
+    vi.advanceTimersByTime(75)
+    change('d')
+    vi.advanceTimersByTime(75)
+    expect(send.mock.calls).toEqual([[['a', 'b'], ['quiet', 'late']], [undefined, undefined], [['d'], undefined]])
+  })
 
   it('collapses a burst into one trailing call, then accepts the next', () => {
     vi.useFakeTimers()

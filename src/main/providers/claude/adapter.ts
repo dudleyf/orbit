@@ -1,3 +1,4 @@
+import type { OutgoingMessage } from '../types'
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -10,7 +11,7 @@ import { APPROVAL_DECISIONS, type BackgroundJob } from '../../../shared/types'
 import { TERMINAL_CHILD_STUCK, TERMINAL_JOBS } from '../../../shared/terminal'
 import type { ReportedCommand } from '../../../shared/commands'
 import type { RemoteControlStatus } from '../../../shared/remoteControl'
-import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
+import { assertCommandsOnPath, collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
 import { joinParagraphs, latestHeadline } from '../../../shared/text'
@@ -42,7 +43,7 @@ import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, Provi
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
 import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory } from './history'
 import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
-import { claudeChildEnv, claudeSessionEnv, resolveClaudeBin } from './binary'
+import { assertClaudeBin, claudeChildEnv, claudeSessionEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
 import { fastUnavailable, findModel, SPEED_WAITS } from '../../../shared/models'
 import {
@@ -414,6 +415,10 @@ interface Session {
 
 /** Drives `claude -p` in stream-json mode: one long-lived child per live run. */
 export class ClaudeAdapter implements ProviderAdapter {
+  previewPid(runId: string) {
+    return this.sessions.get(runId)?.proc?.child.pid
+  }
+
   readonly provider = 'claude' as const
   private sessions = new Map<string, Session>()
   /** When each run's last child ended or was stopped (epoch ms), until a new child starts for it. */
@@ -519,8 +524,18 @@ export class ClaudeAdapter implements ProviderAdapter {
     return this.hub.onEvent(cb)
   }
 
+  async checkLaunch(requiredCommands: readonly string[]): Promise<void> {
+    try {
+      assertClaudeBin(await this.bin.get())
+    } catch (err) {
+      this.bin.reset()
+      throw err
+    }
+    assertCommandsOnPath(requiredCommands, this.env)
+  }
+
   /** Resolves once the run's keeper answered (untilAnswered); a Stop before that refuses it (StoppedBeforeSendError). */
-  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: OutgoingMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
     // Read before anything spawns: an image that cannot be read refuses the start.
@@ -532,8 +547,15 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (this.sessions.has(cfg.runId)) throw new Error(`Claude run ${cfg.runId} already has a session; use send or resume`)
     const nativeRef = (this.opts.newSessionId ?? randomUUID)()
     const session = this.newSession({ ...this.fastSlowed(cfg, fastGap), nativeRef })
+    firstMessage.beforeCreate?.()
     this.spawnProc(session, false, bin, skills)
     this.sessions.set(cfg.runId, session)
+    try {
+      firstMessage.beforeWrite?.()
+    } catch (err) {
+      this.close(cfg.runId)
+      throw err
+    }
     this.emit(cfg.runId, { type: 'run.started', nativeRef })
     for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
@@ -545,7 +567,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    * Written immediately, even mid-turn: the CLI folds it into the running turn or queues it. Resolves once a keeper
    * still starting answers (untilAnswered).
    */
-  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
+  async send(runId: string, message: OutgoingMessage, signal?: AbortSignal): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Claude session for run ${runId}`)
     // Read before writing: an image that cannot be read refuses the send.
@@ -564,6 +586,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     assertNotStopped(signal)
     // A child blind to the skills, kept for what holds it, takes the message without them: the run says why (M3, N4).
     const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0
+    if (held && message.beforeWrite) throw new Error('The worker is still busy. Wait for it to finish.')
+    message.beforeWrite?.()
     const wait = !proc.blind ? null : held ? 'turn' : session.jobsPending ? 'jobs' : 'quiet'
     for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
@@ -1228,15 +1252,34 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
   }
 
-  async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
+  private readonly occurrences = new WeakMap<CanUseToolRequest, { generation: string; line?: number }>()
+
+  currentRequest(runId: string, id: string) {
+    const proc = this.sessions.get(runId)?.proc
+    const request = proc?.requests.get(id)
+    if (!proc || proc.stopped || proc.gone || proc.detached || !request || proc.answered.has(id)) return
+    const occurrence = this.occurrences.get(request)
+    if (!occurrence || (proc.child instanceof KeptChild && (!proc.child.hello?.guardedAnswers || !occurrence.line))) return
+    return { request, generation: occurrence.generation }
+  }
+
+  async answer(runId: string, providerRequestId: string, answer: RequestAnswer, generation?: string): Promise<void> {
     const proc = this.sessions.get(runId)?.proc
     if (proc?.answered.has(providerRequestId)) return // a repeat answer is a no-op: the CLI got exactly one
     const req = proc?.requests.get(providerRequestId)
     if (!proc || !req) throw new RequestGoneError(`No open Claude request ${providerRequestId} for run ${runId}`)
     const result = permissionResult(providerRequestId, req, answer)
+    const response = controlResponse(providerRequestId, result)
+    if (generation !== undefined) {
+      if (this.currentRequest(runId, providerRequestId)?.generation !== generation) throw new RequestGoneError('Approval changed')
+      if (proc.child instanceof KeptChild) {
+        const sent = await proc.child.answerIfOpen(this.occurrences.get(req)!.line!, JSON.stringify(response))
+        if (!sent) throw new RequestGoneError('Approval changed before it reached Claude')
+        if (proc.requests.get(providerRequestId) !== req) return
+      } else writeMessage(proc.child.stdin, response)
+    } else writeMessage(proc.child.stdin, response)
     proc.requests.delete(providerRequestId)
     proc.answered.add(providerRequestId)
-    writeMessage(proc.child.stdin, controlResponse(providerRequestId, result))
     this.emit(runId, { type: 'request.closed', providerRequestId })
   }
 
@@ -1901,7 +1944,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const seen = n <= proc.handledN
     if (seen && !(m && isCanUseTool(m) && proc.reopen.has(requestIdOf(m)))) return
     this.commitKept(session, proc, () => {
-      if (m) this.whileReplaying(buffered ? { at } : null, () => this.onMessage(session, proc, m))
+      if (m) this.whileReplaying(buffered ? { at } : null, () => this.onMessage(session, proc, m, n))
       proc.handledN = Math.max(proc.handledN, n)
       // A control request opens a request or answers the child: a replay would do either again.
       return m?.type === 'control_request'
@@ -2068,7 +2111,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.emit(session.cfg.runId, { type: 'run.failed', message, ...(exitedAt === undefined ? {} : { completedAt: exitedAt, replayed: true }) })
   }
 
-  private onMessage(session: Session, proc: Proc, m: StreamMessage): void {
+  private onMessage(session: Session, proc: Proc, m: StreamMessage, line?: number): void {
     if (session.proc !== proc) return
     this.touchIdle(session)
     const runId = session.cfg.runId
@@ -2148,6 +2191,7 @@ export class ClaudeAdapter implements ProviderAdapter {
           writeMessage(proc.child.stdin, controlResponse(id, { behavior: 'allow', updatedInput: req.input } satisfies PermissionResult))
           return
         }
+        this.occurrences.set(req, { generation: randomUUID(), line })
         proc.requests.set(id, req)
         this.emit(runId, {
           type: 'request.opened',

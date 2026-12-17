@@ -1,11 +1,11 @@
 import { isRecord, trimmedText } from './guards'
 import { type AgentChoice, CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from './types'
 
-/** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > General. */
+/** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > Providers. */
 export const AGENT_PREFERRED_KEY = 'agent.preferred'
 
 /**
- * The setting that holds the default model, effort and speed new sessions start on (Settings > General), as JSON. Its
+ * The setting that holds the default model, effort and speed new sessions start on (Settings > Providers), as JSON. Its
  * model's provider is the preferred agent, stored beside it (AGENT_PREFERRED_KEY), which detection and setup keep using.
  */
 export const AGENT_DEFAULT_KEY = 'agent.default'
@@ -145,8 +145,8 @@ export const setupAsking = (s: SetupState): SetupAsking | null => (s.kind === 'c
 export const ONBOARDED_KEY = 'onboarding.done'
 
 /**
- * '1' once a first run's auto-pick stores a preferred agent before setup's Continue ('0'), so that agent is not read as
- * an older Orbit's finished setup (wasOnboarded).
+ * '1' after a first-run auto-pick or while reviewing defaults. This keeps Tasks from starting before the defaults
+ * are confirmed and an interrupted setup from looking finished (wasOnboarded). Completing setup clears it to '0'.
  */
 export const ONBOARDING_PENDING_KEY = 'onboarding.pending'
 

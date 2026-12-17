@@ -85,7 +85,10 @@ describe('Claude history', () => {
     const waiting = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000101')
     expect(waiting).toMatchObject({ awaitingUser: true, turns: [{ status: 'in_progress' }] })
     // Answered: back to working on it. Any other tool still running is not a question.
-    expect((await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000102'))?.awaitingUser).toBeUndefined()
+    expect(waiting?.turns[0]?.pauses).toEqual([{ start: Date.parse(at(5)), end: null }])
+    const answered = await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000102')
+    expect(answered?.awaitingUser).toBeUndefined()
+    expect(answered?.turns[0]?.pauses).toEqual([{ start: Date.parse(at(5)), end: Date.parse(at(30)) }])
     expect((await adapter.readHistory('aaaaaaaa-0000-4000-8000-000000000103'))?.awaitingUser).toBeUndefined()
     // Left unanswered, then a new prompt typed instead: the new running turn is not waiting on that old question.
     const next = entry({ type: 'user', timestamp: at(40), message: { role: 'user', content: 'Skip that, just use Postgres' } })
@@ -261,6 +264,7 @@ describe('Claude history', () => {
       completed: [...running, said, ended],
       interrupted: [...running, interrupted],
       next: [...running, said, ended, nextPrompt],
+      overnight: [...running, interrupted.replace(at(8), '2026-12-01T08:00:00.000Z')],
     }
     const id = (n: number) => `aaaaaaaa-0000-4000-8000-00000000030${n}`
     const adapter = projects(Object.fromEntries(Object.values(records).map((lines, n) => [id(n), { dir: '-x', content: lines.join('\n') + '\n' }])))
@@ -272,6 +276,7 @@ describe('Claude history', () => {
     // Completed or interrupted: no step.
     expect(completed).toBeUndefined()
     expect(stopped).toBeUndefined()
+    expect((await adapter.readHistory(id(5)))?.turns[0]?.abandonedAt).toBe(at(3))
     // A new prompt starts a turn with no step yet: the turn before's never stands in.
     expect(next).toBeUndefined()
   })
@@ -438,6 +443,7 @@ describe('Claude history', () => {
     ['files alone, cut', 'Attached file "q3.csv": /Users/c/Library/Application Support/Orbit/Da…', 'Attached file'],
     // Cut short inside the words: left as it was, for recovery's prefix match.
     ['cut in the words', 'Sum the tot…', 'Sum the tot…'],
+    ['cut in delegation', 'Sum the totals <orbit_context> Orbit delegation for this request The user enabled…', 'Sum the totals'],
   ])('claude history reads a last-prompt carrying file lines (%s) as what was typed', async (_, text, userText) => {
     const content =
       [prompt('Sum the totals', '2026-11-20T00:00:00.000Z'), ...filler(1.5), lastPrompt(text), orphanToolUse('2026-11-20T00:05:00.000Z')].join('\n') + '\n'
@@ -714,6 +720,19 @@ describe('Codex history', () => {
     setImmediate(() => s.emitLine({ id, error }))
     return HOLD
   }
+
+  it('tracks timed sleep, child waits and blocking input independently of output', async () => {
+    const thread = codexFixture('history-read')['thread'] as Json & { turns: Json[] }
+    const items = [
+      { id: 'a', type: 'sleep', startedAtMs: 100, completedAtMs: 200 },
+      { id: 'b', type: 'collabAgentToolCall', tool: 'wait', startedAtMs: 300, completedAtMs: 400 },
+      { id: 'c', type: 'dynamicToolCall', tool: 'request_user_input', startedAtMs: 500 },
+    ]
+    const { adapter } = setup(() => ({ thread: { ...thread, turns: [{ ...thread.turns[0], items }] } }))
+    expect((await adapter.readHistory(String(thread['id'])))?.turns[0]?.pauses).toEqual([
+      { start: 100, end: 200 }, { start: 300, end: 400 }, { start: 500, end: null },
+    ])
+  })
 
   it('codex history maps turn statuses and final message', async () => {
     const recorded = codexFixture('history-read')

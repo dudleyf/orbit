@@ -15,7 +15,7 @@ import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { recordScreen, recordSend } from '../../../src/main/store/taskGroups'
 import { upsertExternalSession } from '../../../src/main/store/external'
 import { closeChecksOfDoneSessions, createTodo, setSessionDone } from '../../../src/main/store/todos'
-import { AGENT_PREFERRED_KEY, type DetectedAgents } from '../../../src/shared/agents'
+import { AGENT_PREFERRED_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY, type DetectedAgents } from '../../../src/shared/agents'
 import { FOR_YOU_DEFAULTS, FOR_YOU_MODE_KEY, FOR_YOU_MODEL_KEY, FOR_YOU_PROVIDER_KEY, isForYouProvider } from '../../../src/shared/foryou'
 import { HOUSEKEEPING_KEY } from '../../../src/shared/housekeeping'
 import { setDiscovered } from '../../../src/shared/models'
@@ -1135,6 +1135,22 @@ describe('ForYouRunner before setup has an agent', () => {
     start()
     await tick(15_000)
     expect(gemini.starts).toHaveLength(1)
+  })
+
+  it('keeps Tasks queued while first-run defaults are being reviewed, even with a provider selected', async () => {
+    detected = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    setSetting(db, ONBOARDING_PENDING_KEY, '1')
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
+    const ids = queue(10)
+    start()
+    await tick(15_000)
+    expect(nothingSent()).toBe(true)
+    expect(queued()).toEqual(ids)
+
+    setSetting(db, ONBOARDED_KEY, '1')
+    await tick(15_000)
+    expect(codex.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
   })
 
   it('a Tasks provider Chad stored runs whatever setup says, once detection has finished', async () => {

@@ -1,3 +1,4 @@
+import type { OutgoingMessage } from './types'
 import { EventHub } from './common'
 import type { AdapterHold, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './types'
 import { withCommand, withImages, type StoredAttachment, type UserMessage } from '../../shared/attachments'
@@ -24,6 +25,7 @@ export class FakeAdapter implements ProviderAdapter {
   checkMessage?: (message: UserMessage) => void
   /** When set, the supervisor checks a new run's model with it before writing the run (ProviderAdapter.checkModel). */
   checkModel?: (model: string) => Promise<void>
+  checkLaunch?: (requiredCommands: readonly string[]) => Promise<void>
   /** When set, start() rejects with this error instead of emitting anything. */
   startError?: Error
   /** When set, send() rejects with this error. */
@@ -81,10 +83,12 @@ export class FakeAdapter implements ProviderAdapter {
     this.hub.emit(runId, e)
   }
 
-  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: OutgoingMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     this.signals.set(cfg.runId, signal)
     this.calls.push({ method: 'start', cfg, firstMessage: firstMessage.text, ...withImages(firstMessage.images), ...withCommand(firstMessage) })
     if (this.startError) throw this.startError
+    firstMessage.beforeCreate?.()
+    firstMessage.beforeWrite?.()
     const nativeRef = `fake-${cfg.runId}`
     this.live.add(cfg.runId)
     this.sessionsCreated++
@@ -93,8 +97,9 @@ export class FakeAdapter implements ProviderAdapter {
     return { nativeRef }
   }
 
-  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
+  async send(runId: string, message: OutgoingMessage, signal?: AbortSignal): Promise<void> {
     this.signals.set(runId, signal)
+    message.beforeWrite?.()
     this.calls.push({ method: 'send', runId, text: message.text, ...withImages(message.images), ...withCommand(message) })
     if (this.sendError) throw this.sendError
     // Like the real adapters: sending needs a live session from start() or resume().

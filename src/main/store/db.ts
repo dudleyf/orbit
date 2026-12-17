@@ -8,6 +8,7 @@ import { NIGHT_GROUP_ID } from '../../shared/shifts'
 import type { Provider } from '../../shared/types'
 // board.ts imports this module too; dropCoworkEra only calls into it once both have loaded.
 import { dropCard } from './board'
+import { HOURS_WAITS_SINCE } from './settings'
 import schema from './schema.sql?raw'
 
 /** A stored epoch-ms time as ISO text; null stays null. */
@@ -294,16 +295,41 @@ function applySchema(db: DatabaseSync): void {
     }
   })
 }
+/**
+ * Records to read first: those whose listed activity differs from the signature last read (moved, or never read), then
+ * the rest, each most recently active first. listedSignature's text, in SQL.
+ */
+export const OBSERVE_ORDER = "coalesce(record_sig = 'listed:' || last_activity_at, 0), max(coalesce(record_activity_at, 0), last_activity_at) DESC, id"
 
 export function migrate(db: DatabaseSync): void {
   dropGoalEra(db)
   dropShiftsV1(db)
+  // Old merged background blocks included unobserved time. Rebuild that cache from records.
+  if (hasTable(db, 'agent_background') && !columnNames(db, 'agent_background').has('timing')) {
+    db.exec('DROP TABLE agent_background; DELETE FROM agent_turn_reads')
+  }
   applySchema(db)
+  addMissingColumns(db, 'linear_tickets', [{ column: 'uuid', decl: 'TEXT' }, { column: 'key_at', decl: 'INTEGER' }])
+  db.exec('CREATE INDEX IF NOT EXISTS idx_linear_tickets_uuid ON linear_tickets(uuid) WHERE uuid IS NOT NULL')
+  // Older scans kept only eight days. Provider records can restore turns, but not Orbit-only waits.
+  if (!columnNames(db, 'agent_turn_reads').has('read_since')) {
+    db.prepare(`INSERT OR IGNORE INTO settings(key, value)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM weekly_hours) OR EXISTS (SELECT 1 FROM agent_turn_reads)`)
+      .run(HOURS_WAITS_SINCE, String(Date.now() - 8 * 86_400_000))
+  }
+  addMissingColumns(db, 'agent_turn_reads', [
+    { column: 'partial', decl: 'INTEGER NOT NULL DEFAULT 0' },
+    { column: 'read_since', decl: 'INTEGER' },
+  ])
+  addMissingColumns(db, 'agent_turns', [{ column: 'timing', decl: 'TEXT' }])
+  addMissingColumns(db, 'weekly_hours', [{ column: 'version', decl: 'INTEGER' }, { column: 'capacity_ms', decl: 'INTEGER' }])
   // The built-in Night shift group, always there (it is never removed or renamed).
   db.prepare("INSERT OR IGNORE INTO shift_groups (id, name, kind, created_at) VALUES (?, 'Night shift', 'night', 0)").run(NIGHT_GROUP_ID)
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
   // external_sessions shipped on build/outside before these columns; a database made then lacks them.
   addMissingColumns(db, 'external_sessions', ADDED_EXTERNAL_COLUMNS)
+  // The watcher takes only the first few records in each state. Older databases just gained the signature above.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_external_sessions_observe ON external_sessions(state, ${OBSERVE_ORDER})`)
   // todos shipped before task groups and sends.
   addMissingColumns(db, 'todos', [
     { column: 'group_id', decl: 'TEXT REFERENCES task_groups(id)' },
@@ -314,12 +340,15 @@ export function migrate(db: DatabaseSync): void {
   ])
   // session_notices shipped before it kept which were Needs you's: those it kept then show as news, and age out.
   addMissingColumns(db, 'session_notices', [{ column: 'needs_you', decl: 'INTEGER NOT NULL DEFAULT 0' }])
+  // Before a session's Needs you notice replaced its older ones (Notifications.addSessionNotice), each was kept: keep the newest.
+  db.exec('DELETE FROM session_notices WHERE needs_you = 1 AND id NOT IN (SELECT MAX(id) FROM session_notices WHERE needs_you = 1 GROUP BY link)')
   // task_groups shipped before extra folders.
   addMissingColumns(db, 'task_groups', [{ column: 'extra_folders', decl: 'TEXT' }])
   // todo_events shipped before close reasons.
   addMissingColumns(db, 'todo_events', [{ column: 'why', decl: 'TEXT' }])
-  // shift_items shipped before the sweep of old items.
+  addMissingColumns(db, 'delegation_turns', [{ column: 'request_seq', decl: 'INTEGER' }])
   addMissingColumns(db, 'shift_items', [
+    { column: 'delegation', decl: 'TEXT' },
     { column: 'common_dir', decl: 'TEXT' },
     { column: 'tidied_at', decl: 'INTEGER' },
   ])

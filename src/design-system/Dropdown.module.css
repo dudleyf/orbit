@@ -11,6 +11,11 @@
   text-transform: capitalize;
 }
 
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Open */
 .dropdown[data-hierarchy='ghost'][aria-expanded='true']:not(:disabled) {
   background: var(--bg-interactive-ghost-focus);

@@ -93,6 +93,8 @@ describe('Settings > Providers: the OpenRouter band', () => {
     expect(keyField()).toHaveAttribute('type', 'password')
     expect(band().getByRole('button', { name: 'Save' })).toBeDisabled()
     expect(band().queryByRole('button', { name: /Remove/ })).toBeNull()
+    expect(band().queryByText('Key set')).toBeNull()
+    expect(band().queryByRole('button', { name: 'Cancel' })).toBeNull()
     expect(band().queryByText('Today')).toBeNull()
     fireEvent.click(band().getByRole('button', { name: 'Get a key' }))
     expect(openExternal).toHaveBeenCalledWith(OPENROUTER_KEYS_URL)
@@ -159,10 +161,12 @@ describe('Settings > Providers: the OpenRouter band', () => {
     expect(band().queryByText('Limit')).toBeNull()
   })
 
-  it("the shell's key: says where it comes from, that spend is not read yet, and offers no Remove", async () => {
+  it("the shell's key: says where it comes from, that spend is not read yet, Key set with Edit, and offers no Remove", async () => {
     renderProviders({ openrouter: { source: 'shell', usage: null, error: null } })
     expect(await band().findByText('Using OPENROUTER_API_KEY from your shell')).toBeInTheDocument()
     expect(band().getByText('Spend not read yet')).toBeInTheDocument()
+    expect(band().getByText('Key set')).toBeInTheDocument()
+    expect(band().getByRole('button', { name: 'Edit the OpenRouter key' })).toBeInTheDocument()
     expect(band().queryByRole('button', { name: /Remove/ })).toBeNull()
   })
 
@@ -173,7 +177,7 @@ describe('Settings > Providers: the OpenRouter band', () => {
     expect(band().queryByText('Today')).toBeNull()
   })
 
-  it('a refused key says why inline, keeps what was typed and saves nothing; a good one saves, clears the field and shows Remove', async () => {
+  it('a refused key says why inline, keeps what was typed and saves nothing; a good one saves and shows Key set, Edit and Remove', async () => {
     const { bridge } = renderProviders()
     await band().findByText('No key')
     fireEvent.change(keyField(), { target: { value: 'not-a-key' } })
@@ -184,15 +188,59 @@ describe('Settings > Providers: the OpenRouter band', () => {
     fireEvent.change(keyField(), { target: { value: ' sk-or-v1-0123456789abcdef ' } })
     fireEvent.submit(keyField().closest('form')!)
     expect(await band().findByText('Key saved in Keychain')).toBeInTheDocument()
-    expect(keyField()).toHaveValue('')
+    expect(band().getByText('Key set')).toBeInTheDocument()
+    expect(band().queryByLabelText('OpenRouter key')).toBeNull()
+    expect(band().queryByRole('button', { name: 'Get a key' })).toBeNull()
     expect(band().queryByRole('alert')).toBeNull()
+    expect(band().getByRole('button', { name: 'Edit the OpenRouter key' })).toBeInTheDocument()
     expect(band().getByRole('button', { name: 'Remove the saved OpenRouter key' })).toBeInTheDocument()
+  })
+
+  it('Edit opens an empty field with Cancel in place of Key set; Cancel drops what was typed and closes it', async () => {
+    renderProviders({ openrouter: SPEND })
+    fireEvent.click(await band().findByRole('button', { name: 'Edit the OpenRouter key' }))
+    expect(keyField()).toHaveValue('')
+    expect(keyField()).toHaveFocus()
+    expect(band().queryByText('Key set')).toBeNull()
+    expect(band().queryByRole('button', { name: /Remove/ })).toBeNull()
+    fireEvent.change(keyField(), { target: { value: 'sk-or-v1-typed' } })
+    fireEvent.click(band().getByRole('button', { name: 'Cancel' }))
+    expect(band().getByText('Key set')).toBeInTheDocument()
+    expect(band().queryByLabelText('OpenRouter key')).toBeNull()
+    fireEvent.click(band().getByRole('button', { name: 'Edit the OpenRouter key' }))
+    expect(keyField()).toHaveValue('')
+  })
+
+  it('a key removed elsewhere while its field is open ends the edit: a key saved later shows as Key set', async () => {
+    const { bridge } = renderProviders({ openrouter: SPEND })
+    fireEvent.click(await band().findByRole('button', { name: 'Edit the OpenRouter key' }))
+    await act(() => bridge.openrouter.removeKey())
+    expect(await band().findByText('No key')).toBeInTheDocument()
+    expect(band().queryByRole('button', { name: 'Cancel' })).toBeNull()
+    await act(() => bridge.openrouter.saveKey('sk-or-v1-fedcba9876543210'))
+    expect(await band().findByText('Key set')).toBeInTheDocument()
+    expect(band().queryByLabelText('OpenRouter key')).toBeNull()
+  })
+
+  it('Edit then a refused key keeps the field open; a good one closes it', async () => {
+    renderProviders({ openrouter: SPEND })
+    fireEvent.click(await band().findByRole('button', { name: 'Edit the OpenRouter key' }))
+    fireEvent.change(keyField(), { target: { value: 'not-a-key' } })
+    fireEvent.submit(keyField().closest('form')!)
+    await band().findByRole('alert')
+    expect(band().queryByText('Key set')).toBeNull()
+    fireEvent.change(keyField(), { target: { value: 'sk-or-v1-fedcba9876543210' } })
+    fireEvent.submit(keyField().closest('form')!)
+    expect(await band().findByText('Key set')).toBeInTheDocument()
+    expect(band().queryByLabelText('OpenRouter key')).toBeNull()
   })
 
   it('Remove drops the saved key', async () => {
     const { bridge } = renderProviders({ openrouter: SPEND })
     fireEvent.click(await band().findByRole('button', { name: 'Remove the saved OpenRouter key' }))
     expect(await band().findByText('No key')).toBeInTheDocument()
+    expect(band().queryByText('Key set')).toBeNull()
+    expect(keyField()).toBeInTheDocument()
     expect((await bridge.openrouter.status()).source).toBeNull()
     expect(band().queryByText('Today')).toBeNull()
   })
@@ -224,6 +272,7 @@ describe('Settings > Providers: the OpenRouter band', () => {
     renderProviders({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed' }, openrouter: SPEND })
     expect(await band().findByText(OPENROUTER_NEEDS_CODEX)).toBeInTheDocument()
     expect(band().queryByRole('group', { name: 'OpenRouter models' })).toBeNull()
+    fireEvent.click(band().getByRole('button', { name: 'Edit the OpenRouter key' }))
     expect(keyField()).toBeInTheDocument()
   })
 
@@ -292,7 +341,7 @@ describe('the model picker and OpenRouter', () => {
     expect(names()).not.toContain('OpenRouter Auto')
   })
 
-  it('Settings > General: an OpenRouter model can be the default, stored as a Codex default with no effort, and no Effort picker shows', async () => {
+  it('Settings > Providers: an OpenRouter model can be the default, stored as a Codex default with no effort, and no Effort picker shows', async () => {
     const { bridge } = renderWith({ openrouter: SPEND, settings: { [AGENT_PREFERRED_KEY]: 'claude' } }, <DefaultModelPicker />)
     fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
     const more = screen.getByRole('option', { name: 'More' })

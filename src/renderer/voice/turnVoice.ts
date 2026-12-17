@@ -9,7 +9,7 @@ import type { Vad } from './vad'
 /** Chunks kept from before speech starts, so its first syllable (heard while the VAD was still deciding) is sent too. */
 const PREROLL_CHUNKS = 3
 
-/** What turn-by-turn voice is doing, for the line under the composer. */
+/** What turn-by-turn voice is doing, for the status above the composer. */
 export interface TurnState {
   /** The mic is opening. */
   starting: boolean

@@ -1,15 +1,20 @@
-import { Button, Text, ToggleGroup, VerticalTabs } from '@orbit/design-system'
-import { ArrowLeft, FoldHorizontal, MoveHorizontal, PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
-import { useEffect, useId, useRef } from 'react'
+import { Button, DropdownSelect, Text, VerticalTabs } from '@orbit/design-system'
+import {
+  ArrowLeft, Blocks, CalendarClock, ChevronRight, FlaskConical, FolderOpen, GitFork,
+  ListChecks, Palette, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, Speech,
+} from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useSetupCovers } from './state/covered'
 import { ApprovalHookSettings } from './ApprovalHookSettings'
 import { AppearanceSettings } from './AppearanceSettings'
 import { DefaultModelPicker } from './DefaultModelPicker'
+import { DelegationPanel } from './DelegationSettings'
 import { ExperimentalSettings } from './ExperimentalSettings'
 import { ExportSettings } from './ExportSettings'
 import { ForYouSettings } from './ForYouSettings'
-import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
+import { HousekeepingPicker } from './HousekeepingPicker'
+import { MobileSettings } from './MobileSettings'
 import { OpenStartedPicker } from './OpenStartedPicker'
 import { ProvidersSettings } from './ProvidersSettings'
 import { ReleaseNotesSettings } from './ReleaseNotesSettings'
@@ -18,43 +23,67 @@ import { ShiftSettings } from './ShiftSettings'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
 import { VoiceSettings } from './VoiceSettings'
-import type { Layout, NavLabels, ThreadWidth } from './views'
 import { PluginSettings } from './plugins/PluginSettings'
+import { NavigationSettings, type NavigationPreferences } from './NavigationSettings'
 import styles from './Settings.module.css'
-
-const LAYOUTS = [
-  { value: 'top', label: 'Top', icon: <PanelTop /> },
-  { value: 'left', label: 'Left', icon: <PanelLeft /> },
-] as const
-
-const NAV_LABELS = [
-  { value: 'text', label: 'Text', icon: <Type /> },
-  { value: 'icons', label: 'Icons', icon: <Shapes /> },
-] as const
-
-const THREAD_WIDTHS = [
-  { value: 'standard', label: 'Standard', icon: <FoldHorizontal /> },
-  { value: 'wide', label: 'Wide', icon: <MoveHorizontal /> },
-] as const
 
 /**
  * `fill`: the section takes the content area's full height and a wider measure, laying out its own scrolling panes.
- * `onlyShown`: its body mounts only while it shows (read-only, with no pick in flight to keep).
+ * `onlyShown`: its body mounts only while it shows.
  */
 const SECTIONS = [
-  { value: 'general', label: 'General' },
-  { value: 'providers', label: 'Providers' },
-  { value: 'schedule', label: 'Schedule' },
-  { value: 'shifts', label: 'Shifts' },
-  { value: 'approvals', label: 'Approvals' },
-  { value: 'for-you', label: 'Tasks' },
-  { value: 'appearance', label: 'Appearance', fill: true },
-  { value: 'voice', label: 'Voice' },
-  { value: 'export', label: 'Export' },
-  { value: 'plugins', label: 'Plugins', onlyShown: true },
-  { value: 'experimental', label: 'Experimental' },
-  { value: 'supported', label: 'Supported features' },
-  { value: 'releases', label: 'Release notes', onlyShown: true },
+  {
+    value: 'general', label: 'General', icon: SlidersHorizontal,
+    description: 'Choose how you navigate Orbit and what happens when you start a session.',
+  },
+  {
+    value: 'mobile', label: 'Mobile', icon: Smartphone, onlyShown: true,
+    description: 'Pick up a card, reply or start a session from your iPhone. The work runs on this Mac.',
+  },
+  {
+    value: 'appearance', label: 'Appearance', icon: Palette, fill: true,
+    description: 'Mix color, text and icon themes. Each choice applies immediately across Orbit.',
+  },
+  {
+    value: 'voice', label: 'Voice', icon: Speech,
+    description: 'Your Mac reads replies aloud. Live voice options appear when Codex offers them.',
+  },
+  {
+    value: 'providers', label: 'Providers', icon: Blocks,
+    description: 'Use Show to include a provider in Orbit. Check the models you want in your picker.',
+  },
+  {
+    value: 'approvals', label: 'Approvals', icon: ShieldCheck,
+    description: 'Install a hook to bring tool requests from sessions outside Orbit into Needs you. You still decide which actions to allow.',
+  },
+  {
+    value: 'delegation', label: 'Delegation', icon: GitFork,
+    description: 'Choose how the lead model shares work in side sessions. The examples show how it might handle a report.',
+  },
+  {
+    value: 'for-you', label: 'Tasks', icon: ListChecks,
+    description: 'Orbit can check for follow-ups after an agent finishes a turn.',
+  },
+  {
+    value: 'shifts', label: 'Shifts & schedule', icon: CalendarClock,
+    description: 'Schedule Night shift and set the model and power preferences for all shifts.',
+  },
+  {
+    value: 'plugins', label: 'Plugins', icon: Blocks, onlyShown: true,
+    description: 'Install plugins from GitHub releases and manage their access on this Mac.',
+  },
+  {
+    value: 'experimental', label: 'Experimental', icon: FlaskConical,
+    description: 'Connect your ChatGPT dot to keep one ongoing conversation in Orbit and answer its requests here.',
+  },
+  {
+    value: 'export', label: 'Export', icon: FolderOpen,
+    description: 'Find session history and Orbit data on this Mac, or resume a session outside Orbit.',
+  },
+  {
+    value: 'releases', label: 'Release notes', icon: ScrollText, onlyShown: true,
+    description: 'See what changed in this version of Orbit and earlier releases, newest first.',
+  },
 ] as const
 
 export type SettingsSection = (typeof SECTIONS)[number]['value']
@@ -62,35 +91,13 @@ export type SettingsSection = (typeof SECTIONS)[number]['value']
 const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
 const onlyShown = (s: (typeof SECTIONS)[number]): boolean => 'onlyShown' in s && s.onlyShown
 
-/**
- * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
- * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
- * how wide a session's thread opens, whether new sessions open, the housekeeping backend, and the version with Check for updates; Providers each agent's
- * presence, whether it is shown, and its usage; Schedule the work days and hours behind the agents-to-you hours ratio,
- * with this week's; Shifts when Night shift runs, the model shifts use and whether the Mac stays awake; Approvals the
- * Claude and Codex approval hooks; then Tasks,
- * Appearance, Voice, Export (where session history lives and how to reach it without Orbit), and Experimental (the
- * ChatGPT dot); last, Supported
- * features, a reference of what Orbit does and does not do with each provider; and Release notes, every release this copy
- * carries (the bell's All release notes opens it). The shell owns which section shows (`section`). Back, or Escape that no open control
- * takes, returns to where Settings was opened from.
- */
+/** The shell owns the selection so links from Shifts, the composer and the bell open the right panel. */
 export function SettingsPage({
-  layout,
-  layoutError,
-  onLayout,
-  topLabels,
-  topLabelsError,
-  onTopLabels,
-  railLabels,
-  onRailLabels,
-  threadWidth,
-  threadWidthError,
-  onThreadWidth,
+  navigation,
   settings,
   approvalHook,
   chrome,
-  remoteControl,
+  phone,
   voice,
   storage,
   updates,
@@ -101,29 +108,11 @@ export function SettingsPage({
   onSection,
   onBack,
 }: {
-  layout: Layout
-  /** Why the last Layout pick was not saved, until the next pick. */
-  layoutError?: string | null
-  onLayout(layout: Layout): void
-  /** The top strip's and the pinned row's labels. */
-  topLabels: NavLabels
-  /** Why the last Top nav pick was not saved, until the next pick. */
-  topLabelsError?: string | null
-  onTopLabels(labels: NavLabels): void
-  /** The left rail's labels: icons only is the rail folded. A failed save shows on the shell's error line, as a fold from
-   * the rail's own button does. */
-  railLabels: NavLabels
-  onRailLabels(labels: NavLabels): void
-  /** How wide a session's thread opens; its own toggle widens or narrows one session from there. */
-  threadWidth: ThreadWidth
-  /** Why the last Session width pick was not saved, until the next pick. */
-  threadWidthError?: string | null
-  onThreadWidth(width: ThreadWidth): void
+  navigation: NavigationPreferences
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
-  /** Each provider's phone connection and its changes, for the Phone lines in Providers. */
-  remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
+  phone: Pick<OrbitBridge, 'mobile' | 'remoteControl' | 'onChange'>
   voice: OrbitBridge['voice']
   storage: OrbitBridge['storage']
   /** The update's state and its changes, for the Updates row. */
@@ -139,6 +128,18 @@ export function SettingsPage({
 }) {
   const id = useId()
   const mainRef = useRef<HTMLDivElement>(null)
+
+  // Let the container query choose the navigation. Only the tablist has tab panels.
+  const pickerRef = useRef<HTMLButtonElement>(null)
+  const [compact, setCompact] = useState(false)
+  useLayoutEffect(() => {
+    const picker = pickerRef.current!
+    const measure = () => setCompact(picker.offsetWidth > 0)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(picker)
+    return () => observer.disconnect()
+  }, [])
 
   // Every section shares one scroller: each shows from its top.
   useEffect(() => {
@@ -158,70 +159,50 @@ export function SettingsPage({
     return () => window.removeEventListener('keydown', onKey)
   }, [onBack, setupCovers])
 
+  const chooseSection = (next: string) => onSection(next as SettingsSection)
   const sectionBody = (value: SettingsSection) => {
     switch (value) {
       case 'general':
         return (
-          <div className={styles.group}>
-            <DefaultModelPicker />
-            <div className={styles.row}>
-              <Text variant="body-sm" tone="secondary">
-                Layout
-              </Text>
-              <ToggleGroup
-                aria-label="Tab layout"
-                items={LAYOUTS}
-                value={layout}
-                onValueChange={(v) => onLayout(v as Layout)}
-              />
+          <>
+            <div className={styles.group}>
+              <NavigationSettings preferences={navigation} />
             </div>
-            {layoutError && <SettingsError error={layoutError} />}
-            <div className={styles.row}>
-              <Text variant="body-sm" tone="secondary">
-                Top nav
-              </Text>
-              <ToggleGroup
-                aria-label="Top nav labels"
-                items={NAV_LABELS}
-                value={topLabels}
-                onValueChange={(v) => onTopLabels(v as NavLabels)}
-              />
+            <div className={styles.group}>
+              <OpenStartedPicker settings={settings} />
+              <HousekeepingPicker settings={settings} />
             </div>
-            {topLabelsError && <SettingsError error={topLabelsError} />}
-            <div className={styles.row}>
-              <Text variant="body-sm" tone="secondary">
-                Left nav
-              </Text>
-              <ToggleGroup
-                aria-label="Left nav labels"
-                items={NAV_LABELS}
-                value={railLabels}
-                onValueChange={(v) => onRailLabels(v as NavLabels)}
-              />
+            <div className={styles.group}>
+              <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />
             </div>
-            <div className={styles.row}>
-              <Text variant="body-sm" tone="secondary">
-                Session width
-              </Text>
-              <ToggleGroup
-                aria-label="Session width"
-                items={THREAD_WIDTHS}
-                value={threadWidth}
-                onValueChange={(v) => onThreadWidth(v as ThreadWidth)}
-              />
-            </div>
-            {threadWidthError && <SettingsError error={threadWidthError} />}
-            <OpenStartedPicker settings={settings} />
-            <HousekeepingPicker settings={settings} />
-            <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />
-          </div>
+          </>
         )
       case 'providers':
-        return <ProvidersSettings settings={settings} chrome={chrome} remoteControl={remoteControl} />
-      case 'schedule':
-        return <ScheduleSettings settings={settings} />
+        return (
+          <>
+            <div className={styles.group}>
+              <DefaultModelPicker />
+              <details className={styles.comparison}>
+                <summary>
+                  <ChevronRight size={16} aria-hidden />
+                  <Text variant="body-emphasis-sm" as="span" tone="inherit">Compare supported features</Text>
+                </summary>
+                <SupportedFeatures />
+              </details>
+            </div>
+            <ProvidersSettings settings={settings} chrome={chrome} remoteControl={phone} />
+          </>
+        )
+      case 'delegation':
+        return <DelegationPanel settings={settings} />
       case 'shifts':
-        return <ShiftSettings settings={settings} />
+        return (
+          <>
+            <ShiftSettings settings={settings} />
+            <Text variant="body-title-md" as="h3">Work schedule</Text>
+            <ScheduleSettings settings={settings} />
+          </>
+        )
       case 'approvals':
         return (
           <div className={styles.group}>
@@ -233,6 +214,8 @@ export function SettingsPage({
         return <ForYouSettings settings={settings} />
       case 'appearance':
         return <AppearanceSettings settings={settings} />
+      case 'mobile':
+        return <MobileSettings bridge={phone} />
       case 'voice':
         return <VoiceSettings settings={settings} voice={voice} />
       case 'export':
@@ -241,8 +224,6 @@ export function SettingsPage({
         return <PluginSettings bridge={plugins} />
       case 'experimental':
         return <ExperimentalSettings settings={settings} />
-      case 'supported':
-        return <SupportedFeatures />
       case 'releases':
         return <ReleaseNotesSettings releaseNotes={releaseNotes} />
     }
@@ -260,27 +241,41 @@ export function SettingsPage({
           </Text>
           <VerticalTabs
             aria-label="Settings sections"
-            items={SECTIONS.map((s) => ({ ...s, panelId: `${id}-${s.value}` }))}
+            className={styles.tabs}
+            items={SECTIONS.map(({ value, label, icon: Icon }) => ({
+              value,
+              label: <span className={styles.tabLabel}><Icon size={16} aria-hidden />{label}</span>,
+              panelId: `${id}-${value}`,
+            }))}
             value={section}
-            onValueChange={(next) => onSection(next as SettingsSection)}
+            onValueChange={chooseSection}
+          />
+          <DropdownSelect
+            ref={pickerRef}
+            className={styles.sectionPicker}
+            name="Settings section"
+            hierarchy="secondary"
+            options={SECTIONS}
+            value={section}
+            onValueChange={chooseSection}
           />
         </div>
         <div ref={mainRef} className={styles.main} data-fill={fills(SECTIONS.find((s) => s.value === section)!) || undefined}>
           {/* Every section stays mounted, the others hidden, so a pick still being applied (an approval hook's file
-              write) keeps its row, and its error, when Chad looks at another section. Release notes, the whole
-              history, mounts only while it shows. */}
+              write) keeps its row, and its error, when Chad looks at another section. Release history mounts only while it shows. */}
           {SECTIONS.map((s) => (
             <div
               key={s.value}
-              role="tabpanel"
+              role={compact ? 'region' : 'tabpanel'}
               id={`${id}-${s.value}`}
               aria-labelledby={`${id}-${s.value}-title`}
               hidden={s.value !== section}
               className={fills(s) ? `${styles.panel} ${styles.fillPanel}` : styles.panel}
             >
-              <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`}>
-                {s.label}
-              </Text>
+              <header className={styles.intro}>
+                <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`}>{s.label}</Text>
+                <Text variant="body-sm" tone="secondary">{s.description}</Text>
+              </header>
               {(s.value === section || !onlyShown(s)) && sectionBody(s.value)}
             </div>
           ))}

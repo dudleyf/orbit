@@ -64,7 +64,16 @@ export async function readImageFile(path: string, max: number): Promise<Buffer |
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await handle.stat()
-    return info.isFile() && info.size <= max ? await handle.readFile() : null
+    if (!info.isFile() || info.size > max) return null
+    // Bound the read itself, even if a screenshot is still being written after stat.
+    const data = Buffer.alloc(info.size)
+    let offset = 0
+    while (offset < data.length) {
+      const { bytesRead } = await handle.read(data, offset, data.length - offset)
+      if (!bytesRead) return null
+      offset += bytesRead
+    }
+    return (await handle.stat()).size === info.size ? data : null
   } finally {
     await handle.close()
   }

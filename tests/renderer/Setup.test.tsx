@@ -6,7 +6,7 @@ import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_QUESTION } from '../../src/renderer/setup/SetupPage'
 import { activeTheme, applyAppearance } from '../../src/renderer/theme/core'
-import { type DetectedAgents, everyAgent } from '../../src/shared/agents'
+import { type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { DOT_ENABLED_KEY } from '../../src/shared/dot'
 import { deferred } from '../deferred'
 import { holdDetection } from './renderWithAgents'
@@ -27,11 +27,20 @@ const board = () => screen.findByRole('region', { name: 'Needs you' })
 const colorList = () => screen.findByRole('radiogroup', { name: 'Color' })
 const colorChosen = async () => within(await colorList()).getByRole('radio', { checked: true }).textContent
 
-/** A first run's Continue: past the agent, then past the color theme it asks for next. */
-async function continueFirstRun() {
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+const next = () => fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+const defaults = () => screen.findByRole('group', { name: 'Navigation and sessions' })
+
+async function goToTheme() {
+  next()
+  await defaults()
+  next()
   await colorList()
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+}
+
+async function continueFirstRun() {
+  await goToTheme()
+  next()
 }
 
 // The theme core is the page's: each test starts with no color theme applied.
@@ -62,6 +71,83 @@ describe('First-run setup', () => {
     expect(bridge.openExternal).not.toHaveBeenCalled()
     // The board is not shown under it.
     expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument()
+  })
+
+  it('only confirms installation for a first run from Applications', async () => {
+    const { unmount } = render(<App bridge={bridgeWith(TWO)} />)
+    await welcome()
+    expect(screen.getByText('Orbit installed')).toBeInTheDocument()
+    unmount()
+    render(<App bridge={{ ...bridgeWith(TWO), inApplications: false }} />)
+    await welcome()
+    expect(screen.queryByText('Orbit installed')).not.toBeInTheDocument()
+  })
+
+  it('chooses a set of agents separately from the default and keeps at least one selected', async () => {
+    const bridge = bridgeWith(everyAgent('installed'))
+    render(<App bridge={bridge} />)
+    await welcome()
+    const use = (name: string) => screen.getByRole('checkbox', { name })
+    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(3)
+    fireEvent.click(use('Claude'))
+    expect(screen.queryByRole('radio', { name: 'Claude' })).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'ChatGPT', checked: true })).toBeInTheDocument()
+    fireEvent.click(use('ChatGPT'))
+    expect(use('Gemini')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByText(DOT_QUESTION)).not.toBeInTheDocument()
+    fireEvent.click(use('Claude'))
+    expect(screen.getByRole('radio', { name: 'Gemini', checked: true })).toBeInTheDocument()
+    next()
+    await defaults()
+    expect(await bridge.settings.get(HIDDEN_KEY)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Provider:/ }))
+    const list = within(screen.getByRole('listbox', { name: 'Provider' }))
+    expect(list.queryByRole('option', { name: 'ChatGPT' })).not.toBeInTheDocument()
+    fireEvent.click(list.getByRole('option', { name: 'Gemini' }))
+    back()
+    await welcome()
+    expect(use('ChatGPT')).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(use('ChatGPT'))
+    fireEvent.click(use('Claude'))
+    await continueFirstRun()
+    await board()
+    expect(await bridge.settings.get(HIDDEN_KEY)).toBe('["claude"]')
+    expect(await bridge.settings.get('agent.preferred')).toBe('gemini')
+  })
+
+  it('a check started before setup finished cannot undo the saved agents or reopen setup', async () => {
+    const bridge = bridgeWith(TWO)
+    const result = deferred<Awaited<ReturnType<typeof bridge.agents.detect>>>()
+    const detect = bridge.agents.detect
+    bridge.agents.detect = (fresh) => fresh ? result.promise : detect()
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Claude' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await continueFirstRun()
+    await board()
+    await act(async () => result.resolve({ detected: TWO, preferred: null, onboarded: false }))
+    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
+    expect(await bridge.settings.get(HIDDEN_KEY)).toBe('["claude"]')
+  })
+
+  it('keeps agent selections editable if saving visibility fails', async () => {
+    const bridge = bridgeWith(TWO)
+    const set = bridge.settings.set
+    bridge.settings.set = async (key, value) => key === HIDDEN_KEY ? Promise.reject(new Error('disk full')) : set(key, value)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ChatGPT' }))
+    await continueFirstRun()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    back()
+    await defaults()
+    back()
+    await welcome()
+    expect(screen.getByRole('checkbox', { name: 'ChatGPT', checked: false })).toBeInTheDocument()
+    expect(await bridge.settings.get('onboarding.done')).toBeNull()
   })
 
   it('Continue writes the picked agent and opens the board', async () => {
@@ -137,8 +223,21 @@ describe('First-run setup', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Yes' }))
     await continueFirstRun()
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
-    expect(screen.getByRole('heading', { name: 'Welcome to Orbit' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Choose a color theme' })).toBeInTheDocument()
     expect(await bridge.settings.get('agent.preferred')).toBeNull()
+  })
+
+  it('restores the previous visible agents if the default fails to save', async () => {
+    const bridge = bridgeWith(everyAgent('installed'), { [HIDDEN_KEY]: '["gemini"]' })
+    const set = bridge.settings.set
+    bridge.settings.set = async (key, value) => key === 'agent.preferred' ? Promise.reject(new Error('disk full')) : set(key, value)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ChatGPT' }))
+    await continueFirstRun()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    expect(await bridge.settings.get(HIDDEN_KEY)).toBe('["gemini"]')
+    expect(await bridge.settings.get('onboarding.done')).toBeNull()
   })
 
   it('a failed write keeps the page and says why', async () => {
@@ -149,7 +248,88 @@ describe('First-run setup', () => {
     await welcome()
     await continueFirstRun()
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
-    expect(screen.getByRole('heading', { name: 'Welcome to Orbit' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Choose a color theme' })).toBeInTheDocument()
+  })
+
+  it('reviews the selected agent’s defaults, saves changes, and shows them again after Back', async () => {
+    const bridge = bridgeWith(TWO)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    next()
+    const navigation = await defaults()
+    const housekeeping = within(screen.getByRole('group', { name: 'Housekeeping' }))
+    const tasks = within(screen.getByRole('group', { name: 'Tasks' }))
+    expect(housekeeping.getByRole('button', { name: /^Housekeeping:/ })).toHaveTextContent('Terra')
+    expect(tasks.getByRole('button', { name: /^Provider:/ })).toHaveTextContent('ChatGPT')
+    fireEvent.click(within(navigation).getByRole('radio', { name: 'Left' }))
+    fireEvent.click(within(navigation).getByRole('radio', { name: 'Icons' }))
+    fireEvent.click(within(navigation).getByRole('radio', { name: 'Wide' }))
+    fireEvent.click(within(navigation).getByRole('button', { name: /^New sessions:/ }))
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'New sessions' })).getByRole('option', { name: 'Run in background' }))
+    fireEvent.click(housekeeping.getByRole('button', { name: /^Housekeeping:/ }))
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'Housekeeping' })).getByRole('option', { name: 'Off' }))
+    fireEvent.click(tasks.getByRole('button', { name: /^Mode:/ }))
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'Mode' })).getByRole('option', { name: 'Suggests only' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled())
+    next()
+    await colorList()
+    back()
+    await defaults()
+    expect(screen.getByRole('button', { name: /^New sessions:/ })).toHaveTextContent('Run in background')
+    expect(screen.getByRole('button', { name: /^Housekeeping:/ })).toHaveTextContent('Off')
+    expect(screen.getByRole('button', { name: /^Mode:/ })).toHaveTextContent('Suggests only')
+    next()
+    await colorList()
+    next()
+    await board()
+    expect(await bridge.settings.get('ui.layout')).toBe('left')
+    expect(await bridge.settings.get('ui.railLabels')).toBe('icons')
+    expect(await bridge.settings.get('ui.threadWidth')).toBe('wide')
+    expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+  })
+
+  it('returns to the agent question if a recheck replaces the provider during setup', async () => {
+    const bridge = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    const detection = deferred<Awaited<ReturnType<typeof bridge.agents.detect>>>()
+    const detect = bridge.agents.detect
+    bridge.agents.detect = (fresh) => fresh ? detection.promise : detect()
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    next()
+    await defaults()
+    await act(async () => detection.resolve({
+      detected: { claude: 'missing', codex: 'installed', gemini: 'missing' },
+      preferred: 'codex',
+      onboarded: false,
+    }))
+    await welcome()
+    expect(screen.getByRole('radio', { name: 'ChatGPT', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('radiogroup', { name: DOT_QUESTION })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  })
+
+  it('a failed completion still shows setup on the next launch with the chosen provider', async () => {
+    const bridge = bridgeWith(TWO)
+    const set = bridge.settings.set
+    bridge.settings.set = (key, value) => key === 'onboarding.done' ? Promise.reject(new Error('disk full')) : set(key, value)
+    const { unmount } = render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    await continueFirstRun()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    const preferred = await bridge.settings.get('agent.preferred')
+    const pending = await bridge.settings.get('onboarding.pending')
+    expect(preferred).toBe('codex')
+    expect(pending).toBe('1')
+    unmount()
+
+    render(<App bridge={bridgeWith(TWO, { 'agent.preferred': preferred!, 'onboarding.pending': pending! })} />)
+    await welcome()
+    expect(screen.getByRole('radio', { name: 'ChatGPT', checked: true })).toBeInTheDocument()
   })
 
   it("a first run asks for a color theme after the agent, starting on the one main started it on (the Mac's light)", async () => {
@@ -157,7 +337,7 @@ describe('First-run setup', () => {
     const bridge = bridgeWith(TWO, { appearance: '{"color":"light"}' })
     render(<App bridge={bridge} />)
     await welcome()
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await goToTheme()
     expect(await colorChosen()).toBe('Light')
     expect(activeTheme('color')?.id).toBe('light')
     expect(screen.getByText(/starts on the one that matches your Mac's appearance/)).toBeInTheDocument()
@@ -178,15 +358,17 @@ describe('First-run setup', () => {
     await welcome()
     fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
     fireEvent.click(screen.getByRole('radio', { name: 'No' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await goToTheme()
     expect(await colorChosen()).toBe('Default dark')
     fireEvent.click(within(await colorList()).getByRole('radio', { name: 'Slate' }))
     await waitFor(() => expect(activeTheme('color')?.id).toBe('slate'))
     expect(JSON.parse((await bridge.settings.get('appearance'))!)).toEqual({ color: 'slate' })
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    back()
+    await defaults()
+    back()
     expect(screen.getByRole('radio', { name: 'ChatGPT' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('radio', { name: 'No' })).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await goToTheme()
     expect(await colorChosen()).toBe('Slate')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await board()
@@ -207,7 +389,7 @@ describe('First-run setup', () => {
     }
     render(<App bridge={bridge} />)
     await welcome()
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await goToTheme()
     fireEvent.click(within(await colorList()).getByRole('radio', { name: 'Slate' }))
     const continueButton = screen.getByRole('button', { name: 'Continue' })
     await waitFor(() => expect(continueButton).toBeDisabled())
@@ -216,7 +398,7 @@ describe('First-run setup', () => {
     expect(await bridge.settings.get('onboarding.done')).toBeNull()
     act(() => gates[0]!.reject(new Error('disk full')))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
-    expect(screen.getByRole('heading', { name: 'Welcome to Orbit' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Choose a color theme' })).toBeInTheDocument()
     await waitFor(() => expect(continueButton).toBeEnabled())
     expect(await colorChosen()).toBe('Default dark')
     // The next pick saves once released, then Continue finishes on it.
@@ -258,8 +440,7 @@ describe('First-run setup', () => {
     })
     render(<App bridge={bridge} />)
     await welcome()
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    await colorList()
+    await goToTheme()
     await waitFor(() => expect(screen.queryAllByRole('alert').map((a) => a.textContent)).toEqual(['Theme file dusk.json: bad color theme']))
   })
 
@@ -271,6 +452,18 @@ describe('First-run setup', () => {
     await board()
     expect(screen.queryByRole('radiogroup', { name: 'Color' })).not.toBeInTheDocument()
     expect(await bridge.settings.get('appearance')).toBeNull()
+  })
+
+  it('distinguishes a hidden default from a missing install during recovery', async () => {
+    const bridge = bridgeWith(everyAgent('installed'), { 'agent.preferred': 'gemini', [HIDDEN_KEY]: '["gemini"]' })
+    render(<App bridge={bridge} />)
+    await welcome()
+    expect(screen.getByText('Gemini, your default agent, is hidden.')).toBeInTheDocument()
+    expect(screen.queryByText('Orbit installed')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install Gemini' })).not.toBeInTheDocument()
+    next()
+    await board()
+    expect(await bridge.settings.get(HIDDEN_KEY)).toBe('["gemini"]')
   })
 
   it('a stale preferred agent with two installed asks again, naming it', async () => {
@@ -620,10 +813,10 @@ describe('First-run setup', () => {
   })
 })
 
-describe('Settings > General: Default model', () => {
-  const general = () => openSettingsSection('General')
-  const modelTrigger = async () => within(await general()).findByRole('button', { name: /^Model: / })
-  const effortTrigger = async () => within(await general()).findByRole('button', { name: /^Effort: / })
+describe('Settings > Providers: Default model', () => {
+  const providers = () => openSettingsSection('Providers')
+  const modelTrigger = async () => within(await providers()).findByRole('button', { name: /^Model: / })
+  const effortTrigger = async () => within(await providers()).findByRole('button', { name: /^Effort: / })
 
   it('shows the model and effort new sessions start on; an agent that is not installed shows its models dimmed', async () => {
     render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { 'agent.preferred': 'gemini' })} />)

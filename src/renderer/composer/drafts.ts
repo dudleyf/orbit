@@ -1,5 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
+import type { DelegationStrategy } from '../../shared/delegation'
 import type { Attachment } from '../../shared/attachments'
 
 /**
@@ -18,9 +19,12 @@ interface DraftState {
   files: PendingAttachment[]
   /** A start box's extra folders; null until it picks any (a child's box then shows its top session's). */
   extraFolders: string[] | null
+  delegation: DelegationStrategy | undefined
   reading: { count: number; bytes: number }
   problem: string | null
   sending: boolean
+  /** Keep a send finishing on a previous mount from proposing a second reply to the same answer. */
+  dismissedSuggestion?: string
 }
 
 /**
@@ -36,6 +40,7 @@ export const newDraft = (): Draft => ({
   text: '',
   files: [],
   extraFolders: null,
+  delegation: undefined,
   reading: { count: 0, bytes: 0 },
   problem: null,
   sending: false,
@@ -56,6 +61,11 @@ export function useDraftHolder(draft: Draft | undefined): Draft {
 
 /** The draft's current value of `key`, re-rendering when an update changes it. */
 export function useDraftValue<K extends keyof DraftState>(draft: Draft, key: K): DraftState[K] {
+  return useDraftSnapshot(draft, () => draft[key])
+}
+
+/** Subscribe to just the part of the draft a control displays. */
+export function useDraftSnapshot<T>(draft: Draft, snapshot: () => T): T {
   const subscribe = useCallback(
     (listener: () => void) => {
       draft.listeners.add(listener)
@@ -63,7 +73,7 @@ export function useDraftValue<K extends keyof DraftState>(draft: Draft, key: K):
     },
     [draft],
   )
-  return useSyncExternalStore(subscribe, () => draft[key])
+  return useSyncExternalStore(subscribe, snapshot)
 }
 
 /** The box's text, kept in its draft. */
@@ -90,7 +100,7 @@ export const useDrafts = (): Drafts => useState<Drafts>(() => new Map())[0]
  * session's), no note on a file left out, nothing being read or sent.
  */
 const empty = (d: Draft) =>
-  !d.text && d.files.length === 0 && d.extraFolders === null && !d.problem && d.reading.count === 0 && !d.sending
+  !d.text && d.files.length === 0 && d.extraFolders === null && !d.delegation && !d.problem && d.reading.count === 0 && !d.sending
 
 /** Nothing to keep: empty, and no box showing it. */
 const spent = (d: Draft) => empty(d) && d.listeners.size === 0

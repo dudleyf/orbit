@@ -21,6 +21,12 @@
   container-type: inline-size;
 }
 
+/* Keep pointer hit testing outside a long transcript off its thousands of descendants during edits.
+   Only promote the scroller once history spans multiple pages. */
+.scroll:has([data-thread-page]) {
+  will-change: transform;
+}
+
 /* A reading measure, centred, with the page's side spacing. */
 .measure {
   box-sizing: border-box;
@@ -142,6 +148,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* Bound pre-paint traversal without clipping the left-off label or estimating offscreen heights. */
+.items > [data-thread-page] {
+  contain: layout;
 }
 
 /* Chad's messages sit to the right on the composer's surface (.userText), so the agent's answers own the left edge and
@@ -301,6 +312,10 @@
 }
 
 /* A shell command Chad ran (`!cmd`): his command on the right, its output under it, a message's gap apart. */
+.shell > details[open] + .excerpt {
+  display: none;
+}
+
 .shell {
   display: flex;
   flex-direction: column;
@@ -368,4 +383,22 @@
 /* A control that is not available yet keeps its place (its neighbours never move) without showing. */
 .hiddenInPlace {
   visibility: hidden;
+}
+
+.history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-sm);
+}
+
+/* Anchor a visible message when earlier pages are inserted below these controls. */
+.scroll[data-partial-history] .header,
+.history {
+  overflow-anchor: none;
+}
+
+/* An explicit load keeps the controls in view so keyboard readers can continue into the new rows. */
+.scroll:has(.history:focus-within) {
+  overflow-anchor: none;
 }

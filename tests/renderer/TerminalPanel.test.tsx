@@ -4,7 +4,7 @@ import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { TERMINAL_CANCELLED } from '../../src/shared/terminal'
 import type { OutsideRow } from '../../src/shared/types'
-import { outsideRow, run } from './helpers'
+import { mockClipboard, outsideRow, run } from './helpers'
 
 // jsdom cannot draw a terminal: the screens are stood in for, and what the panel asks of them is recorded.
 const shown: string[] = []
@@ -13,6 +13,7 @@ vi.mock('../../src/renderer/terminal/liveTerminals', () => ({
   hideTerminal: () => {},
   fitTerminal: () => {},
   focusTerminal: () => {},
+  reclaimSharedSize: () => {},
 }))
 
 /** A session with a folder, its own per test: which panels are open is kept for the window, across views. */
@@ -28,6 +29,30 @@ async function openOn(row: OutsideRow) {
 }
 
 describe('the thread view terminal panel', () => {
+  it('opens the live Claude prompt from the reply area without sending a peer message', async () => {
+    const { writeText } = mockClipboard()
+    const row = inFolder()
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': `session:outside:${row.id}` }, outside: [row] })
+    const thread = bridge.sessions.thread
+    vi.spyOn(bridge.sessions, 'thread').mockImplementation(async (...args) => ({
+      ...await thread(...args), provider: 'claude', claudeTerminal: 'shared', resumeCommand: 'claude attach abcdef12',
+      reply: { mode: 'blocked', message: 'Use the shared prompt' },
+    }))
+    const open = vi.spyOn(bridge.terminals, 'open')
+    const reply = vi.spyOn(bridge.sessions, 'reply')
+    render(<App bridge={bridge} />)
+    const join = await screen.findByRole('button', { name: 'Reply in Claude' })
+    expect(screen.queryByText('claude attach abcdef12')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect in Terminal' }))
+    expect(await screen.findByText('Copied')).toBeVisible()
+    expect(writeText).toHaveBeenCalledWith('claude attach abcdef12')
+    expect(screen.queryByRole('combobox', { name: 'Message' })).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.click(join)
+    await waitFor(() => expect(open).toHaveBeenCalledWith({ type: 'outside', id: row.id }, 'attach', 80, 24))
+    expect(reply).not.toHaveBeenCalled()
+  })
+
   it('opens from the top row and starts the session’s shell, the only choice for a session Orbit does not drive', async () => {
     const bridge = await openOn(inFolder())
     const open = vi.spyOn(bridge.terminals, 'open')

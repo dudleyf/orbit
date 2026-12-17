@@ -109,6 +109,8 @@ export interface Agents {
    * finishes: what housekeeping and Tasks decide from.
    */
   current(): DetectedAgents | null
+  /** OpenRouter can use the Codex CLI even when the native provider is hidden. */
+  installed(provider: CliProvider): boolean
   /**
    * Detects (`fresh` runs it again, for Check again) and answers with the preferred agent as stored after it, and
    * whether setup was finished. The detection answered is as found, hidden providers included: the renderer applies the
@@ -127,6 +129,7 @@ export function createAgents(db: DatabaseSync, detector: AgentDetector = createA
   const onboarded = () => onboardedAtLaunch || getSetting(db, ONBOARDED_KEY) !== null
   return {
     current: () => shownAgents(db, detector.current()),
+    installed: (provider) => detector.current()?.[provider] !== 'missing',
     async detect(fresh) {
       const detected = await detector.detect(fresh)
       applyAutoPick(db, detected, !onboarded())

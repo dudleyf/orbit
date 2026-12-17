@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatRatio, hoursSummary, windowLine, windowParts } from '../../src/renderer/usage/format'
-import type { WeekHours } from '../../src/shared/schedule'
+import { hoursSummary, windowLine, windowParts } from '../../src/renderer/usage/format'
 import type { UsageWindow } from '../../src/shared/usage'
 
 const HOUR = 3_600_000
@@ -29,11 +28,18 @@ describe('usage format', () => {
     expect(windowLine(window('soon'), NOW)).toBe('Weekly · 64% used')
   })
 
-  it('formatRatio and hoursSummary say the week as the chip and Settings show it', () => {
-    const week: WeekHours = { weekStart: NOW, agentMs: 61 * HOUR, humanMs: 24 * HOUR, ratio: 61 / 24, previousRatio: null }
-    expect(formatRatio(week.ratio)).toBe('2.5x')
-    expect(formatRatio(null)).toBe('n/a')
-    expect(hoursSummary(week)).toBe('Agents 61h · You 24h')
-    expect(hoursSummary({ ...week, agentMs: 0, humanMs: 30 * 60_000 })).toBe('Agents 0m · You 30m')
+  it('uses a fixed 40-hour baseline and raw hours to calculate change', () => {
+    expect(hoursSummary({ agentMs: 40 * HOUR, previousAgentMs: 0 }).current).toBe('1.00×')
+    expect(hoursSummary({ agentMs: HOUR, previousAgentMs: HOUR / 2 }).detail).toBe('+100.0% vs previous 7 days')
+    expect(hoursSummary({ agentMs: 0, previousAgentMs: HOUR }).detail).toBe('-100.0% vs previous 7 days')
+  })
+
+  it('shows a recorded zero for the previous period without dividing by zero', () => {
+    const summary = hoursSummary({ agentMs: HOUR, previousAgentMs: 0 })
+    expect(summary.periods).toContain('Previous 7 days 0.00×')
+    expect(summary.detail).toBeNull()
+    const missing = hoursSummary({ agentMs: HOUR, previousAgentMs: 0, previousPartial: true })
+    expect(missing.periods).toContain('Previous 7 days n/a*')
+    expect(missing.detail).not.toContain('%')
   })
 })

@@ -248,6 +248,8 @@ export type ThreadParser = (lines: RecordLine[], path?: string) => ParsedThread
 
 /** A thread and the task list its record leaves (null when it made none). */
 export interface ThreadRecord {
+  /** Whether the last visible assistant message is a completed answer, when the record says. */
+  answerComplete?: boolean
   thread: Thread
   tasks: TaskStep[] | null
   /** Folders macOS kept the session's tools from since Chad's last message (ParsedThread.toolOutputs); absent if none. */
@@ -432,6 +434,7 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
   const tasks = replayTasks([...succeeded(folded.calls, failed), ...succeeded(parsed.taskCalls, failed)])
   const blocked = blockedFolders(parsed.toolOutputs ?? [], home)
   const record: ThreadRecord = { thread, tasks, ...(blocked.length > 0 ? { blockedFolders: blocked } : {}) }
+  if (parsed.answerComplete !== undefined) record.answerComplete = parsed.answerComplete
   // Stamped with the stat taken before the read: a write in between only makes the next call read again.
   parsedThreads.set(path, { size, mtimeMs, ino, parse, record, folded })
   if (parsedThreads.size > THREAD_CACHE_MAX) parsedThreads.delete(parsedThreads.keys().next().value!)

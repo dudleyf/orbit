@@ -1,12 +1,17 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeHousekeeper, ISOLATED_SETTINGS, claudeArgs, parseMcpList, removeFolderTree } from '../../../src/main/housekeeping/claude'
 import { LINEAR, TICKET_READS, WRITE_VERBS, connectorPermissions } from '../../../src/main/housekeeping/connectors'
 import { TASKS } from '../../../src/main/housekeeping/prompts'
 import { HOUSEKEEPING_TIMEOUT_MS, KILL_GRACE_MS } from '../../../src/main/housekeeping/types'
 import type { HousekeepingTask } from '../../../src/main/housekeeping/types'
+import { migrate } from '../../../src/main/store/db'
+import { applyTicketStates, openTickets, recordTickets, ticketsForSession } from '../../../src/main/store/tickets'
+import { TicketRefresher } from '../../../src/main/tickets/refresh'
+import type { Found, TicketStateType } from '../../../src/shared/tickets'
 import { FakeClaudeOneShot, claudeResult } from './fakes'
 
 interface Spawned {
@@ -56,9 +61,10 @@ const reachable = (args: string[], tool: string) =>
 
 interface ToolCall {
   name: string
+  input?: unknown
   /** `ok` (default) answers the call, `error` answers it with `is_error: true`, `none` leaves it unanswered. */
   result?: 'ok' | 'error' | 'none'
-  /** A good answer's content (default `{"identifier":"INT-1"}`): a string, or text blocks. */
+  /** A good answer's content, defaulting to a completed issue. */
   content?: unknown
 }
 
@@ -70,14 +76,14 @@ interface ToolCall {
  */
 function ticketStream(structured: unknown, calls: ToolCall[], extra: Record<string, unknown> = {}): string {
   const lines: unknown[] = [{ type: 'system', subtype: 'init', session_id: 's1', tools: ['ToolSearch', 'StructuredOutput'] }]
-  const call = (id: string, name: string, input: unknown, result: ToolCall['result'] = 'ok', ok: unknown = '{"identifier":"INT-1"}') => {
+  const call = (id: string, name: string, input: unknown, result: ToolCall['result'] = 'ok', ok: unknown = '{"identifier":"INT-1","status":"Done","statusType":"completed"}') => {
     lines.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null })
     if (result === 'none') return
     const content = result === 'error' ? 'Error: Entity not found: Issue' : ok
     const block = { tool_use_id: id, type: 'tool_result', content, ...(result === 'error' ? { is_error: true } : {}) }
     lines.push({ type: 'user', message: { role: 'user', content: [block] }, parent_tool_use_id: null })
   }
-  calls.forEach((c, i) => call(`toolu_${i}`, c.name, { id: 'INT-1' }, c.result, c.content))
+  calls.forEach((c, i) => call(`toolu_${i}`, c.name, c.input ?? { id: 'INT-1' }, c.result, c.content))
   call('toolu_answer', 'StructuredOutput', structured)
   lines.push({ type: 'rate_limit_event', rate_limit_info: {} })
   lines.push({ ...JSON.parse(claudeResult(structured, { num_turns: calls.length + 2, stop_reason: 'tool_use' })), ...extra })
@@ -227,7 +233,7 @@ describe('ClaudeHousekeeper', () => {
       ],
     }
     for (const [label, calls] of Object.entries(accepted)) {
-      const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }))
+      const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }), [...SERVERS, 'linear'])
       expect((await hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1')).value, label).toEqual({ tickets })
     }
 
@@ -262,20 +268,134 @@ describe('ClaudeHousekeeper', () => {
     ]
     // INT-1's read returned (as text blocks); INT-2's was denied; INT-24 appears only inside INT-2426.
     const calls: ToolCall[] = [
-      { name: 'mcp__claude_ai_Linear__get_issue', content: [{ type: 'text', text: '{"identifier":"INT-1","parent":"INT-2426"}' }] },
+      { name: 'mcp__claude_ai_Linear__get_issue', content: [{ type: 'text', text: '{"identifier":"INT-1","status":"Done","parent":"INT-2426"}' }] },
       { name: 'mcp__claude_ai_Linear__get_issue', result: 'error' },
     ]
     const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }))
     expect((await hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1\nINT-2\nINT-24')).value).toEqual({ tickets: [tickets[0]] })
 
     // A list_issues answer vouches for every ticket it lists, in a plain-string result too.
-    const listed = [{ name: 'mcp__claude_ai_Linear__list_issues', content: '{"issues":[{"identifier":"INT-1"},{"identifier":"INT-2"}]}' }]
+    const listed = [{ name: 'mcp__claude_ai_Linear__list_issues', content: JSON.stringify({ issues: tickets.slice(0, 2) }) }]
     const both = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, listed) }))
     expect((await both.hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1\nINT-2')).value).toEqual({ tickets: tickets.slice(0, 2) })
 
     // A read that returned but showed none of them leaves nothing to apply.
     const empty = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, [{ name: 'mcp__claude_ai_Linear__get_issue', content: 'No issue found' }]) }))
     expect((await empty.hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1')).value).toEqual({ tickets: [] })
+  })
+
+  it('takes structured connector state and discards nested error content', async () => {
+    const tickets = [
+      { id: 'TST-1', status: 'Done', statusType: 'completed' },
+      { id: 'TST-2', status: 'Done', statusType: 'completed' },
+      { id: 'TST-3', status: 'Done', statusType: 'completed' },
+    ]
+    const read = (content: unknown) => ({ name: 'mcp__claude_ai_Linear__get_issue', content })
+    const completion = { identifier: 'TST-2', status: 'Done', statusType: 'completed' }
+    const calls = [
+      read(JSON.stringify({ identifier: 'TST-1', state: { name: 'Todo', type: 'unstarted' } })),
+      read({ content: { isError: true, content: [{ type: 'text', text: JSON.stringify(completion) }] } }),
+      read(JSON.stringify({ identifier: 'TST-3', status: 'Todo' })),
+    ]
+    const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }))
+    expect((await hk.run('tickets', 'TST-1\nTST-2\nTST-3')).value).toEqual({ tickets: [
+      { id: 'TST-1', status: 'Todo', statusType: 'unstarted' },
+      { id: 'TST-3', status: 'Todo', statusType: null },
+    ] })
+  })
+
+  it('refreshes verified moves once per cycle and keeps their original links in a mixed batch', async () => {
+    using db = new DatabaseSync(':memory:')
+    migrate(db)
+    const found = (id: string, at = 100): Found => ({
+      ticket: { id, title: 'Fixture issue', description: null, url: `https://linear.app/fixture/issue/${id}/old-slug`,
+        status: 'Todo', statusType: 'unstarted', updatedAt: null },
+      at, createdAt: at,
+    })
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    const raceUuid = '00000000-0000-4000-8000-000000000006'
+    const created = ['OLD-1', 'OLD-2', 'OLD-3', 'OLD-4', 'OLD-5', 'OLD-6', 'OLD-7', 'OLD-8', 'TST-2'].map((id) => found(id))
+    created[0].uuid = uuid
+    created[5].uuid = raceUuid
+    recordTickets(db, 'claude', 'creator', { created, seen: [] }, 100)
+    recordTickets(db, 'codex', 'duplicate', { created: [found('NEW-2', 150)], seen: [] }, 150)
+    const get = (id: string, issue: unknown): ToolCall =>
+      ({ name: 'mcp__fixture_linear__get_issue', input: { id }, content: JSON.stringify(issue) })
+    const list = (issues: unknown[]): ToolCall =>
+      ({ name: 'mcp__fixture_linear__list_issues', content: JSON.stringify({ issues }) })
+    const state = (id: string, status: string, statusType: TicketStateType) => ({ id, status, statusType })
+    const newUrl = 'https://linear.app/fixture/issue/NEW-1/current-slug'
+    const calls = [
+      get(uuid, { id: uuid, identifier: 'NEW-1', url: newUrl, status: 'Doing' }),
+      get('OLD-2', { identifier: 'NEW-2', previousIdentifiers: ['OLD-2'], status: 'Doing' }),
+      { ...get('OLD-3', { identifier: 'NEW-3' }), result: 'error' as const },
+      list([
+        { identifier: 'OTHER-4', title: 'Fixture issue', description: 'Mentions OLD-4' },
+        { identifier: 'NEW-5', previousIdentifiers: ['OLD-5'] },
+        { identifier: 'OTHER-5', previousIdentifiers: ['OLD-5'] },
+        { identifier: 'NEW-7', previousIdentifiers: ['OLD-7'], status: 'Canceled' },
+      ]),
+      get(raceUuid, { identifier: 'NEW-6', uuid: raceUuid, status: 'Doing' }),
+      { ...get('OLD-8', { identifier: 'NEW-8' }), name: 'mcp__other__get_issue' },
+      get('TST-2', { identifier: 'BAD-8', title: 'sample' }),
+    ]
+    const replies = [
+      ticketStream({ tickets: [
+        state('NEW-1', 'Doing', 'started'), state('NEW-2', 'Doing', 'started'), state('NEW-3', 'Done', 'completed'),
+        state('OTHER-4', 'Done', 'completed'), state('OLD-4', 'Done', 'completed'), state('NEW-5', 'Done', 'completed'),
+        state('NEW-6', 'Doing', 'started'), state('NEW-7', 'Canceled', 'canceled'), state('NEW-8', 'Done', 'completed'),
+        state('BAD-8', 'Done', 'completed'),
+      ] }, calls),
+      ticketStream({ tickets: [state('NEW-1', 'Done', 'completed')] }, [get(uuid, { id: uuid, identifier: 'NEW-1', status: 'Done' })]),
+    ]
+    const { hk, spawned } = setup(() => new FakeClaudeOneShot({ stdout: replies.shift()! }), ['fixture_linear'])
+    let at = 200
+    const apply = (ids: string[], states: Parameters<typeof applyTicketStates>[2], started: number) => {
+      if (started === 200) {
+        // A session read this ticket after the batch started.
+        const latest = found('OLD-6', 201)
+        latest.uuid = raceUuid
+        latest.ticket.status = 'Done'
+        latest.ticket.statusType = 'completed'
+        recordTickets(db, 'codex', 'reader', { created: [], seen: [latest] }, 201)
+      }
+      return applyTicketStates(db, ids, states, started)
+    }
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: (limit) => openTickets(db, limit), apply, now: () => at })
+    expect(await refresher.refreshNow()).toBe(true)
+    expect(ticketsForSession(db, 'claude', 'creator').map(({ id, url, statusType }) => [id, url, statusType])).toEqual([
+      ['NEW-1', newUrl, 'started'],
+      ['NEW-2', 'https://linear.app/fixture/issue/NEW-2/old-slug', 'started'],
+      ['OLD-3', created[2].ticket.url, 'unstarted'],
+      ['OLD-4', created[3].ticket.url, 'unstarted'],
+      ['OLD-5', created[4].ticket.url, 'unstarted'],
+      ['NEW-6', 'https://linear.app/fixture/issue/NEW-6', 'completed'],
+      ['NEW-7', 'https://linear.app/fixture/issue/NEW-7', 'canceled'],
+      ['OLD-8', created[7].ticket.url, 'unstarted'],
+      ['TST-2', created[8].ticket.url, 'unstarted'],
+    ])
+    expect(ticketsForSession(db, 'codex', 'duplicate')).toEqual([])
+    // Replaying the original creation neither restores the old key nor links it to another session.
+    expect(recordTickets(db, 'claude', 'fork', { created, seen: [] }, 250)).toBe(false)
+    expect(ticketsForSession(db, 'claude', 'fork')).toEqual([])
+    at = 300
+    expect(await refresher.refreshNow()).toBe(true)
+    const prompt = spawned[1].child.prompt
+    expect(prompt.split('\n').filter((line) => line.startsWith('NEW-')).sort()).toEqual([`NEW-1 ${uuid}`, 'NEW-2'])
+    expect(prompt).not.toMatch(/^(OLD-1|OLD-2|OLD-6|OLD-7|NEW-6|BAD-8)(\s|$)/m)
+    expect(prompt).toMatch(/^TST-2$/m)
+    expect(ticketsForSession(db, 'claude', 'creator')[0]).toMatchObject({ id: 'NEW-1', url: newUrl, statusType: 'completed' })
+  })
+
+  it('rejects a claimed previous key when Linear returns a conflicting UUID', async () => {
+    const known = '00000000-0000-4000-8000-000000000010'
+    const other = '00000000-0000-4000-8000-000000000011'
+    const answer = { id: 'NEW-1', status: 'Done', statusType: 'completed' }
+    const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets: [answer] }, [{
+      name: 'mcp__claude_ai_Linear__get_issue', input: { id: known },
+      content: JSON.stringify({ identifier: 'NEW-1', uuid: other, previousIdentifiers: ['OLD-1'], status: 'Done', statusType: 'completed' }),
+    }]) }))
+    expect((await hk.run('tickets', `OLD-1 ${known}`)).value).toEqual({ tickets: [] })
   })
 
   it('a ticket stream with no result line or an error result rejects', async () => {

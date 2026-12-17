@@ -19,11 +19,13 @@
   background: none;
   color: var(--fg-tertiary);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 /* Under a card it sits at the left; inside a row (a group member's "+N") the row centers it. */
 .side > .toggle {
   align-self: flex-start;
+  max-width: 100%;
 }
 
 .toggle:hover {
@@ -56,6 +58,7 @@
 
 .icons {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--gap-xs);
 }
@@ -78,8 +81,9 @@
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--gap-sm);
+  gap: var(--gap-xs) var(--gap-md);
   min-width: 0;
 }
 
@@ -92,9 +96,12 @@
   flex-shrink: 0;
 }
 
+/* The title takes what the chips, age and icons leave. A row whose fixed parts leave less than a few characters wraps
+   its right-hand parts to a second line rather than squeezing the title to nothing or widening the column. */
 .title {
   display: flex;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 4ch;
   padding: 0;
   border: none;
   background: none;
@@ -121,6 +128,7 @@
 .actions {
   display: flex;
   flex-shrink: 0;
+  margin-left: auto;
   gap: var(--gap-xs);
 }
 

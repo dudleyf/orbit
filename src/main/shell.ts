@@ -5,7 +5,8 @@ import { userInfo } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { errorMessage } from '../shared/errors'
-import type { ShellRun } from '../shared/shell'
+import { ProgramStatus } from './programStatus'
+import { checkState, type Activities, type ShellRun } from '../shared/shell'
 import { claudeChildEnv, claudeSessionEnv } from './providers/claude/binary'
 import { throttleByKey } from './throttle'
 import { withDeadline } from './timeout'
@@ -222,6 +223,7 @@ const endsInHighSurrogate = (s: string): boolean => /[\uD800-\uDBFF]$/.test(s)
  * the next chunk completes it, or the stream ends (finish).
  */
 class Bounded {
+  constructor(private readonly status?: ProgramStatus) {}
   private head = ''
   private tail = ''
   private cut = 0
@@ -245,6 +247,7 @@ class Bounded {
 
   private keep(chunk: string): void {
     if (!chunk) return
+    if (chunk.includes('\x1b')) this.status?.feed(chunk)
     chunk = stripAnsi(chunk).replace(/\r\n/g, '\n')
     const half = Math.floor(SHELL_OUTPUT_MAX / 2)
     if (this.head.length < half) {
@@ -270,6 +273,8 @@ class Bounded {
 }
 
 interface Live {
+  status?: ProgramStatus
+  superseded?: boolean
   /** Its output fields are filled in once it ends (snapshot reads the live streams until then). */
   run: ShellRun
   /** Null until it started, and once it ended. */
@@ -295,13 +300,46 @@ const OUTPUT_BROADCAST_MS = 200
  */
 export class ShellRuns {
   private readonly bySession = new Map<string, Live[]>()
-  private readonly changed: (key: string) => void
+  private readonly changed: (key: string, outputOnly?: boolean) => void
 
   constructor(
-    changed: (key: string, shells: ShellRun[]) => void,
+    changed: (key: string, shells: ShellRun[], outputOnly: boolean) => void,
     private readonly spawnShell: SpawnShell = spawnSessionShell,
   ) {
-    this.changed = throttleByKey((key) => changed(key, this.list(key)), OUTPUT_BROADCAST_MS)
+    // A burst that only writes output needs no copy of earlier checks. A start, end or removal
+    // anywhere in the burst sends the complete roster so the renderer can reconcile it.
+    const full = new Set<string>()
+    const notify = throttleByKey((key) => {
+      const outputOnly = !full.delete(key)
+      const lives = this.bySession.get(key) ?? []
+      changed(key, (outputOnly ? lives.filter((l) => l.run.running) : lives).map(snapshot), outputOnly)
+    }, OUTPUT_BROADCAST_MS)
+    this.changed = (key, outputOnly = false) => {
+      if (!outputOnly) full.add(key)
+      notify(key)
+    }
+  }
+
+  roots(key: string): number[] {
+    return (this.bySession.get(key) ?? []).flatMap(({ child, run }) => child?.pid && !run.stopped ? [child.pid] : [])
+  }
+
+  activity(): Activities {
+    const result: Activities = []
+    for (const [key, lives] of this.bySession) {
+      const entries = lives.flatMap((l) => l.run.running ? l.status?.list() ?? [] : [])
+      for (const { run, superseded } of lives) {
+        if (!run.watched || run.stopped) continue
+        if (run.running) entries.push({ state: 'working', text: run.command })
+        else if (!superseded && checkState(run) === 'Failed') entries.push({ state: 'error', text: run.command })
+      }
+      if (entries.length) result.push([key, entries])
+    }
+    return result
+  }
+
+  dismiss(key: string, id: string) {
+    if (this.bySession.get(key)?.some(({ run }) => run.id === id && !run.running && run.watched)) this.consume(key, [id])
   }
 
   /** How many commands are running now, across every session (the quit guard counts them). */
@@ -317,13 +355,15 @@ export class ShellRuns {
   }
 
   /** Runs `command` in `cwd` for the session; the thread hears of it at once and as its output comes. */
-  start(key: string, cwd: string, command: string): ShellRun {
-    const run: ShellRun = { id: randomUUID(), command, stdout: '', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
+  start(key: string, cwd: string, command: string, watched = false): ShellRun {
+    const status = new ProgramStatus()
+    const run: ShellRun = { ...(watched ? { watched: true } : {}), id: randomUUID(), command, stdout: '', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
     const live: Live = {
       run,
       child: null,
-      stdout: new Bounded(),
-      stderr: new Bounded(),
+      status,
+      stdout: new Bounded(status),
+      stderr: new Bounded(status),
       forceKill: null,
       end: (patch) => {
         if (!run.running) return
@@ -331,6 +371,14 @@ export class ShellRuns {
         live.stderr.finish()
         // Its output is final now: read once, not on every list.
         Object.assign(run, patch, { running: false, stdout: live.stdout.text(), stderr: live.stderr.text() })
+        // A later completed check replaces earlier board results, even if the older run finishes last
+        // or the newer result is subsequently dismissed. Keep both outputs available in the thread.
+        if (run.watched && !run.stopped) {
+          for (const prior of this.bySession.get(key) ?? []) {
+            if (prior === live) break
+            if (prior.run.watched && prior.run.command === command) prior.superseded = true
+          }
+        }
         // A stopped command's group keeps its forced kill: the shell closing says nothing of what it started.
         if (live.forceKill && !run.stopped) clearTimeout(live.forceKill)
         live.child = null
@@ -354,11 +402,11 @@ export class ShellRuns {
       child.stderr.setEncoding('utf8')
       child.stdout.on('data', (chunk: string) => {
         live.stdout.add(chunk)
-        this.changed(key)
+        this.changed(key, true)
       })
       child.stderr.on('data', (chunk: string) => {
         live.stderr.add(chunk)
-        this.changed(key)
+        this.changed(key, true)
       })
       child.on('error', (err) => live.end({ error: errorMessage(err) }))
       child.on('close', (code, signal) => live.end({ exitCode: code, signal }))
@@ -398,7 +446,7 @@ export class ShellRuns {
    * or `recorded` says a refusal came after the session recorded it, they are the record's and are forgotten.
    */
   async carry<T>(key: string, send: (shells: ShellRun[]) => Promise<T>, recorded: (err: unknown) => boolean): Promise<T> {
-    const carried = (this.bySession.get(key) ?? []).filter((l) => !l.run.running).map(snapshot)
+    const carried = (this.bySession.get(key) ?? []).filter((l) => !l.run.running && !l.run.watched).map(snapshot)
     const ids = carried.map((r) => r.id)
     try {
       const sent = await send(carried)

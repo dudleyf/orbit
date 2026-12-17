@@ -671,6 +671,13 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(events.find((x) => x.e.type === 'run.failed')!.e).toEqual({ type: 'run.failed', message: 'API Error: overloaded' })
   })
 
+  it('does not spend a delivery reservation if the child cannot spawn', async () => {
+    const adapter = new ClaudeAdapter({ injectSkills: noSkills, binPath: '/fake/claude', env: {}, spawn: () => { throw new Error('no keeper') } })
+    const beforeWrite = vi.fn()
+    await expect(adapter.start(cfg(), { ...msg('hello'), beforeWrite })).rejects.toThrow('no keeper')
+    expect(beforeWrite).not.toHaveBeenCalled()
+  })
+
   it('missing claude binary rejects with "claude not found"', async () => {
     const adapter = new ClaudeAdapter({ injectSkills: noSkills, env: { ORBIT_CLAUDE_BIN: '/nonexistent/orbit/claude' } })
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(/claude not found at \/nonexistent\/orbit\/claude/)

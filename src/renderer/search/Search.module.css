@@ -3,11 +3,14 @@
   position: relative;
   display: flex;
   align-items: center;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: var(--size-height-standard-sm);
 }
 
+/* The field can shrink in either navigation layout while its menu keeps its own measure. */
 .field {
   width: 220px;
+  max-width: 100%;
 }
 
 .menu {

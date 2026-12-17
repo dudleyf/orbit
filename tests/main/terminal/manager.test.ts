@@ -192,11 +192,15 @@ describe('TerminalManager', () => {
     manager.open('s', 'shell', spec(), SIZE)
     manager.open('s', 'agent', spec(), SIZE)
     host.posted.length = 0
-    const closing = manager.closeIdle('s')
+    manager.open('child', 'shell', spec(), SIZE)
+    manager.open('other', 'shell', spec(), SIZE)
+    const closing = manager.closeIdle(new Set(['s', 'child']))
     await vi.waitFor(() => expect(host.posted.some((m) => m.type === 'kill')).toBe(true))
     for (const m of host.posted.splice(0)) if (m.type === 'kill') host.say({ type: 'exit', id: m.id, exitCode: 0, signal: 1 })
     await closing
     expect(manager.list('s').map((t) => t.kind)).toEqual(['agent'])
+    expect(manager.list('child')).toEqual([])
+    expect(manager.list('other')).toHaveLength(1)
     expect(manager.replay(ended.id)).toBe('')
   })
 
@@ -225,7 +229,7 @@ describe('TerminalManager', () => {
       manager.open('s', 'shell', spec(), SIZE)
       host.state.answersProbes = false
       host.posted.length = 0
-      const closing = manager.closeIdle('s')
+      const closing = manager.closeIdle(new Set(['s']))
       await vi.advanceTimersByTimeAsync(2_500)
       await closing
       expect(host.posted.filter((m) => m.type === 'kill')).toEqual([])
@@ -239,7 +243,7 @@ describe('TerminalManager', () => {
     const { host, manager } = setUp()
     const t = manager.open('s', 'shell', spec(), SIZE)
     host.state.answersProbes = false
-    const closing = manager.closeIdle('s')
+    const closing = manager.closeIdle(new Set(['s']))
     // The fresh read finds a job started since the last poll.
     host.say({ type: 'activity', id: t.id, foreground: 'zsh', children: true })
     // Then answers the probe waiting for it.
@@ -396,4 +400,18 @@ describe('cleanUpWithTerminals', () => {
     expect(await cleanUpWithTerminals('/wt', false, cleanUp, { closeInside: async () => 0 })).toBe(result)
     expect(cleanUp).toHaveBeenCalledTimes(1)
   })
+})
+
+it('tracks a reported subtask in its terminal until exit, without consuming the terminal data', () => {
+  const { host, manager, data } = setUp()
+  const { id } = manager.open('run:r1', 'shell', spec(), SIZE)
+  const report = '\x1b]7501;state=working:id=test:progress=20\x07'
+  host.say({ type: 'data', id, data: report })
+  expect(data).toEqual([[id, report]])
+  expect(manager.activity()).toEqual([['run:r1', [{ state: 'working', text: 'test · 20%' }]]])
+  host.say({ type: 'activity', id, foreground: '/bin/zsh', children: false })
+  expect(manager.activity()).toEqual([])
+  host.say({ type: 'data', id, data: report })
+  host.say({ type: 'exit', id, exitCode: 0, signal: 0 })
+  expect(manager.activity()).toEqual([])
 })

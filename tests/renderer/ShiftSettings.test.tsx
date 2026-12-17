@@ -130,14 +130,13 @@ describe('ShiftSettings', () => {
     expect(await stored(bridge)).toBeNull()
   })
 
-  it('is the Shifts section of Settings, after Schedule, and the Shifts page’s Night shift line opens it', async () => {
+  it('opens both Shifts and Schedule from the Shifts page’s Night shift line', async () => {
     const bridge = createFixtureBridge({ settings: { 'agent.preferred': 'claude', 'ui.selected': 'shifts' } })
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Night shift · 1:00 AM, every day' }))
     const nav = await screen.findByRole('tablist', { name: 'Settings sections' })
-    const names = within(nav).getAllByRole('tab').map((t) => t.textContent)
-    expect(names.slice(names.indexOf('Schedule'), names.indexOf('Schedule') + 2)).toEqual(['Schedule', 'Shifts'])
-    expect(within(nav).getByRole('tab', { name: 'Shifts' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('group', { name: 'Schedule' })).toBeInTheDocument()
+    expect(within(nav).getByRole('tab', { name: 'Shifts & schedule' })).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByRole('group', { name: 'Shifts' })).toBeInTheDocument()
   })
 })

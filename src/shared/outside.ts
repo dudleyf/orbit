@@ -1,3 +1,4 @@
+import { oneLine } from './text'
 import { knownNames } from './jobs'
 import { PROVIDER_TRAITS } from './providerTraits'
 import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
@@ -11,7 +12,7 @@ export const LEADING_COMMAND_TAG = /^\s*<(command-name|command-message|command-a
  * (<command-message>, <command-name>/x</command-name>, <command-args>y</command-args>); those read as "/x y". Any
  * other text, markup included, is kept as written.
  */
-export function outsideLine(text: string): string {
+export function outsideLine(text: string, max = Infinity): string {
   const parts: Record<string, string> = {}
   let rest = text
   for (let m = LEADING_COMMAND_TAG.exec(rest); m; m = LEADING_COMMAND_TAG.exec(rest)) {
@@ -20,7 +21,7 @@ export function outsideLine(text: string): string {
   }
   const name = parts['command-name']
   const head = name ? [name.startsWith('/') ? name : `/${name}`, parts['command-args'] ?? ''].join(' ') : (parts['command-message'] ?? '')
-  return `${head} ${rest}`.replace(/\s+/g, ' ').trim()
+  return oneLine(`${head} ${rest}`, max)
 }
 
 /** A path written from ~ (`~`, `~/work`) as the absolute path; any other path as it is. homeRelative's inverse. */
@@ -289,10 +290,10 @@ export function sessionFamilies(rows: OutsideRow[], now: number, pinned?: (row: 
     // Among equally explicit reasons the session itself comes first, then its side sessions newest first.
     const waiting = waitingMember([{ row, placement }, ...children])
     const working = [placement, ...children.map((c) => c.placement)].filter((p) => p.column === 'working')
-    // Each session's done is its own (Chad, 2026-12-08): while any side session is still in Recent (not marked done, not
-    // aged out), the card stays in Recent and not done, however its top session sits (marked done, pinned or not, or quiet
-    // longer).
-    const recent = placement.column === 'previous' || placement.done ? children.filter((c) => c.placement.column === 'recent') : []
+    // An open side session in Recent holds the family there. A pinned child can sit in Recent with its done mark held.
+    const recent = placement.column === 'previous' || placement.done
+      ? children.filter((c) => c.placement.column === 'recent' && !c.placement.done)
+      : []
     const family: Placement = waiting
       ? needsYouPlacement(waiting.placement.reason, lifted('needs_you'))
       : working.length

@@ -55,7 +55,7 @@ export function FolderPicker({
   ]
   const shown = value ? folderName(value) : 'Choose folder'
   return (
-    <div ref={rootRef} className={dialogStyles.menuRoot} title={value ?? undefined}>
+    <div ref={rootRef} className={`${dialogStyles.menuRoot} ${styles.folder}`} title={value ?? undefined}>
       <Dropdown
         ref={triggerRef}
         hierarchy="ghost"
@@ -64,6 +64,7 @@ export function FolderPicker({
         className={shared.verbatimControl}
         icon={<FolderOpen />}
         label={shown}
+        truncate
         aria-label={`Folder: ${shown}`}
         aria-haspopup="menu"
         aria-expanded={open}

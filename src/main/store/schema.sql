@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS pending_requests (
   UNIQUE (run_id, provider_request_id)
 );
 
+-- Each card checks for an open question and the oldest open approval. Rowid settles ties in creation time.
+CREATE INDEX IF NOT EXISTS idx_pending_open ON pending_requests(run_id, kind, created_at) WHERE state = 'open';
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -164,9 +167,9 @@ CREATE TABLE IF NOT EXISTS external_sessions (
 CREATE INDEX IF NOT EXISTS idx_external_sessions_state ON external_sessions(state, last_activity_at);
 CREATE INDEX IF NOT EXISTS idx_external_sessions_run ON external_sessions(run_id);
 
--- Turns of outside sessions (Claude and Codex) as their own records show them, for the week's agent hours: one row per
+-- Turns of outside sessions (Claude and Codex) as their own records show them, for rolling agent hours: one row per
 -- turn, keyed by its start (epoch ms) and its provider identity. ended_at is null while the turn runs; a later read of
--- the record moves it. Orbit's own turns are not here: they are counted from the events table.
+-- the record moves it. Orbit's events can describe the same turn, with more precise wait times.
 CREATE TABLE IF NOT EXISTS agent_turns (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
@@ -176,24 +179,32 @@ CREATE TABLE IF NOT EXISTS agent_turns (
   -- copy of the turn shares; '' when the record gives none. Copies are counted once by it. It is part of the key
   -- because Codex records starts in whole seconds, so two turns of one thread can share a start.
   turn_key TEXT NOT NULL DEFAULT '',
+  -- Only timestamps, including waits recovered from provider histories.
+  timing TEXT,
   PRIMARY KEY (provider, native_ref, started_at, turn_key)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_turns_started ON agent_turns(started_at);
 
--- Each outside session's background work beside its turns (Claude's background agents, shells and workflows, Codex's
--- sub-agent threads' turns), its spans merged into blocks (epoch ms): the agent hours count a block where it falls
--- outside its session's turns. A block read again merges into the rows it overlaps, so one row stands for it.
+-- Preserve individual worker identities until waits and fork copies have been removed.
 CREATE TABLE IF NOT EXISTS agent_background (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
   started_at INTEGER NOT NULL,
   ended_at INTEGER NOT NULL,
-  -- The identity of the block's earliest span (a Claude job id, a Codex sub-agent rollout's name and turn start), which a
-  -- fork's copy of the block shares: copies are counted once by it.
   block_key TEXT NOT NULL,
-  PRIMARY KEY (provider, native_ref, started_at)
+  timing TEXT,
+  PRIMARY KEY (provider, native_ref, block_key)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_background_ended ON agent_background(ended_at);
+
+-- Only timing and worker identity, never request content.
+CREATE TABLE IF NOT EXISTS agent_waits (
+  worker TEXT NOT NULL,
+  source TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  PRIMARY KEY (worker, source, started_at)
+);
 
 -- The activity (epoch ms) each outside session's turns were last read into agent_turns at: the hours scan reads a
 -- session again only once its activity moves past it. It is also the last known activity that ends a turn left open once
@@ -202,15 +213,19 @@ CREATE TABLE IF NOT EXISTS agent_turn_reads (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
   activity INTEGER NOT NULL,
+  partial INTEGER NOT NULL DEFAULT 0,
+  read_since INTEGER, -- Earliest requested time. A null legacy mark needs the longer rolling history.
   PRIMARY KEY (provider, native_ref)
 );
 
--- One reporting week and its frozen comparison. The current ratio still comes from runs and agent_turns.
+-- Legacy calendar-week snapshot. Rolling comparisons use the execution ledger.
 CREATE TABLE IF NOT EXISTS weekly_hours (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   week_start INTEGER NOT NULL,
   schedule TEXT NOT NULL,
   reset_provider TEXT,
+  version INTEGER,
+  capacity_ms INTEGER,
   previous_ratio REAL
 );
 
@@ -247,10 +262,12 @@ CREATE TABLE IF NOT EXISTS linear_card_links (
 -- updatedAt as a result gave it (ISO text); status and status_type by state_at, the time that state held (a result's
 -- updatedAt, else its result line's time; for the refresh lookup, when the lookup started; null when unknown, and a
 -- state of unknown time only fills a ticket with none). url is null until a result names it (get_issue and list_issues
--- results carry none). refreshed_at is when the refresh lookup last asked about it, found or not. Times other than
+-- results carry none). key_at is when the current key was observed. refreshed_at is when the refresh lookup last
+-- asked about it, found or not. Times other than
 -- updated_at are epoch ms.
 CREATE TABLE IF NOT EXISTS linear_tickets (
   id TEXT PRIMARY KEY,
+  uuid TEXT,
   title TEXT NOT NULL,
   description TEXT,
   url TEXT,
@@ -258,7 +275,14 @@ CREATE TABLE IF NOT EXISTS linear_tickets (
   status_type TEXT,
   updated_at TEXT,
   state_at INTEGER,
+  key_at INTEGER,
   refreshed_at INTEGER
+);
+
+-- Verified former keys point to the current record so a transcript replay cannot recreate a moved ticket.
+CREATE TABLE IF NOT EXISTS linear_ticket_aliases (
+  prior_id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES linear_tickets(id)
 );
 
 -- The session that created each ticket, keyed by the ticket alone: the first session recorded as creating it keeps it
@@ -800,6 +824,7 @@ CREATE TABLE IF NOT EXISTS shift_items (
   check_command TEXT NOT NULL DEFAULT '',
   -- The thread it was added from (a run id); null when none.
   source_run_id TEXT,
+  delegation TEXT,
   group_id TEXT REFERENCES shift_groups(id),
   shift_run_id TEXT REFERENCES shift_runs(id),
   position INTEGER NOT NULL,
@@ -860,4 +885,57 @@ CREATE TABLE IF NOT EXISTS plugin_retained_origins (
   plugin_id TEXT NOT NULL, source TEXT NOT NULL,
   run_id TEXT NOT NULL REFERENCES linear_session_links(run_id) ON DELETE CASCADE,
   PRIMARY KEY (source, run_id)
+);
+
+-- The turn authorized to delegate, and each worker it started. Keep the limits across a relaunch.
+CREATE TABLE IF NOT EXISTS delegation_turns (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  -- The original request survives turn end (seq = -1). A shift repair uses its workers and remaining budget.
+  request_seq INTEGER
+);
+CREATE TABLE IF NOT EXISTS delegation_workers (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  lead_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  corrected INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_delegation_lead ON delegation_workers(lead_id, seq);
+
+-- Only an agent-created Scratch child gets the exception to the project folder check.
+CREATE TABLE IF NOT EXISTS side_workspaces (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  parent_key TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  identity TEXT NOT NULL,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  retired INTEGER NOT NULL DEFAULT 0
+);
+
+-- A result is a stable copy, independent of later revisions and expiry of the working folder.
+CREATE TABLE IF NOT EXISTS side_results (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  message_seq INTEGER NOT NULL,
+  folder TEXT NOT NULL,
+  files TEXT NOT NULL,
+  PRIMARY KEY (run_id, message_seq)
+);
+
+-- A single encrypted phone grant and its write receipts. Neither table stores message text.
+CREATE TABLE IF NOT EXISTS mobile_grant (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  sealed BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_starts (
+  id TEXT PRIMARY KEY,
+  hash TEXT NOT NULL,
+  run_id TEXT,
+  card TEXT,
+  status TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_receipts (
+  id TEXT PRIMARY KEY,
+  hash TEXT NOT NULL,
+  status TEXT NOT NULL
 );

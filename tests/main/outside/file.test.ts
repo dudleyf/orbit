@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dismissOutsideSession, fileOutsideSession, runOpenWays, runRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
+import { dismissOutsideSession, fileOutsideSession, runOpenWays, runRows, openWays, outsideRows, sessionRefKey, type BoardRowOptions } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
 import { dbPath } from '../../../src/main/paths'
+import { codexBinPath } from '../../../src/main/providers/codex/binary'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistoryTurn } from '../../../src/main/providers/types'
 import type { Provider } from '../../../src/shared/types'
@@ -301,7 +302,7 @@ describe('outsideRows', () => {
       recordActivityAt: null,
       processRunning: null,
       opensIn: 'codex',
-      resumeCommand: expect.stringMatching(/^codex resume /),
+      resumeCommand: expect.stringMatching(new RegExp(`^${codexBinPath()} resume `)),
       needsYou: false,
       seenAt: null,
       markedDoneAt: null,
@@ -436,7 +437,7 @@ describe('opening a session in its app', () => {
   it('a Codex thread opens in the Codex app by its thread id', () => {
     expect(openWays(SOURCES, s({ provider: 'codex' }))).toEqual({
       url: 'codex://threads/01a1d0a2-b2a7-7a10-a2b7-3557588a4341',
-      resume: 'codex resume 01a1d0a2-b2a7-7a10-a2b7-3557588a4341',
+      resume: `${codexBinPath()} resume 01a1d0a2-b2a7-7a10-a2b7-3557588a4341`,
     })
   })
 
@@ -453,7 +454,7 @@ describe('opening a session in its app', () => {
 
   it("a run Orbit started on OpenRouter offers neither the Codex app nor `codex resume`: its model provider is only Orbit's to give", () => {
     const ref = '01a1d0a2-b2a7-7a10-a2b7-3557588a4341'
-    const ways = { url: `codex://threads/${ref}`, resume: `codex resume ${ref}` }
+    const ways = { url: `codex://threads/${ref}`, resume: `${codexBinPath()} resume ${ref}` }
     expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'openrouter/auto-code', origin: 'orbit' })).toEqual({ url: null, resume: null })
     expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'gpt-6.2-sol', origin: 'orbit' })).toEqual(ways)
     // One taken over from outside, on OpenRouter through the user's own Codex config, opens there as before.
@@ -522,9 +523,10 @@ describe('waiting and seen on the board row', () => {
   })
 
   it('names why it waits: an approval open in Orbit, then a question card, then a question asked in text; Claude desktop alone names none', () => {
-    const waitingOn = (ref: string) => (_: Provider, r: string) => r === ref
-    const reason = (id: string, waiting?: (p: Provider, r: string) => boolean) =>
-      outsideRows(db, '/Users/placeholder', SOURCES, { waiting }).find((r) => r.id === id)!.waitingReason
+    const waitingOn = (ref: string): BoardRowOptions['approvalFor'] =>
+      (_, nativeRef) => nativeRef === ref ? { id: 'held', cut: null, expandable: false } : undefined
+    const reason = (id: string, approvalFor?: BoardRowOptions['approvalFor']) =>
+      outsideRows(db, '/Users/placeholder', SOURCES, { approvalFor }).find((r) => r.id === id)!.waitingReason
 
     const asked = session()
     const askedId = upsertExternalSession(db, asked).id

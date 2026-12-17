@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { watch as fsWatch } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { errorMessage } from '../../shared/errors'
 import { isMissing } from '../fsErrors'
@@ -32,10 +32,17 @@ export interface SessionHolder {
   peerProtocol: number | null
   /** 'interactive' for a session a person drives (desktop or terminal). */
   kind: string | null
+  /** Claude's short background job id, the argument to `claude attach`. */
+  jobId?: string
   /** When the process started, as `ps -o lstart` prints it in UTC; null when the record has none. */
   procStart: string | null
   /** Its pid runs now and started at procStart: the record is not left over from an exited process. */
   verified: boolean
+}
+
+// A terminal can share a background session with Orbit. A desktop host or a foreground CLI has no such attachment.
+export function backgroundJob(holder: SessionHolder | null): string | undefined {
+  return holder?.verified && holder.kind === 'bg' && !holder.hostSessionId ? holder.jobId : undefined
 }
 
 type HolderRecord = Omit<SessionHolder, 'verified'>
@@ -69,6 +76,7 @@ export async function readRegistry(dir: string): Promise<HolderRecord[]> {
       socketPath: str(raw['messagingSocketPath']),
       peerProtocol: typeof raw['peerProtocol'] === 'number' ? raw['peerProtocol'] : null,
       kind: str(raw['kind']),
+      ...(typeof raw['jobId'] === 'string' && /^[a-f0-9]{8}$/.test(raw['jobId']) ? { jobId: raw['jobId'] } : {}),
       procStart: str(raw['procStart']),
     }
   }
@@ -156,32 +164,48 @@ export async function processesIn(path: string, listing: Promise<ProcessListing>
 /** One spelling of a start time: ps pads a one-digit day with a space, the record may not. */
 const normalizeStart = (s: string): string => s.trim().replace(/\s+/g, ' ')
 
+/** `ps` lines of a pid and the rest of the line: `[pid, rest]` for each. */
+const pidLines = (out: string): [number, string][] =>
+  out.split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line)
+    return m ? [[Number(m[1]), m[2]!] as [number, string]] : []
+  })
+
 /** Read only: each pid's start time as `ps -o lstart` prints it in UTC (how the CLI records procStart); null when ps fails. */
 export async function readProcStarts(pids: number[]): Promise<Map<number, string> | null> {
   if (!pids.length) return new Map()
   const out = await ps(['-o', 'pid=,lstart=', '-p', pids.join(',')], { ...process.env, TZ: 'UTC' })
-  if (out === null) return null
-  return new Map(
-    out.split('\n').flatMap((line) => {
-      const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line)
-      return m ? [[Number(m[1]), normalizeStart(m[2]!)] as const] : []
-    }),
-  )
+  return out === null ? null : new Map(pidLines(out).map(([pid, start]) => [pid, normalizeStart(start)]))
 }
 
 /** How the Claude desktop app marks the CLI process it runs for a session: its own session id, in the environment. */
 const HOST_SESSION_RE = /\bCLAUDE_CODE_HOST_SESSION_ID=(local_[\w-]+)/g
 
-/** The desktop session ids (local_…) named by CLAUDE_CODE_HOST_SESSION_ID in `ps -E` output. */
-export const hostSessionIds = (psOutput: string): Set<string> => new Set(Array.from(psOutput.matchAll(HOST_SESSION_RE), (m) => m[1]!))
+/**
+ * The desktop session ids (local_…) a Claude CLI runs for: CLAUDE_CODE_HOST_SESSION_ID in a process's environment
+ * (`envs`, `ps -E` lines of pid and args), counted only where that process's executable (`exes`, `ps` lines of pid and
+ * comm, its path) is a `claude` CLI. Everything a session starts inherits the variable, and a child left running (a
+ * dev server, a shell) outlives the CLI: read as a holder, it would keep a closed session looking open.
+ */
+export function hostSessionIds(envs: string, exes: string): Set<string> {
+  const claude = new Set(pidLines(exes).filter(([, exe]) => basename(exe) === 'claude').map(([pid]) => pid))
+  const ids = new Set<string>()
+  for (const [pid, rest] of pidLines(envs)) {
+    // ps -E prints the environment after the args, so the last mention is the process's own (an arg can name one too).
+    const id = claude.has(pid) ? Array.from(rest.matchAll(HOST_SESSION_RE)).at(-1)?.[1] : undefined
+    if (id) ids.add(id)
+  }
+  return ids
+}
 
 /**
- * Read only: the desktop sessions a process runs for now, from the environment `ps -E` shows for the user's own
- * processes (the desktop app starts each session's CLI with CLAUDE_CODE_HOST_SESSION_ID). Null when unreadable.
+ * Read only: the desktop sessions a Claude CLI runs for now, from the environment `ps -E` shows for the user's own
+ * processes (the desktop app starts each session's CLI with CLAUDE_CODE_HOST_SESSION_ID) and each process's executable.
+ * Null when unreadable.
  */
 export async function runningHostSessions(): Promise<Set<string> | null> {
-  const out = await ps(['-E', '-ww', '-axo', 'args='])
-  return out === null ? null : hostSessionIds(out)
+  const [envs, exes] = await Promise.all([ps(['-E', '-ww', '-axo', 'pid=,args=']), ps(['-axo', 'pid=,comm='])])
+  return envs === null || exes === null ? null : hostSessionIds(envs, exes)
 }
 
 /**
@@ -228,7 +252,7 @@ export interface LivenessDeps {
   /** The first registry read: the sessions it shows held (every other one is not). */
   onFirstRead?: (held: ReadonlySet<string>) => void
   /** Sessions a live process now holds (`started`) or no longer does (`gone`), by native ref. */
-  onChange: (started: string[], gone: string[]) => void
+  onChange: (started: string[], gone: string[], attachmentChanged: boolean) => void
   /**
    * The holders of the sessions a read found newly held, after onChange; the first read reports every session held
    * then. Optional.
@@ -342,12 +366,17 @@ export class ClaudeLiveness {
     if (!this.known) this.deps.onFirstRead?.(new Set(next.keys()))
     const started = [...next.keys()].filter((ref) => !this.holders.has(ref))
     const gone = this.known ? [...this.holders.keys()].filter((ref) => !next.has(ref)) : []
+    // The same session can move between a foreground CLI and a shared job between reads.
+    const attachmentChanged = [...next].some(([ref, holder]) => {
+      const previous = this.holders.get(ref)
+      return previous && backgroundJob(previous) !== backgroundJob(holder)
+    })
     const pids = new Set([...next.values()].map((h) => String(h.pid)))
     for (const k of this.verifiedStarts) if (!pids.has(k.slice(0, k.indexOf(':')))) this.verifiedStarts.delete(k)
     this.holders = next
     this.known = true
     this.arm()
-    if (started.length || gone.length) this.deps.onChange(started, gone)
+    if (started.length || gone.length || attachmentChanged) this.deps.onChange(started, gone, attachmentChanged)
     if (started.length) this.deps.onStarted?.(started.map((ref) => next.get(ref)!))
   }
 

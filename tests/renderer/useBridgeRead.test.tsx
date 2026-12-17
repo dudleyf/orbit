@@ -96,9 +96,9 @@ describe('useBridgeRead', () => {
 })
 
 describe('WeekHoursProvider', () => {
-  const HOURS: WeekHours = { weekStart: 0, agentMs: 1, humanMs: 1, ratio: 1, previousRatio: null }
+  const HOURS: WeekHours = { agentMs: 1, previousAgentMs: 0 }
 
-  it('reads the hours again on a usage or schedule change, not on a session change or another setting', async () => {
+  it('keeps rolling hours independent of usage, old capacity overrides and shifts', async () => {
     const { onChange, emit } = channel()
     const get = vi.fn(async () => HOURS)
     render(
@@ -114,10 +114,12 @@ describe('WeekHoursProvider', () => {
     expect(get).toHaveBeenCalledTimes(1)
     emit({ kind: 'usage' })
     emit({ kind: 'settings', key: SCHEDULE_KEY })
-    expect(get).toHaveBeenCalledTimes(3)
+    expect(get).toHaveBeenCalledTimes(1)
+    emit({ kind: 'settings', key: 'hours.capacity.0' })
+    expect(get).toHaveBeenCalledTimes(1)
   })
 
-  it('reads the hours again when the default agent or the hidden providers change, since the week follows the default agent', async () => {
+  it('keeps the reporting week independent of provider preferences', async () => {
     const { onChange, emit } = channel()
     const get = vi.fn(async () => HOURS)
     render(
@@ -128,6 +130,6 @@ describe('WeekHoursProvider', () => {
     await flush()
     emit({ kind: 'settings', key: AGENT_PREFERRED_KEY })
     emit({ kind: 'settings', key: HIDDEN_KEY })
-    expect(get).toHaveBeenCalledTimes(3)
+    expect(get).toHaveBeenCalledTimes(1)
   })
 })

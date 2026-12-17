@@ -1,6 +1,7 @@
 import { Button, HStack, Text } from '@orbit/design-system'
 import { memo } from 'react'
-import { shellOutput, type ShellRun } from '../../shared/shell'
+import { useCopy } from '../state/useCopy'
+import { checkState, shellOutput, type ShellRun } from '../../shared/shell'
 import md from './Markdown.module.css'
 import styles from './ThreadView.module.css'
 
@@ -51,9 +52,41 @@ export const ShellBlock = memo(function ShellBlock({ command, stdout, stderr, ru
 })
 
 /** A command Orbit keeps (running, or waiting for the next message), as the agent will read it. Memoized on the run. */
-export const RunBlock = memo(function RunBlock({ run, onStop }: { run: ShellRun; onStop?: (runId: string) => void }) {
+export const RunBlock = memo(function RunBlock({ run, onStop, onDismiss, onDraft }: {
+  run: ShellRun
+  onStop?: (runId: string) => void
+  onDismiss?: () => void
+  onDraft?: ((excerpt: string) => void) | undefined
+}) {
+  if (run.watched && !run.running) return <CheckResult run={run} onDismiss={onDismiss} onDraft={onDraft} />
   return <ShellBlock command={run.command} {...shellOutput(run)} running={run.running} onStop={onStop && (() => onStop(run.id))} />
 })
+
+function CheckResult({ run, onDismiss, onDraft }: {
+  run: ShellRun
+  onDismiss: (() => void) | undefined
+  onDraft: ((excerpt: string) => void) | undefined
+}) {
+  const state = checkState(run)
+  const { stdout, stderr } = shellOutput(run)
+  const excerpt = [stdout.slice(-1500), stderr.slice(-1500)].filter(Boolean).join('\n')
+  const prompt = 'Investigate and fix this failed check. Rerun it to verify.\n\n' + run.command + '\n' + excerpt
+  const { copy, copied } = useCopy(prompt)
+  return <div className={styles.shell}>
+    <details>
+      <summary style={{ cursor: 'pointer', overflowWrap: 'anywhere' }}>{state} · {run.command}</summary>
+      <ShellOutput stdout={stdout} stderr={stderr} />
+    </details>
+    {state === 'Failed' && <div className={styles.excerpt}><ShellOutput stdout={excerpt} stderr="" /></div>}
+    <HStack gap="gap-xs" align="center">
+      {state === 'Failed' && <>
+        {onDraft && <Button size="xs" hierarchy="ghost" onClick={() => onDraft(prompt)}>Draft a fix</Button>}
+        <Button size="xs" hierarchy="ghost" onClick={copy}>{copied === 'yes' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy handoff'}</Button>
+      </>}
+      <Button size="xs" hierarchy="ghost" onClick={onDismiss}>Dismiss</Button>
+    </HStack>
+  </div>
+}
 
 /** A command's output as an agent's code block shows: stdout, then stderr; nothing when it printed none. */
 function ShellOutput({ stdout, stderr }: { stdout: string; stderr: string }) {

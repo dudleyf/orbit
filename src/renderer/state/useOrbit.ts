@@ -7,12 +7,13 @@ import type { Attachment } from '../../shared/attachments'
 import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
 import type { SiteLayout } from '../../shared/siteGroups'
-import { sessionPlacement } from '../../shared/outside'
+import { sessionPlacement, workedAt } from '../../shared/outside'
 import { errorMessage } from '../../shared/errors'
 import { opensStarted } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
 import { RELEASE_NOTES_PLACE } from '../../shared/navigate'
+import { initialHistory, visit, destination, moveVisits } from './history'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, ThreadWidth, View, ViewIntent, VoiceStart } from '../views'
 import { useSettingsChoice } from './useSettingsChoice'
@@ -49,6 +50,16 @@ export function keep<T>(old: T | undefined, next: T): T {
   // Lists of different lengths differ: no need to serialize them.
   if (old === undefined || (Array.isArray(old) && Array.isArray(next) && old.length !== next.length)) return next
   return JSON.stringify(old) === JSON.stringify(next) ? old : next
+}
+
+/** Match listBoardRuns: a run's lastActivityAt is its last event or start, with equal times ordered by id. */
+function patchRuns(old: OutsideRow[], ids: Set<string>, rows: OutsideRow[]): OutsideRow[] {
+  const previous = old.filter((row) => ids.has(row.id))
+  if (keep(previous, rows) === previous) return old
+  return old.filter((row) => !ids.has(row.id)).concat(rows).sort((a, b) => {
+    if (a.lastActivityAt !== b.lastActivityAt) return a.lastActivityAt > b.lastActivityAt ? -1 : 1
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
 }
 
 /**
@@ -104,7 +115,11 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const railWidth = useSettingsChoice<number>(bridge.settings, RAIL_DEFAULT, readRailWidth)
   const threadWidth = useSettingsChoice<ThreadWidth>(bridge.settings, 'standard', readThreadWidth)
   /** The stored view key ('board', 'for-you', a session's); see views.ts. */
-  const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
+  const [history, setHistory] = useState(() => initialHistory('board'))
+  const currentVisit = history.entries[history.at]
+  const selectedSetting = currentVisit.key
+  const selected = useRef(selectedSetting)
+  selected.current = selectedSetting
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
   const [intent, setIntent] = useState<{ key: string; intent: ViewIntent } | null>(null)
   /** The view key Chad last navigated to himself (select); null for the view restored at launch. */
@@ -164,7 +179,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     void bridge.settings.get(SELECTED_KEY).then(
       (s) => {
         if (!live) return
-        setSelectedSetting(viewKey(viewFromKey(s)))
+        setHistory(initialHistory(viewKey(viewFromKey(s))))
         setReady(true)
       },
       (err: unknown) => {
@@ -180,12 +195,41 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         (err: unknown) => live && setRefreshError(errorMessage(err)),
       )
     void loadOutside()
-    // Runs on the board: loaded now and again whenever one starts, changes state, is filed or marked done.
-    const loadSessions = () =>
-      bridge.sessions.list().then(
-        (rows) => live && setSessionRows((old) => keep(old, rows)),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
+    // Apply reads in order. While one is in flight, collect every changed run for one follow-up read.
+    // A broad change or a failed read needs a complete snapshot before applying patches again.
+    let reading = false
+    let full = true
+    let linkExpiry = Infinity
+    const pending = new Set<string>()
+    const loadSessions = async (ids?: string[]) => {
+      if (!ids) full = true
+      else for (const id of ids) pending.add(id)
+      if (reading) return
+      reading = true
+      while (live && (full || pending.size)) {
+        const changed = full ? undefined : new Set(pending)
+        pending.clear()
+        full = false
+        try {
+          const rows = await bridge.sessions.list(changed && [...changed])
+          if (!live) break
+          // A finished shift may age off an untouched card even while this read is in flight.
+          if (changed && Date.now() >= linkExpiry) {
+            full = true
+            continue
+          }
+          if (!changed) linkExpiry = Infinity
+          for (const row of rows) if (row.shift?.expiresAt !== undefined) linkExpiry = Math.min(linkExpiry, row.shift.expiresAt)
+          setSessionRows((old) => changed ? patchRuns(old, changed, rows) : keep(old, rows))
+        } catch (err) {
+          if (live) setRefreshError(errorMessage(err))
+          const again = full || pending.size > 0
+          full = true
+          if (!again) break
+        }
+      }
+      reading = false
+    }
     void loadSessions()
     // Follow-ups: loaded now and again whenever main (or Tasks) changes one.
     const loadTodos = () =>
@@ -223,9 +267,21 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       (err: unknown) => live && setLaunchError(errorMessage(err)),
     )
     const off = bridge.onChange((e) => {
-      if (e.kind === 'outside') void loadOutside()
+      if (e.kind === 'thread' && e.movedTo) {
+        const from = sessionFromKey(e.key)
+        const to = viewKey(sessionView(e.movedTo))
+        if (from) {
+          const key = viewKey(sessionView(from))
+          if (e.replyError && selected.current === key) setActionError(e.replyError)
+          setHistory((old) => moveVisits(old, key, to))
+        }
+      }
       // Replying to an outside session files it as a run, so outside changes can move rows between the two.
-      if (e.kind === 'sessions' || e.kind === 'outside') void loadSessions()
+      if (e.kind === 'outside') {
+        void loadOutside()
+        void loadSessions()
+      }
+      if (e.kind === 'sessions') void loadSessions(e.heartbeatIds ? e.runIds?.concat(e.heartbeatIds) : e.runIds)
       // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
       if (e.kind === 'outside' || e.kind === 'todos') void loadTodos()
       // A group's counts change with its todos, and its Home group (Open on Home) with the board.
@@ -379,11 +435,22 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
    * board must not look dead meanwhile.
    */
   const select = useCallback(
-    async (next: View, withIntent: ViewIntent | null = null) => {
+    async (next: View, withIntent: ViewIntent | null = null, source: 'visit' | SessionRef | number = 'visit') => {
       const key = viewKey(next)
-      setSelectedSetting(key)
+      if (typeof source === 'object') {
+        const from = viewKey(sessionView(source))
+        setHistory((old) => moveVisits(old, from, key))
+        if (selected.current !== from) return
+      } else {
+        setHistory((old) => typeof source === 'number' ? { ...old, at: source } : visit(old, key))
+      }
+      selected.current = key
       setOpenedKey(key)
       setIntent(withIntent ? { key, intent: withIntent } : null)
+      // Every explicit visit, including a link to the already selected thread. Restores and refreshes leave alerts alone.
+      if (typeof source !== 'object' && next.kind === 'session') {
+        void bridge.sessions.clearNotices(next.ref).catch((err) => console.warn('[orbit] could not clear session notifications', err))
+      }
       await bridge.settings.set(SELECTED_KEY, key)
     },
     [bridge],
@@ -402,8 +469,19 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setActionError(errorMessage(err))
     }
   }, [])
+  // These go through context to every Markdown message. Board activity must not invalidate the thread.
+  const openExternal = useCallback((url: string) => act(() => bridge.openExternal(url)), [act, bridge])
+  const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])
   // Stable, so the bell's memo holds (it takes this as a prop).
   const installUpdate = useCallback(() => act(() => bridge.updates.install()), [act, bridge])
+  // Starts a session from the board's composer, opening its thread unless the current setting says to stay.
+  // A spoken start always opens the thread and carries voice with it. A failure goes back to the composer.
+  const startSession = useCallback(async (input: NewSession, voice?: VoiceStart) => {
+    const open = input.agentInterview || (await opensStarted(bridge.settings, voice))
+    const run = await bridge.sessions.start(input)
+    if (input.agentInterview && selected.current !== 'agents') return
+    if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
+  }, [bridge, select])
 
   // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
   // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
@@ -435,8 +513,45 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
 
   const consumeIntent = useCallback(() => setIntent(null), [])
 
-  /** Whether another card open on the board, as it stands now, works in `row`'s worktree. */
-  const shared = (row: OutsideRow) => worktreeShared(row, [...outside, ...sessionRows], boardLayout, doneAt.current, Date.now())
+  // A confirmation or an earlier cleanup can take time. Check against the board as it stands at cleanup.
+  const latest = useRef({ outside, sessionRows, boardLayout })
+  latest.current = { outside, sessionRows, boardLayout }
+  const stillDone = (row: OutsideRow) => {
+    const mark = doneAt.current.get(row.cardKey)
+    const current = latest.current.sessionRows.find((r) => r.cardKey === row.cardKey) ?? latest.current.outside.find((r) => r.cardKey === row.cardKey)
+    return mark && current && workedAt(current) <= Date.parse(mark)
+  }
+  const shared = (row: OutsideRow) => {
+    const board = latest.current
+    return worktreeShared(row, [...board.outside, ...board.sessionRows], board.boardLayout, doneAt.current, Date.now())
+  }
+
+  const cleanWorktree = async (row: OutsideRow, seen: Set<string>) => {
+    // A folder the lists could not read (worktreeUnchecked) is read now, with Chad's own access, before anything else;
+    // so is where a Claude session works now, from its transcript, whatever worktree the lists last knew for it.
+    let tree = row.worktree
+    if (row.provider === 'claude' || (!tree && row.worktreeUnchecked)) {
+      try {
+        tree = (await bridge.board.worktreeOf(rowRef(row))) ?? undefined
+      } catch (err) {
+        setActionError(errorMessage(err))
+        return
+      }
+    }
+    const path = tree?.path
+    if (!path || seen.has(path) || cleaning.current.has(path) || !stillDone(row) || shared({ ...row, worktree: tree })) return
+    seen.add(path)
+    cleaning.current.add(path)
+    try {
+      const cleanup = await bridge.board.cleanUpWorktree(rowRef(row), false)
+      // Reopened while the cleanup ran (possible once the thread view has left for the board): nothing to confirm.
+      if (cleanup.status === 'kept' && stillDone(row)) setKeptWorktrees((q) => [...q.filter((k) => k.row.id !== row.id), { row, cleanup }])
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      cleaning.current.delete(path)
+    }
+  }
 
   return {
     // Ready once the stored layout, labels, rail width and thread width are applied too, so the shell never shows its
@@ -472,6 +587,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** How wide a session's thread opens, until its own toggle says otherwise; a failed save puts the stored one back. */
     threadWidth: threadWidth.value,
     threadWidthError: threadWidth.error,
+    savingNavigation: layout.saving || topLabels.saving || railLabels.saving || threadWidth.saving,
     /** What the content area shows. */
     view,
     /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
@@ -479,6 +595,12 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     consumeIntent,
     /** Whether Chad navigated to the view on screen himself (a click, a link), not the view restored at launch. */
     opened: openedKey !== null && openedKey === viewKey(view),
+    currentVisit,
+    navigate(delta: 1 | -1) {
+      const target = destination(history, delta, (v) => v.kind !== 'session' ||
+        (v.ref.type === 'run' ? sessionRows : outside).some((row) => row.id === v.ref.id))
+      return target ? () => void act(() => select(target.view, null, target.index)) : null
+    },
     select,
     setLayout: (next: Layout) => layout.write(next, [[LAYOUT_KEY, next]]),
     setTopLabels: (next: NavLabels) => topLabels.write(next, [[TOP_LABELS_KEY, next]]),
@@ -491,17 +613,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
     /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
     installUpdate,
+    startSession,
     /**
-     * Starts a session from the board's composer; opens its thread unless Settings says to run it in the background.
-     * Started by voice, its thread always opens and its voice carries on there. Rejects to the composer.
-     */
-    startSession: async (input: NewSession, voice?: VoiceStart) => {
-      const open = await opensStarted(bridge.settings, voice)
-      const run = await bridge.sessions.start(input)
-      if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
-    },
-    /**
-     * Marks a board session done, or not done; resolves or rejects to its card. Done also cleans up the worktree the
+     * Marks a session done, optionally with its open side sessions, or reopens it alone. Done also cleans up the worktree the
      * session ran in, once no other card still open on the board works in it (the last one marked done cleans up):
      * removed when nothing would be lost, else kept for the confirm. By the time cleanup settles the done card has
      * moved to Previous work (Recent while pinned) as a new card, so a cleanup failure shows as the app's error. `recorded` runs once the
@@ -509,39 +623,27 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
      * folder the lists could not read (worktreeUnchecked), or a Claude session (its transcript names where it works now,
      * which the lists may not know yet), has its worktree read by main first (board.worktreeOf).
      */
-    setRowDone: async (row: OutsideRow, done: boolean, recorded?: () => void) => {
-      await (row.kind === 'run' ? bridge.sessions.setDone(row.id, done) : bridge.outside.setDone(row.id, done))
+    setRowDone: async (target: { row: OutsideRow; done: boolean } | { rows: OutsideRow[] }, recorded?: () => void) => {
+      // A conservative lower bound on the saved mark. Work that resumes while IPC returns must hold its tree.
+      const at = new Date().toISOString()
+      if ('rows' in target) await bridge.board.markDone(target.rows.map(({ kind, id }) => ({ type: kind, id })))
+      else {
+        const { row, done } = target
+        await (row.kind === 'run' ? bridge.sessions.setDone(row.id, done) : bridge.outside.setDone(row.id, done))
+      }
       recorded?.()
-      if (!done) {
+      if ('row' in target && !target.done) {
+        const { row } = target
         // Reopened: it holds its worktree again, and a confirm still waiting on it no longer applies.
         doneAt.current.delete(row.cardKey)
         setKeptWorktrees((q) => q.filter((k) => k.row.id !== row.id))
         return
       }
-      doneAt.current.set(row.cardKey, new Date().toISOString())
-      // A folder the lists could not read (worktreeUnchecked) is read now, with Chad's own access, before anything else;
-      // so is where a Claude session works now, from its transcript, whatever worktree the lists last knew for it.
-      let tree = row.worktree
-      if (row.provider === 'claude' || (!tree && row.worktreeUnchecked)) {
-        try {
-          tree = (await bridge.board.worktreeOf(rowRef(row))) ?? undefined
-        } catch (err) {
-          setActionError(errorMessage(err))
-          return
-        }
-      }
-      const path = tree?.path
-      if (!path || cleaning.current.has(path) || shared({ ...row, worktree: tree })) return
-      cleaning.current.add(path)
-      try {
-        const cleanup = await bridge.board.cleanUpWorktree(rowRef(row), false)
-        // Reopened while the cleanup ran (possible once the thread view has left for the board): nothing to confirm.
-        if (cleanup.status === 'kept' && doneAt.current.has(row.cardKey)) setKeptWorktrees((q) => [...q.filter((k) => k.row.id !== row.id), { row, cleanup }])
-      } catch (err) {
-        setActionError(errorMessage(err))
-      } finally {
-        cleaning.current.delete(path)
-      }
+      // Every mark must be visible to the shared-worktree check before the first cleanup.
+      const rows = 'rows' in target ? target.rows : [target.row]
+      for (const member of rows) doneAt.current.set(member.cardKey, at)
+      const seen = new Set<string>()
+      for (const member of rows) await cleanWorktree(member, seen)
     },
     /** What the first kept worktree still holds, while the confirm asks about it; null when none waits. */
     keptWorktree: keptWorktrees[0]?.cleanup ?? null,
@@ -555,7 +657,10 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     removeWorktree: async () => {
       const head = keptWorktrees[0]
       if (!head) return
-      if (shared(head.row)) throw new Error('A card open on the board works in this worktree now, so it stays.')
+      const checkOpen = () => {
+        if (!stillDone(head.row) || shared(head.row)) throw new Error('A card open on the board works in this worktree now, so it stays.')
+      }
+      checkOpen()
       const now = await bridge.board.cleanUpWorktree(rowRef(head.row), false)
       if (now.status === 'kept') {
         // Another worktree than the one asked about (its session moved since) or one holding more than it showed.
@@ -563,6 +668,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
           setKeptWorktrees((q) => [{ row: head.row, cleanup: now }, ...q.slice(1)])
           throw new Error('The worktree changed since this asked. Check what it holds now before removing it.')
         }
+        checkOpen()
         await bridge.board.cleanUpWorktree(rowRef(head.row), true)
       }
       setKeptWorktrees((q) => q.slice(1))
@@ -641,7 +747,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string, images: Attachment[]) => bridge.foryou.tell(text, images),
     resumeForYou: () => bridge.foryou.resume(),
-    openExternal: (url: string) => act(() => bridge.openExternal(url)),
-    openLink: (href: string, folder: string | null) => act(() => bridge.openLink(href, folder)),
+    openExternal,
+    openLink,
   }
 }

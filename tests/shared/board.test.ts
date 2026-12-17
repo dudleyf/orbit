@@ -373,6 +373,32 @@ describe('steadyOrder', () => {
     expect(memberSides(steadyOrder(groupShown, arrange([...kids(10), working('q', 4_000)], inGroup)))).toEqual(['c1', 'c2', 'c3'])
   })
 
+  it('always lists Previous work newest activity first: a card marked done or aged in takes its place by date, not the top', () => {
+    const quiet = (id: string, msAgo: number, over: Partial<OutsideRow> = {}) => row(id, { recordActivityAt: at(msAgo), lastActivityAt: at(msAgo), ...over })
+    const previous = (cards: BoardCard[]) => keys(cards.filter((c) => c.column === 'previous'))
+    const days = (n: number) => n * RECENT_MS
+    const base = [quiet('a', days(2)), quiet('b', days(4)), quiet('c', days(6))]
+    const shown = steadyOrder([], arrange([...base, quiet('done', 2 * 3_600_000), quiet('aging', RECENT_MS - 1_000)], EMPTY_LAYOUT))
+    expect(previous(shown)).toEqual(['claude:a', 'claude:b', 'claude:c'])
+    // Chad marks done a card last active 2 hours ago; then one last active a day ago ages in after it. Each sits by its
+    // activity, so the newer one stays above the card that arrived later.
+    const marked = steadyOrder(shown, arrange([...base, quiet('done', 2 * 3_600_000, { markedDoneAt: at(0) }), quiet('aging', RECENT_MS - 1_000)], EMPTY_LAYOUT))
+    const aged = steadyOrder(marked, arrange([...base, quiet('done', 2 * 3_600_000, { markedDoneAt: at(0) }), quiet('aging', RECENT_MS + 1_000)], EMPTY_LAYOUT))
+    expect(previous(aged)).toEqual(['claude:done', 'claude:aging', 'claude:a', 'claude:b', 'claude:c'])
+    // A group card in Previous work lists its members newest first too.
+    const ops = grouped(['a', 'c', 'b'])
+    const groupShown = steadyOrder([], arrange([quiet('a', days(2)), quiet('c', days(6))], ops))
+    const withB = steadyOrder(groupShown, arrange([quiet('a', days(2)), quiet('b', days(4)), quiet('c', days(6))], ops))
+    expect(groupCard(withB).column).toBe('previous')
+    expect(groupCard(withB).members.map((m) => m.row.id)).toEqual(['a', 'b', 'c'])
+    // A side session marked done sits in Previous work on its own, but its card still works: it keeps its row there.
+    const family = (c1Ago: number) => [working('p', 5_000), working('c1', c1Ago, { parentId: 'p' }), quiet('c2', days(3), { parentId: 'p', markedDoneAt: at(0) })]
+    const sides = (cards: BoardCard[]) => cards.flatMap((c) => (c.kind === 'session' && c.key === 'claude:p' ? c.family.children.map((k) => k.row.id) : []))
+    const familyShown = steadyOrder([], arrange(family(1_000), EMPTY_LAYOUT))
+    expect(sides(familyShown)).toEqual(['c1', 'c2'])
+    expect(sides(steadyOrder(familyShown, arrange(family(10), EMPTY_LAYOUT)))).toEqual(['c1', 'c2'])
+  })
+
   it('drops a card that left the board, and is stable when shown its own output', () => {
     const shown = steadyOrder([], arrange(working3, EMPTY_LAYOUT))
     const next = steadyOrder(shown, arrange([working('a', 1_000), working('c', 1)], EMPTY_LAYOUT))

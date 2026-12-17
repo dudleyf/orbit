@@ -215,9 +215,12 @@ export class Outbox {
     return handle
   }
 
-  /** Whether a send to the key is under way now (sendSignal, not yet done). */
-  sending(key: string): boolean {
-    return (this.lines.get(key)?.sends.size ?? 0) > 0
+  /** Whether a send to the key is under way, excluding the caller's own send if given. */
+  sending(key: string, except?: AbortSignal): boolean {
+    const sends = this.lines.get(key)?.sends
+    if (!sends) return false
+    for (const send of sends) if (send.abort.signal !== except) return true
+    return false
   }
 
   /** The key's Stop under way, if any. */

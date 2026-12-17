@@ -271,6 +271,13 @@ describe('prompt history', () => {
     ).toEqual(['Tidy the script', '!git status', 'Again'])
   })
 
+  it('recalls a long history once per prompt in order of last use, including commands and waiting replies', () => {
+    const text = Array.from({ length: 2000 }, (_, i) => `Prompt ${i}`)
+    const items: ThreadItem[] = text.map((t) => ({ kind: 'user', id: t, text: t, at: null }))
+    items.push({ kind: 'shell', id: 's', at: null, command: 'pwd', stdout: '', stderr: '' })
+    expect(threadPrompts(items, ['!pwd', 'Prompt 0', 'Prompt 1', '!pwd'])).toEqual([...text.slice(2), 'Prompt 0', 'Prompt 1', '!pwd'])
+  })
+
   it('a prompt sent again is recalled at its latest place, and replies still waiting come last', () => {
     const items: ThreadItem[] = [
       { kind: 'user', id: 'u1', text: 'run tests', at: null },

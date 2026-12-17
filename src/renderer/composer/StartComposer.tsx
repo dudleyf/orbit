@@ -23,6 +23,7 @@ import type { VoiceStart } from '../views'
 import { useEndSessionVoice } from '../voice/VoiceProvider'
 import { ComposerShell, HELD, type ShellProps, type ShellShift } from './ComposerShell'
 import { updateDraft, useDraftHolder, useDraftValue } from './drafts'
+import { DelegationPicker } from './DelegationPicker'
 import { FolderPicker } from './FolderPicker'
 import { NO_FOLDERS, useExtraFolders, useRecentFolders } from './FolderSet'
 import { ModelPicker } from './ModelPicker'
@@ -79,6 +80,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // A provider that runs nowhere on this Mac (the dot) takes no folder and no permission profile: neither picker shows,
   // nothing waits for a folder, and its starts go to Scratch, which main never makes for it.
   const traits = PROVIDER_TRAITS[picks.choice.provider]
+  const interviewBlock = mode.interview && !traits.local ? 'Choose Claude, Codex or Gemini to save an agent in Orbit.' : null
   const dot = useDot().status
   // A pick of the dot that cannot start now holds the draft with why, never sending it to an agent CLI instead.
   const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
@@ -88,6 +90,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // for a switch back, and sends none. Main refuses any it will not take, the main folder among them, at the start. A
   // list back to the box's own (none, or a child's top session's) is no pick, so the draft holds nothing to keep.
   const kept = useDraftHolder(draft)
+  const delegation = useDraftValue(kept, 'delegation')
   const own = child?.defaults.extraFolders ?? NO_FOLDERS
   const extras = useDraftValue(kept, 'extraFolders') ?? own
   const extraFolders = traits.local && extras.length > 0 ? { extraFolders: extras } : {}
@@ -101,6 +104,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   const newSession = (text: string, images: Attachment[], command?: string): NewSession => ({
     ...picks.choice, folder: folder!, permissionProfile: picks.permission, text,
     ...extraFolders,
+    ...(delegation && traits.local && !child && !linear ? { delegation } : {}),
     ...withImages(images),
     ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
     ...(linear || command === undefined ? {} : { command }),
@@ -110,7 +114,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // A session started takes the draft's folders with it, as the box's text goes.
   const start = async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
     const started = await folderCheck.start(input, said)
-    if (started !== HELD) updateDraft(kept, { extraFolders: null })
+    if (started !== HELD) updateDraft(kept, { extraFolders: null, delegation: undefined })
     return started
   }
   // Add to a shift: the box's words to Night shift, in its folder (Scratch is none), on the model picked here (none
@@ -124,7 +128,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           ...shift,
           item: (text) => {
             if (!picks.folder || picks.folder === SCRATCH) throw new Error(NO_SHIFT_FOLDER)
-            return { task: text, folder: picks.folder, ...shiftModelOf(picks.picked ? picks.choice : null), sourceRunId: shift.sourceRunId ?? null }
+            return { task: text, folder: picks.folder, ...(delegation && !child && { delegation }), ...shiftModelOf(picks.picked ? picks.choice : null), sourceRunId: shift.sourceRunId ?? null }
           },
         }
       : undefined
@@ -133,7 +137,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       {...shell}
       draft={kept}
       action={action}
-      blocked={blocked ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? interviewBlock ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}
@@ -170,7 +174,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
         </>
       }
       commands={{
-        target: !linear && traits.local && picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        target: !linear && traits.local && picks.folder && !forkAcross && !mode.interview ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         fileExtras: traits.local ? extras : NO_FOLDERS,
@@ -187,6 +191,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest}
             offerOneConversation={!child && !linear} onlyProvider={linear?.kind === 'project' ? 'codex' : undefined} />
           <EffortPicker
+            compact
             model={picks.choice.model}
             provider={picks.choice.provider}
             effort={picks.choice.effort}
@@ -195,6 +200,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           />
           {traits.local && (
             <>
+              {!child && !linear && <DelegationPicker choice={picks.choice} disabled={sending} strategy={delegation} onPick={(next) => updateDraft(kept, { delegation: next })} />}
               <FolderPicker
                 value={picks.folder}
                 recent={picks.recent}
@@ -325,14 +331,15 @@ function useStartPicks(mode: StartComposerMode) {
   const choice = project
     ? fitChoice(picked ?? startingChoice('codex', modelRoute(saved?.model, 'codex') ? null : saved))
     : shown
-  // Child and Linear sessions can override their starting folder without changing Home's.
-  const [localFolder, setLocalFolder] = useState(child?.folder ?? null)
+  // Children begin in the parent's folder and interviews in Scratch. Neither changes Home's folder.
+  const [localFolder, setLocalFolder] = useState(child?.folder ?? (mode.interview ? SCRATCH : null))
+  const localPick = child !== null || !!linear || mode.interview
   // Read once on mount: the caller may pass a fresh mode object, and fresh functions, each render.
   const { list: read, set: setRead } = useRecentFolders(mode.folders)
   const recentLoaded = read !== null
   const original = linear?.defaultFolder ?? child?.folder
   const recent = read === null ? NO_FOLDERS : original && !read.includes(original) ? [original, ...read] : read
-  const folder = useSettingsChoice<string | null>(mode.settings, null, child || linear ? noFolder : readHomeFolder)
+  const folder = useSettingsChoice<string | null>(mode.settings, null, localPick ? noFolder : readHomeFolder)
   const permission = useSettingsChoice<PermissionProfile>(mode.settings, 'auto', readPermission)
   const [localPermission, setLocalPermission] = useState<PermissionProfile | null>(null)
 
@@ -343,7 +350,7 @@ function useStartPicks(mode: StartComposerMode) {
     setPicked,
     // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
     // Scratch, which always does; with neither (a fresh install), Scratch, so the first session needs no folder.
-    folder: linear || child
+    folder: localPick
       ? (localFolder ?? (linear ? linear.defaultFolder : recent[0]) ?? null)
       : folder.value === SCRATCH || (folder.value !== null && recent.includes(folder.value))
         ? folder.value
@@ -354,7 +361,7 @@ function useStartPicks(mode: StartComposerMode) {
     error: folder.error ?? permission.error,
     setFolder: (next: string) => {
       if (next !== SCRATCH) setRead((list) => (list?.includes(next) ? list : [next, ...(list ?? [])]))
-      if (child || linear) setLocalFolder(next)
+      if (localPick) setLocalFolder(next)
       else folder.write(next, [[FOLDER_KEY, next]])
     },
     setPermission: project ? setLocalPermission : (next: PermissionProfile) => permission.write(next, [[PERMISSION_KEY, next]]),

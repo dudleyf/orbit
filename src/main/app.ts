@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, shell, Tray } from 'electron'
+import { mobileMenu } from './mobile/menu'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
@@ -19,7 +20,7 @@ import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
 import { LOCAL_IMAGE_SCHEME, localImageUrl } from '../shared/localImages'
 import { readImageFile, serveLocalImage, thumbnailMayTouch } from './localImages'
-import { createAgents, defaultAgentChoice, providerShown, readPreferredAgent } from './agents'
+import { createAgents, defaultAgentChoice, providerShown } from './agents'
 import { parseShiftSettings, SHIFT_SETTINGS_KEY, shiftStartingChoice } from '../shared/shifts'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
@@ -29,7 +30,8 @@ import { fetchAgyModels, fetchClaudeModels, fetchCodexModels } from './models/fe
 import { createHours } from './hours'
 import { installedAgents } from '../shared/agents'
 import { parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
-import { weeklyResetsAt } from '../shared/usage'
+import { sessionRefKey } from '../shared/board'
+import { recordWait } from './store/agentTurns'
 import { claudeMovedOn } from './approvals/claudeMovedOn'
 import { ApprovalServer } from './approvals/server'
 import { SessionToolsServer } from './sessionTools/server'
@@ -40,7 +42,7 @@ import { approvalEvents, shownInThread } from './approvals/wiring'
 import { RenamePush } from './rename/push'
 import { applyApprovalHook, approvalHookPaths, managesUserHooks, type ApprovalHookPaths } from './hooks/approvalHook'
 import { claudeSettingsPath } from './hooks/claudeSettings'
-import { applyTicketStates, openTicketIds } from './store/tickets'
+import { applyTicketStates, openTickets } from './store/tickets'
 import { TicketRefresher } from './tickets/refresh'
 import { GitProgressPoller } from './git/progress'
 import { checkGuardedRoot, FolderGrants, macOSBlocks } from './folderGrant'
@@ -57,7 +59,7 @@ import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { startCheckSweep } from './checkSweep'
-import { broadcast, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { broadcast, forgetThreadUpdates, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
 import { codexBinPath } from './providers/codex/binary'
@@ -109,6 +111,8 @@ import { terminalWorks } from './terminal/smoke'
 import { forkTerminalHost } from './terminal/utilityHost'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
+import { pendingClaudeJobs } from './providers/claude/history'
+import { ownRecord } from './store/external'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
 import { createKeychain, keychainService } from './openrouter/keychain'
@@ -133,7 +137,7 @@ import { ATTENTION_ICON, type MenuBarIconImages, NEWS_ICON, PLAIN_ICON } from '.
 import { MenuBar, type MenuBarActions, type MenuBarDeps, type MenuDots, needsYouItems } from './menuBar/menuBar'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
-import { throttle } from './throttle'
+import { throttle, throttleChanges } from './throttle'
 import { acceptancePaths, pluginAcceptanceTransport } from './plugins/acceptanceMode'
 import { GitHubPlugins } from './plugins/github'
 import { pluginKey } from '../shared/plugins/install'
@@ -232,6 +236,7 @@ let sessionTools: SessionToolsServer | undefined
 let sideSessionWaits: TurnWaits | undefined
 let shellRuns: ShellRuns | undefined
 let menuBar: MenuBar | undefined
+let mobile: ReturnType<typeof mobileMenu> | undefined
 /**
  * Agent installs and Claude Code's sign-in and status reads (each stoppable): a quit kills what still runs and waits,
  * bounded, for its cleanup.
@@ -266,9 +271,11 @@ let stopCheckSweep: (() => void) | undefined
  * not listed yet is scanned for at once, so the request never waits unseen.
  */
 function approvalsChanged(provider: Provider, sessionId: string): void {
+  const waiting = approvals?.waiting(provider, sessionId) ?? false
+  recordWait(db, sessionRefKey(provider, sessionId), 'approval', waiting)
   const { events, unlisted } = approvalEvents(db, provider, sessionId)
   for (const e of events) broadcast(e)
-  if (unlisted && approvals?.waiting(provider, sessionId)) void watcher?.scan()
+  if (unlisted && waiting) void watcher?.scan()
 }
 /** The quit's last stage: cleanup gets up to 3 s (see ./quitTeardown). */
 const teardown = new QuitTeardown({
@@ -316,6 +323,10 @@ function smokeDb(): boolean {
   return row.n === 4
 }
 
+const rendererFile = join(__dirname, '../renderer/index.html')
+const devUrl = rendererDevUrl(app.isPackaged, process.env)
+const appUrl = devUrl ?? pathToFileURL(rendererFile).href
+
 function createWindow(): void {
   // Where the window was last (size, position, maximized or full screen), unless that is on no display now.
   const place = savedPlace(db)
@@ -329,6 +340,7 @@ function createWindow(): void {
     titleBarStyle: 'hiddenInset',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
+      additionalArguments: app.isPackaged && app.isInApplicationsFolder() ? ['--orbit-in-applications'] : [],
       contextIsolation: true,
       sandbox: true,
     },
@@ -338,7 +350,9 @@ function createWindow(): void {
   // None of these runs the page's cleanup, so main ends what the page left behind: live voice, every open dictation, and
   // the thread views' watches, after which approvals no longer count those sessions as on screen. A reloaded page
   // watches the threads it shows again as they mount.
+  const contents = win.webContents
   const pageGone = (): void => {
+    forgetThreadUpdates(contents)
     void liveVoice?.stopAll()
     speech?.cancelAll()
     watches?.closeAll()
@@ -359,9 +373,6 @@ function createWindow(): void {
   }
   keepPlace(db, win)
 
-  const devUrl = rendererDevUrl(app.isPackaged, process.env)
-  const file = join(__dirname, '../renderer/index.html')
-  const appUrl = devUrl ?? pathToFileURL(file).href
   registerTrustedRenderer(win.webContents, appUrl)
   guardNavigation(win.webContents, appUrl)
   onAppReload(win.webContents, appUrl, pageGone)
@@ -375,8 +386,8 @@ function createWindow(): void {
     console.log(`[orbit] loading ${devUrl}`)
     void win.loadURL(devUrl)
   } else {
-    console.log(`[orbit] loading ${file}`)
-    void win.loadFile(file)
+    console.log(`[orbit] loading ${rendererFile}`)
+    void win.loadFile(rendererFile)
   }
 
   if (SMOKE) {
@@ -395,7 +406,7 @@ function createWindow(): void {
         let ipcOk = false
         try {
           ipcOk =
-            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => window.orbit.outside.list()).then((rows) => Array.isArray(rows))')) === true
+            (await win.webContents.executeJavaScript('window.orbit.launched().then(() => Promise.all([window.orbit.outside.list(), window.orbit.mobile.status()])).then(([rows, mobile]) => Array.isArray(rows) && mobile.state === "unavailable")')) === true
         } catch (err) {
           console.error(err)
         }
@@ -478,6 +489,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcast({ kind: 'plugins', source: key })
   })
   registerPluginIpc(plugins)
+  // No hook or relay survives its owner. An orphaned wait can still bound its original turn.
+  db.exec("UPDATE agent_waits SET source='ended:' || source WHERE ended_at IS NULL AND source IN ('approval','side')")
   // A first run starts on the Mac's light or dark; native scrollbars, menus and controls follow the color theme's.
   startThemes(db)
   // Theme files added, edited or removed show up live.
@@ -539,6 +552,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onRemoteControlChange: () => broadcast({ kind: 'remoteControl', provider: 'claude' }),
     }),
     new CodexAdapter({
+      launchPending: (runId, caller) => supervisor.codexLaunchPending(runId, caller),
       storedItemIds: (runId) => storedItemIds(db, runId),
       lastUserTurn: (runId) => lastUserTurn(db, runId),
       injectSkills: skillInjector(db, 'codex'),
@@ -576,6 +590,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // IPC call waits for that environment). Every detection stores the one installed agent as preferred when there is
   // nothing to choose; until the first finishes, defaults read as before (Claude unless one is stored).
   const agents = createAgents(db)
+  const routerAvailable = () => agents.installed('codex') && openRouter.hasKey()
   // Settles once the start's detection finished: until then a provider not hidden reads as there (providerShown), so
   // nothing the last Orbit held for a run or an outside session goes, or is recorded not sent, before it.
   let providersDetected!: () => void
@@ -616,21 +631,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     active: inView,
   })
   models = modelService
-  // This week's agent hours against Chad's scheduled hours; the week follows the default agent's weekly reset.
   const hours = createHours({
     db,
-    schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
-    calendar: () => {
-      const detected = agents.current()
-      const provider = readPreferredAgent(db, detected)
-      const reading = usageService.snapshot()[provider]
-      const awaitingUsage = !reading || reading.state === 'error'
-      const pending = awaitingUsage && readsUsage(process.env, SMOKE) && (!detected || detected[provider] !== 'missing')
-      return { provider, resetsAt: pending ? undefined : weeklyResetsAt(reading) }
-    },
     discoverOutsideSessions: async () => {
-      const detected = agents.current()
-      const providers = (['claude', 'codex'] as const).filter((p) => detected?.[p] !== 'missing')
+      // Hiding a provider changes the controls, not which recorded work counts.
+      const providers = (['claude', 'codex'] as const).filter(agents.installed)
       return (await watcher?.discoverForHours(new Set(providers))) ?? true
     },
     // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open. A
@@ -639,20 +644,21 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // gone from this Mac there is nothing to list them by.
     readHistory: async (provider, nativeRef, since) => {
       const history = await supervisor.readHistory(provider, nativeRef)
-      if (!history || provider !== 'codex' || agents.current()?.codex === 'missing') return history
+      if (!history || provider !== 'codex' || !agents.installed('codex')) return history
       try {
-        const background = await codexSubagentSpans(codexAdapter, nativeRef, since)
-        return background.length ? { ...history, background } : history
-      } catch (err) {
-        console.warn(`[orbit] agent hours: could not list the sub-agents of the codex session ${nativeRef}: ${errorMessage(err)}`)
+        let incomplete = false
+        const background = await codexSubagentSpans(codexAdapter, nativeRef, since, process.env, () => { incomplete = true })
+        return { ...history, background, partial: incomplete }
+      } catch {
+        console.warn('[orbit] agent hours: incomplete sub-agent listing')
         return { ...history, readAgain: true }
       }
     },
   })
   // A run's change is one 'sessions' broadcast, throttled. It also looks again for thread records not found yet (a run
   // that just started writes its first).
-  const throttledSessions = throttle(() => {
-    broadcast({ kind: 'sessions' })
+  const { change: throttledSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
+    broadcast(runIds ? { kind: 'sessions', runIds, heartbeatIds } : { kind: 'sessions' })
     watches?.refresh()
   }, RUN_BROADCAST_MS)
   // What rows carry from beside their sessions changed (Linear tickets, cost, git progress): the board lists reload on
@@ -742,6 +748,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const shifts = new ShiftRunner({
     db,
     activityRead: outsideRead,
+    claudeJobs: async (id, ref) => {
+      // As in observeOwnRuns, a released worker with no other holder lost its jobs with its process.
+      if (!claudeAdapter.hold(id).live && ownRecord(db, id)?.otherHolder === false) return false
+      return (await pendingClaudeJobs(ref)).length > 0
+    },
     runs: { startRun: (p, m, o) => supervisor.startRun(p, m, o), continueRun: (r, m) => supervisor.continueRun(r, m), interrupt: (r) => supervisor.interrupt(r) },
     settings: shiftSettings,
     schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
@@ -760,8 +771,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     { claude, codex, gemini, dot },
     // Every run change: the board hears it throttled; a side session wait checks its run at once, and a shift item
     // whose session now waits on Chad (or works again) moves.
-    () => {
-      throttledSessions()
+    (runId) => {
+      throttledSessions(runId)
       turnWaits.changed()
       shifts.sessionsChanged()
     },
@@ -784,6 +795,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // while their socket listens.
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
+      onHeartbeat: includeHeartbeat,
       heldChanged: () => {
         quitGuard.turnEnded()
         turnWaits.changed()
@@ -791,6 +803,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       providerShown: providerShown(db, agents),
       providersKnown,
       sessionTools: () => tools.listening,
+      routerAvailable,
       chrome: (provider) => (isChromeProvider(provider) ? chromeFor(getSetting(db, CHROME_KEYS[provider]), chromeInstalled()) : undefined),
     },
   )
@@ -799,8 +812,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const heldReplies = new HeldReplies(broadcast, { providersKnown })
   // Shell commands Chad runs from a thread view (`!cmd`): each change goes to that view as the commands themselves. A
   // change follows every command's end, so a pending quit-when-idle hears of it there.
-  shellRuns = new ShellRuns((key, shells) => {
-    broadcast({ kind: 'shells', key, shells })
+  shellRuns = new ShellRuns((key, shells, outputOnly) => {
+    broadcast({ kind: 'shells', key, shells, outputOnly })
     quitGuard.turnEnded()
   })
   // The thread view's terminal panels. Each change goes to the views; a terminal that stops being busy may let a pending
@@ -828,6 +841,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcast,
     onChange: () => {
       broadcast({ kind: 'outside' })
+      // Filed sessions also follow their terminal's attachment state.
+      broadcast({ kind: 'sessions' })
       void heldReplies.sendDue()
     },
     // A Claude rename queued while no process held the session goes out to the holder the read found (renamePush,
@@ -839,7 +854,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   closeReplies = quitReplies
   // A Claude session's TUI opens in Orbit's terminal only when the registry, read now, shows no other process holding it.
   const liveHolder = replies.live?.holderNow
-  registerTerminalIpc(ready, new SessionTerminals({ db, supervisor, terminals, ...(liveHolder ? { liveHolder } : {}) }), terminals)
+  registerTerminalIpc(ready, new SessionTerminals({ db, supervisor, terminals, ...(replies.codexTerminal ? { codexTerminal: replies.codexTerminal } : {}), ...(liveHolder ? { liveHolder } : {}) }), terminals)
   // Session rename, Orbit to app: a rename goes to Codex over Orbit's app-server, or into the live Claude desktop
   // session's inbox as one request to call the desktop's own rename tool (its approval allowed unseen above).
   const renamePush = new RenamePush({ db, codex, liveness: live, broadcast, remember: rememberPost })
@@ -868,7 +883,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // The board's rows as the window's board reads them (the same arguments ipc.ts lists them with), for the dot's updates
   // and the menu bar.
   const readBoardRows = (): OutsideRow[] =>
-    boardRows(db, sources, { waiting: approvals ? (provider, ref) => approvals!.waiting(provider, ref) : undefined, dot: dotParts.board(), dotTaskIds: dotParts.taskIds() })
+    boardRows(db, sources, { approvalFor: (provider, ref) => approvals?.forSession(provider, ref)[0], dot: dotParts.board(), dotTaskIds: dotParts.taskIds() })
   invalidateReferences = registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)),
     { db, rows: readBoardRows, binary: codexBinary, resolve: linear.resolve })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
@@ -959,7 +974,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const releaseNotes = releaseNotesLoader(releaseNotesFile(__dirname))
   const notifications = new Notifications(db, app.getVersion(), releaseNotes, {
     onChange: () => broadcast({ kind: 'notifications' }),
-    ready: () => updater?.state().ready ?? null,
   })
   // macOS notifications: a session's click opens that session; an update's brings Orbit forward, where it waits.
   const desktop = (open: (link: string) => void) =>
@@ -1032,6 +1046,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       }
       for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
     },
+    mobile: { url: appUrl, controller: () => mobile },
     remoteControl: {
       status: (provider) => remotes[provider].status(),
       devices: () => codexRemoteControl.devices(),
@@ -1054,6 +1069,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
     dot: { status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(), board: dotParts.board, taskIds: dotParts.taskIds },
     openrouter: openRouter,
+    routerAvailable,
     shifts: { runner: shifts, changed: shiftsChanged },
   })
   registerUsageIpc(usageService, hours, ready)
@@ -1088,7 +1104,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onBroadcast((event) => bar.changed(event))
     // A launch that fails is reported by its own handler; the icon then never reads.
     ready.then(
-      () => bar.start(),
+      () => {
+        if (!quitGuard.quitting) {
+          mobile = mobileMenu({ db, supervisor, startingChoice: () => defaultAgentChoice(db, agents.current()), claude: claudeAdapter, home: homedir(), sources, folderChecks,
+            held: heldReplies, providerShown: providerShown(db, agents), ...replies }, () => broadcast({ kind: 'mobile' }))
+          broadcast({ kind: 'mobile' })
+        }
+        bar.start()
+      },
       () => {},
     )
   }
@@ -1207,6 +1230,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           throttledSessions()
           quitGuard.turnEnded()
           turnWaits.changed()
+          shifts.workerRecordsChanged()
         },
         // Both lists carry tickets and cost; 'sessions' also reloads a run's open thread view. A ticket shows at once;
         // a pass that changed only costs waits out the cost window, folded with the passes after it.
@@ -1249,7 +1273,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       // Open Linear tickets' states, re-read every ten minutes through the housekeeping lookup (read only, Claude's own
       // Linear connector); nothing runs while housekeeping is off.
       ticketRefresher = new TicketRefresher(housekeeper, broadcastRowData, {
-        openIds: (limit) => openTicketIds(db, limit),
+        openTickets: (limit) => openTickets(db, limit),
         apply: (asked, states, at) => applyTicketStates(db, asked, states, at),
         limit: (fn) => housekeeperJobs.limited(fn),
       })
@@ -1292,7 +1316,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
     // only there (its requests may go through a proxy the environment names), and the launch does not wait on it.
     if (app.isPackaged && !SMOKE && !pluginAcceptance) {
-      let lastReady: string | null = null
       updaterLoad = import('electron-updater')
         .then(({ default: { autoUpdater } }) => {
           if (quitGuard.quitting) return undefined
@@ -1301,8 +1324,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
             // The bell lists a downloaded update (told as a notifications change when it changes), and the desktop tells it once.
             onChange: (state) => {
               broadcast({ kind: 'update', ...state })
-              if (state.ready !== lastReady) broadcast({ kind: 'notifications' })
-              lastReady = state.ready
+              notifications.setReady(state.ready)
               updateNotice(state)
             },
             // Restart to update quits as Cmd+Q does: through the quit guard, whose preparation lets Claude and Codex
@@ -1364,6 +1386,7 @@ app.on('before-quit', (event) => {
   }
   speech?.cancelAll()
   gemini?.dispose()
+  mobile?.stop()
   menuBar?.dispose()
   // The dot's sync, its socket and any sign-in read under way stop.
   stopDotListening?.()
@@ -1402,6 +1425,7 @@ app.on('before-quit', (event) => {
   // A shell command still running from a thread view ends with Orbit.
   shellRuns?.dispose()
   // Open approvals go back to their apps' own prompts.
+  for (const { provider, sessionId } of approvals?.list() ?? []) recordWait(db, sessionRefKey(provider, sessionId), 'approval', false)
   void approvals?.close()
   // A session blocked waiting on a side session hears Orbit is quitting, before the socket its answer goes out on closes.
   sideSessionWaits?.close()
@@ -1475,7 +1499,7 @@ function openMenuBar({
         tray.on('click', listener)
         tray.on('right-click', listener)
       },
-      popUp: (template) => tray.popUpContextMenu(Menu.buildFromTemplate(template)),
+      popUp: (template) => tray.popUpContextMenu(Menu.buildFromTemplate(mobile ? [mobile.item(), { type: 'separator' }, ...template] : template)),
       destroy: () => tray.destroy(),
     },
     state,

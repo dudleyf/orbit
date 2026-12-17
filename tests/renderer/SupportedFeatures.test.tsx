@@ -138,10 +138,8 @@ describe('Supported features', () => {
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/slash/i)
   })
 
-  // The keeper posts a notification when a turn needs approval while Orbit is closed (src/main/keeper/notify.ts).
-  it('does not claim Orbit posts no notifications at all', () => {
-    expect(NOT_SUPPORTED).not.toContain('Notifications')
-    expect(NOT_SUPPORTED.find((item) => item.startsWith('Notifications'))).toMatch(/while Orbit is open.*Orbit closed, a Claude or Codex turn Orbit started/)
+  it('does not list session notifications as unsupported', () => {
+    expect(NOT_SUPPORTED.join('\n')).not.toMatch(/^Notifications\b/im)
   })
 
   it("effort lists each provider's range, lowest to highest", () => {

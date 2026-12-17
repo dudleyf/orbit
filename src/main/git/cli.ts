@@ -205,7 +205,8 @@ export async function squashMerged(
   try {
     const env = { ...options.env, ...ORBIT_IDENTITY_ENV, GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternateEntry(join(commonDir, 'objects')) }
     const squash = await git(cwd, ['commit-tree', `${commit}^{tree}`, '-p', from, '-m', 'squash'], { ...options, env })
-    if (!(await git(cwd, ['cherry', baseRef, squash], { ...options, env })).startsWith('-')) return false
+    // Patch equivalence walks the history and diffs the changed files. Like the exact check below, it waits for git.
+    if (!(await git(cwd, ['cherry', baseRef, squash], { timeout: 0, ...options, env })).startsWith('-')) return false
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

@@ -103,6 +103,8 @@ const PRICES: Record<CliProvider, Record<string, ModelPrice>> = {
     'claude-haiku-4-5': anthropic(1, 1.25, 2, 0.1, 5),
   },
   codex: {
+    // https://developers.openai.com/api/docs/models/gpt-6.3-astra (2026-12-14).
+    'gpt-6.3-astra': openai(8, 0.4, 40, 16, 0.8, 60),
     'gpt-6.2-astra': openai(8, 0.4, 40, 16, 0.8, 60),
     'gpt-6.2-sol': openai(2, 0.1, 10, 4, 0.2, 15),
     'gpt-6.1-sol': openai(2, 0.1, 10, 4, 0.2, 15),
@@ -133,6 +135,9 @@ const priceOf = (provider: CliProvider, model: string): ModelPrice | undefined =
   const id = normalizeModel(model)
   return Object.hasOwn(table, id) ? table[id] : undefined
 }
+
+/** The base input/output rates for the lead's worker choices, when known. */
+export const standardRates = (provider: CliProvider, model: string) => priceOf(provider, model)?.base
 
 const TOKEN_RATES: readonly (keyof Rates)[] = ['input', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output']
 

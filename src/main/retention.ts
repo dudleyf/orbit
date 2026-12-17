@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToEventLoop, setTimeout as sleep } from 'node:timers/promises'
 import { SAVED_PATH_FRAGMENT, savedIdsIn } from '../shared/attachments'
 import { errorMessage } from '../shared/errors'
+import { retireScratch } from './sessionTools/scratch'
 import { savedId } from './attachments'
 import { isMissing } from './fsErrors'
 import { attachmentsDir } from './paths'
@@ -23,7 +24,7 @@ const RETENTION_DELAY_MS = 10_000
  */
 export const EVENTS_PER_SLICE = 2_000
 /**
- * The retention pass: once per launch, Orbit stops carrying three kinds of data nothing reads any more (Chad's call: no
+ * The retention pass: once per launch, Orbit stops carrying four kinds of data nothing reads any more (Chad's call: no
  * tombstones, no archive). The aim is a data folder that does not grow with dead data, not erasure: SQLite keeps cleared
  * bytes in free pages until it reuses them. Events, runs, sessions, tickets and todos are never touched.
  *
@@ -37,6 +38,8 @@ export const EVENTS_PER_SLICE = 2_000
  * 3. Saved attachment files older than the window that nothing names (sweepAttachments). Never one saved before Orbit
  *    began noting what it sends into live sessions: a reply sent into one before then is named nowhere Orbit can read,
  *    so such a file is kept whatever its age.
+ *
+ * 4. Collected Scratch side workspaces left done and inactive for the window. Returned copies survive.
  *
  * Dismissed outside sessions are deliberately not a rule: a dismissed row is the only thing that keeps its session off
  * the board, so one deleted would come back as new the next time its record is written.
@@ -62,6 +65,11 @@ export async function runRetention(
     }
   } catch (err) {
     log(`[orbit] retention: the database rules failed: ${why(err)}`)
+  }
+  try {
+    await retireScratch(db, cutoff, stopped)
+  } catch (err) {
+    log(`[orbit] retention: the Scratch sweep failed: ${why(err)}`)
   }
   try {
     const { removed, failed } = await sweepAttachments(db, cutoff, { stopped, now })

@@ -49,8 +49,8 @@ export interface ComposerVoice {
   end(): void
   /** Stops a spoken reply; voice stays on. */
   silence(): void
-  /** The line under the composer while voice is on. */
-  line: { text: string; tone: 'tertiary' | 'system-destructive' } | null
+  /** The status above the composer while voice is on. */
+  line: { text: string; caption: string | undefined; tone: 'secondary' | 'system-destructive' } | null
   /** Why voice is off, when it ended on its own or could not start. */
   problem: string | null
   /** A reply went out: speak the final answer to it (turn by turn only). */
@@ -220,7 +220,7 @@ export function useComposerVoice({ bridge, session, answer, onFinal }: ComposerV
 }
 
 /**
- * The line under the composer while voice is on: the engine, any reason it is not live, and what it is doing. Muted, it
+ * The status above the composer while voice is on: the engine, any reason it is not live, and what it is doing. Muted, it
  * says so where it would say what it hears, and that the session keeps working.
  */
 function voiceLine(
@@ -230,28 +230,31 @@ function voiceLine(
   turn: TurnState | null,
   live: LiveState | null,
 ): ComposerVoice['line'] {
-  const { activity, error } = engine === 'live' ? liveActivity(live, muted) : turnActivity(engine, turn, muted)
+  const { activity, error, caption } = engine === 'live' ? liveActivity(live, muted) : turnActivity(engine, turn, muted)
   return {
     text: [ENGINE_LABEL[engine], note, activity].filter(Boolean).join(' · '),
-    tone: error ? 'system-destructive' : 'tertiary',
+    caption,
+    tone: error ? 'system-destructive' : 'secondary',
   }
 }
 
+type VoiceActivity = { activity: string; error: boolean; caption?: string }
+
 const idle = (muted: boolean) => ({ activity: muted ? 'Muted, the session keeps working' : 'Listening', error: false })
 
-function liveActivity(live: LiveState | null, muted: boolean): { activity: string; error: boolean } {
+function liveActivity(live: LiveState | null, muted: boolean): VoiceActivity {
   if (live?.error) return { activity: live.error, error: true }
   if (!live?.connected) return { activity: 'Connecting', error: false }
   const caption = live.caption
   if (!caption?.text || (muted && caption.role === 'user')) return idle(muted)
-  return { activity: caption.role === 'user' ? `Hearing you: ${caption.text}` : `Codex said: ${caption.text}`, error: false }
+  return { activity: caption.role === 'user' ? 'You' : 'Codex', caption: caption.text, error: false }
 }
 
-function turnActivity(engine: ComposerEngine, turn: TurnState | null, muted: boolean): { activity: string; error: boolean } {
+function turnActivity(engine: ComposerEngine, turn: TurnState | null, muted: boolean): VoiceActivity {
   if (engine === 'checking' || !turn || turn.starting) return { activity: 'Starting', error: false }
   if (turn.error) return { activity: turn.error, error: true }
   if (turn.hearing) {
-    if (turn.partial) return { activity: `Hearing you: ${turn.partial}`, error: false }
+    if (turn.partial) return { activity: 'You', caption: turn.partial, error: false }
     return { activity: turn.preparing ? 'Getting on-device speech ready' : 'Hearing you', error: false }
   }
   if (turn.sending) return { activity: 'Sending', error: false }

@@ -1,4 +1,4 @@
-import { DropdownSelect, Text } from '@orbit/design-system'
+import { DropdownSelect } from '@orbit/design-system'
 import { runnable } from '../shared/agents'
 import {
   FOR_YOU_DEFAULTS,
@@ -14,6 +14,7 @@ import {
 } from '../shared/foryou'
 import { listedModels, modelKey } from '../shared/models'
 import type { OrbitBridge } from '../shared/types'
+import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { SettingsError, StaleNote } from './HousekeepingPicker'
 import { PROVIDER_NAME } from '../shared/providerNames'
@@ -52,10 +53,13 @@ const readStored = async (settings: OrbitBridge['settings']): Promise<Stored> =>
  * shows for that provider, and the stored one whether shown or not. It offers the providers that can run (any not found
  * missing); a stored one whose agent is missing stays shown and says what runs instead.
  */
-export function ForYouSettings({ settings }: { settings: OrbitBridge['settings'] }) {
+export function ForYouSettings({ settings, onSaving }: {
+  settings: OrbitBridge['settings']
+  onSaving?(saving: boolean): void
+}) {
   const { detected, preferred } = useAgents()
   const { shown: modelsShown } = useModels()
-  const { value: stored, write, error } = useSettingsChoice(settings, UNSET, readStored)
+  const { value: stored, write, error } = useSettingsChoice(settings, UNSET, readStored, onSaving)
   const mode = forYouMode(stored.mode)
   const { shown, stale } = forYouChoice(stored, preferred, detected)
   const providers = runnable(FOR_YOU_PROVIDERS, shown.provider, detected).map((value) => ({ value, label: PROVIDER_NAME[value] }))
@@ -71,10 +75,7 @@ export function ForYouSettings({ settings }: { settings: OrbitBridge['settings']
 
   return (
     <div role="group" aria-label="Tasks" className={styles.group}>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Mode
-        </Text>
+      <SettingRow label="Mode" hint="Let Orbit edit your task list, suggest changes for review or leave it alone.">
         <DropdownSelect
           name="Mode"
           options={MODES}
@@ -83,18 +84,12 @@ export function ForYouSettings({ settings }: { settings: OrbitBridge['settings']
           size="xs"
           hierarchy="secondary"
         />
-      </div>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Provider
-        </Text>
+      </SettingRow>
+      <SettingRow label="Provider" hint="Switching providers resets the task model to that provider’s default.">
         <DropdownSelect name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} size="xs" hierarchy="secondary" />
-      </div>
+      </SettingRow>
       {stale && <StaleNote stale={stale} using={preferred} />}
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Model
-        </Text>
+      <SettingRow label="Model" hint="Only the Tasks session uses this choice.">
         <DropdownSelect
           name="Model"
           options={modelsOf(shown.provider, modelsShown, shown.model)}
@@ -106,7 +101,7 @@ export function ForYouSettings({ settings }: { settings: OrbitBridge['settings']
           size="xs"
           hierarchy="secondary"
         />
-      </div>
+      </SettingRow>
       {error && <SettingsError error={error} />}
     </div>
   )

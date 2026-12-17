@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
-import { type DetectedAgents, setupAsking } from '../../shared/agents'
+import { type DetectedAgents, ONBOARDED_KEY, ONBOARDING_PENDING_KEY, setupAsking } from '../../shared/agents'
 import type { StoredAttachment } from '../../shared/attachments'
 import { readSetupState } from '../agents'
 import { markRecorded } from '../attachments'
@@ -241,11 +241,12 @@ export class ForYouRunner {
 
   /**
    * Waits for the first detection (before it, a stored provider since uninstalled still reads as current), and while
-   * setup asks with no Tasks provider stored (sending would pin one Chad never chose).
+   * first-run defaults are being reviewed, or setup asks with no Tasks provider stored.
    */
   private awaitingSetup(): boolean {
     const detected = this.deps.agents()
     if (!detected) return true
+    if (getSetting(this.db, ONBOARDING_PENDING_KEY) === '1' && getSetting(this.db, ONBOARDED_KEY) === null) return true
     if (isForYouProvider(getSetting(this.db, FOR_YOU_PROVIDER_KEY))) return false
     return setupAsking(readSetupState(this.db, detected)) !== null
   }

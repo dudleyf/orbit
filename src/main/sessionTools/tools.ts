@@ -3,10 +3,10 @@
  * thread view's + does, lists the ones it started, and says what it and they cost. A side session starts on its
  * parent's provider, model, effort, speed and folder, picked again by the + button's rule (choiceForModel) when the
  * agent names another provider or model (any provider), and always on its parent's permission profile and within the
- * folders it reaches.
+ * folders it reaches or an Orbit-created Scratch workspace.
  */
 import { realpath } from 'node:fs/promises'
-import { relative, sep } from 'node:path'
+import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { choiceForModel, findModel, startingChoice } from '../../shared/models'
@@ -18,6 +18,7 @@ import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { type CliProvider, isCliProvider, type Provider, type Run } from '../../shared/types'
 import { runLink, sessionLink } from '../../shared/orbitLinks'
 import { plural } from '../../shared/text'
+import { errorMessage } from '../../shared/errors'
 import { isInside } from '../paths'
 import { tooBroad } from '../approvals/protocol'
 import { belowWorktree, isProtectedFolder } from '../protectedPaths'
@@ -26,7 +27,7 @@ import { serialByKey } from '../serial'
 import { HeldElsewhereError, heldElsewhere, sendInOrbit, type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
 import { savedAgentDefault } from '../agents'
-import { finalAnswers, getRun, lastEventSeq, listChildRuns, newestRunOf, openDelivery, openPendingKinds } from '../store/runs'
+import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, listChildRuns, newestRunOf, openDelivery, openPendingKinds } from '../store/runs'
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
@@ -35,9 +36,14 @@ import { parseSessionLink, readSessionText, THEIR_WORDS } from './read'
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
+import { authorizeWorker } from './delegation'
 import { waitBudgetMs } from './launch'
 import type { ShowNotice } from '../notices'
 import { trimmedText } from '../../shared/guards'
+import { assertNotStopped } from '../providers/types'
+import { assertFolder } from '../supervisor'
+import { type ScratchResult, inputPaths, prepareScratch, revision, scratchResult, verifyWorkspace, workspaceFor } from './scratch'
+import { checkWorktree } from './worktree'
 
 /** The most side sessions one card may have running at once, at any depth: a session that starts more is refused. */
 export const MAX_LIVE_SIDE_SESSIONS = 8
@@ -51,6 +57,10 @@ interface StartArgs {
   provider?: CliProvider
   model?: string
   folder?: string
+  scratch: boolean
+  inputs: string[]
+  requiredCommands: string[]
+  requiredCapabilities: string[]
   wait: boolean
 }
 
@@ -60,7 +70,25 @@ function parseStartArgs(args: Record<string, unknown>): StartArgs {
   if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
   if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('model must be a model id')
   if (folder !== undefined && (typeof folder !== 'string' || !folder.startsWith('/'))) throw new Error('folder must be an absolute path')
-  return { prompt, ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(folder ? { folder } : {}), wait: parseWait(args) }
+  const { workspace = 'project' } = args
+  if (workspace !== 'project' && workspace !== 'scratch') throw new Error('workspace must be project or scratch')
+  if (workspace === 'scratch' && folder !== undefined) throw new Error('Omit folder for a Scratch workspace')
+  if (workspace !== 'scratch' && args.inputs !== undefined) throw new Error('inputs require a Scratch workspace')
+  return {
+    scratch: workspace === 'scratch', inputs: inputPaths(args.inputs),
+    prompt, provider, model, folder, wait: parseWait(args),
+    requiredCommands: requirementNames(args.requiredCommands, 'requiredCommands'),
+    requiredCapabilities: requirementNames(args.requiredCapabilities, 'requiredCapabilities'),
+  }
+}
+
+/** Explicit declarations only: prose can mention a command or capability without requiring it. */
+function requirementNames(value: unknown, field: string): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 16 || value.some((name) => typeof name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}$/.test(name))) {
+    throw new Error(`${field} must be a list of up to 16 names without paths or arguments`)
+  }
+  return [...new Set<string>(value)]
 }
 
 /** The `wait` flag start and send take: false when absent. */
@@ -204,8 +232,9 @@ async function childFolder(
   childProvider: Provider,
   requested: string | undefined,
   home: string,
+  shift = false,
 ): Promise<string> {
-  if (parent.permissionProfile === 'full') return requested ?? parent.folder
+  if (!shift && parent.permissionProfile === 'full') return requested ?? parent.folder
   const fenced = FOLDER_FENCE[parent.provider] ?? FOLDER_FENCE[childProvider]
   const root = await realpath(parent.folder).catch(() => {
     // A Claude side session of a Claude parent may still go elsewhere; anything else needs the parent's folder.
@@ -226,6 +255,7 @@ async function childFolder(
     if (rel && isProtectedFolder(rel.split(sep))) throw refuse(protectedWhy(named))
     return target
   }
+  if (shift) throw new Error('Shift workers must use the shift workspace.')
   if (fenced) {
     throw refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} can work only in this session's folder (${parent.folder}) or a folder inside it: ${fenced}.`)
   }
@@ -267,6 +297,7 @@ async function startSideSession(
   deps: SessionsDeps,
   waits: TurnWaits,
   oneAtATime: ReturnType<typeof serialByKey<string>>,
+  launchFailures: Map<string, string>,
   runId: string,
   raw: Record<string, unknown>,
   signal: AbortSignal | undefined,
@@ -275,44 +306,86 @@ async function startSideSession(
   const args = parseStartArgs(raw)
   const parent = callingRun(deps.db, runId)
   // Any provider (Chad, 2026-12-04: a Codex session may start a Claude one, without asking), on the parent's permission
-  // profile and in a folder it reaches.
+  // profile, in a folder it reaches or a fresh Scratch workspace.
   const choice = childChoice(deps.db, parent, args)
-  const input = {
-    ...choice,
-    folder: await childFolder(parent, choice.provider, args.folder, deps.home),
-    permissionProfile: parent.permissionProfile,
-    text: args.prompt,
-    images: [],
-    parent: { ref: { type: 'run', id: runId }, fork: false },
-  }
-  let started: Promise<Run> | null = null
-  const top = topOf(deps.db, parent)
-  // The start is one action for skill discovery, as Chad's is; a wait after it is not (its reads would all be the start's).
-  const child = await oneDiscoveryPerAction(async () => {
-    await oneAtATime(
-      top,
-      () =>
-        new Promise<void>((written) => {
-          assertRoomUnder(deps.db, top)
-          started = startSession(deps, input, undefined, () => written())
+  const access = authorizeWorker(deps.db, parent, choice, raw.role, deps, signal)
+  if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
+  const shift = access && stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
+  if (shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
+  const folder = args.scratch ? 'scratch' : resolve(args.folder ?? parent.folder)
+  const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, folder])
+  const child = await withLaunchRecovery(launchFailures, key, signal, async () => {
+    const scratch = args.scratch ? await prepareScratch(parent, args.prompt, args.inputs) : null
+    const launch = async () => {
+      const input = {
+        ...choice,
+        ...(access ? { fast: false } : {}),
+        folder: scratch?.folder ?? await childFolder(parent, choice.provider, args.folder, deps.home, !!shift),
+        permissionProfile: parent.permissionProfile,
+        text: scratch?.text ?? args.prompt,
+        images: [],
+        parent: { ref: { type: 'run', id: runId }, fork: false },
+      }
+      assertNotStopped(signal)
+      assertFolder(input.folder)
+      await checkWorktree(input.folder)
+      await deps.supervisor.checkSideLaunch?.(choice.provider, args.requiredCommands, args.requiredCapabilities)
+      assertNotStopped(signal)
+      const top = topOf(deps.db, parent)
+      let started: Promise<Run> | null = null
+      // Only the launch shares one skill discovery pass. A wait after it does not.
+      return await oneDiscoveryPerAction(async () => {
+        await oneAtATime(top, () => new Promise<void>((written) => {
+          assertRoomUnder(deps.db, top, undefined, access ? parent : undefined)
+          assertNotStopped(signal)
+          started = startSession(deps, input, undefined, (run) => {
+            if (access) {
+              const current = authorizeWorker(deps.db, callingRun(deps.db, runId), choice, raw.role, deps, signal)
+              if (current?.turnSeq !== access.turnSeq) throw new Error('The request changed before the worker started.')
+              stmt(deps.db, 'INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, ?, ?)').run(run.id, runId, access.seq, access.role)
+            }
+            scratch?.claim(deps.db, run)
+            written()
+          }, { workerSignal: signal })
           started.then(() => written(), () => written())
-        }),
-    )
-    return started!
+        }))
+        return started!
+      })
+    }
+    const launched = await launch().finally(() => scratch?.discard())
+    if (launched.status === 'failed') throw new Error(`The side session did not start: ${launched.error ?? 'its CLI failed to start'}`)
+    const undelivered = openDelivery(deps.db, launched.id)
+    if (undelivered?.event.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
+    if (undelivered) throw new Error(`The side session may not have received its task; check ${LIST_TOOL} before starting it again`)
+    return launched
   })
-  if (child.status === 'failed') throw new Error(`The side session did not start: ${child.error ?? 'its CLI failed to start'}`)
-  // What the start recorded about its first message: a Stop that kept it from being sent records it to send fresh
-  // (supervisor startFailed); any other uncertain delivery may or may not have reached the child.
-  const undelivered = openDelivery(deps.db, child.id)
-  if (undelivered?.event.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
-  if (undelivered) throw new Error(`The side session may not have received its task; check ${LIST_TOOL} before starting it again`)
   const link = runLink(child)
   const where = link ? ` Link: ${link}` : ''
   // Delivered, then stopped (or being stopped) at once: it got its task, but may not be working on it.
   const stopped = child.status === 'interrupted' || child.status === 'starting' || child.stopping ? ` A Stop was made on it as it started; check ${LIST_TOOL} for where it stands.` : ''
-  const said = `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}`
+  const capabilities = args.requiredCapabilities.length
+    ? ` Orbit could not verify access to the requested capabilities (${args.requiredCapabilities.join(', ')}).`
+    : ''
+  const said = `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}${capabilities}`
   if (!args.wait) return said
-  return `${said}\n\n${await waitedText(waits, parent, child, 0, arrived, signal)}`
+  return `${said}\n\n${await waitedText(deps.db, waits, parent, child, 0, arrived, signal)}`
+}
+
+async function withLaunchRecovery(failures: Map<string, string>, key: string, signal: AbortSignal | undefined, launch: () => Promise<Run>): Promise<Run> {
+  try {
+    const child = await launch()
+    failures.delete(key)
+    return child
+  } catch (err) {
+    if (signal?.aborted) throw err
+    const reason = errorMessage(err)
+    const repeated = failures.get(key) === reason
+    failures.delete(key)
+    failures.set(key, reason)
+    if (failures.size > 128) failures.delete(failures.keys().next().value!)
+    if (!repeated) throw err
+    throw new Error(`${reason}\n\nThe same launch failed again. Resolve the reported blocker before trying again. If a previous attempt may have reached a side session, check ${LIST_TOOL} for it first.`)
+  }
 }
 
 /**
@@ -320,10 +393,16 @@ async function startSideSession(
  * running there. A send's `sendingTo` takes no new place when it holds one already, or when it is the card's top
  * session, which is never one of its side sessions.
  */
-function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'id' | 'provider' | 'nativeRef'>): void {
+function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'id' | 'provider' | 'nativeRef'>, lead?: Run & { nativeRef: string }): void {
   if (sendingTo && sessionRefKey(sendingTo.provider, sendingTo.nativeRef ?? '') === top) return
   const live = liveUnder(db, top)
-  if (live.length < MAX_LIVE_SIDE_SESSIONS || live.some((r) => r.id === sendingTo?.id)) return
+  if (live.some((r) => r.id === sendingTo?.id)) return
+  if (lead) {
+    // A thread-sourced shift is nested under the source card. Its own lead and sibling shifts aren't its workers.
+    const key = sessionRefKey(lead.provider, lead.nativeRef)
+    if ((key === top ? live : liveUnder(db, key)).length >= 2) throw new Error('Two workers are already running. Wait for a worker to finish first.')
+  }
+  if (live.length < MAX_LIVE_SIDE_SESSIONS) return
   // Every one under the card, at any depth (LIST_TOOL shows only the caller's own), each as Orbit shows it.
   const now = Date.now()
   const names = live.map((r) => {
@@ -340,9 +419,11 @@ function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'i
  * arrived at `arrived`: its CLI's limit runs from then, so what the start or send took (a CLI start, a resume) comes
  * out of the wait's budget.
  */
-async function waitedText(waits: TurnWaits, parent: Run, child: Run, afterSeq: number, arrived: number, signal: AbortSignal | undefined): Promise<string> {
+async function waitedText(db: DatabaseSync, waits: TurnWaits, parent: Run, child: Run, afterSeq: number, arrived: number, signal: AbortSignal | undefined): Promise<string> {
   const end = await waits.wait(parent.id, child.id, afterSeq, Math.max(0, arrived + budgetOf(parent) - Date.now()), signal)
-  return outcomeText(end.kind === 'still-working' ? { ...end, waitedMs: Date.now() - arrived } : end, child)
+  const result = end.kind === 'ended' ? await scratchResult(db, parent, end.run) : undefined
+  const answer = outcomeText(end.kind === 'still-working' ? { ...end, waitedMs: Date.now() - arrived } : end, child)
+  return result ? `${result.text}\n\n${answer}` : answer
 }
 
 /**
@@ -414,12 +495,15 @@ async function sendToSession(
   if (target.permissionProfile === 'full' && caller.permissionProfile !== 'full') {
     throw new Error(`${name} runs with full permissions and this session does not, so it cannot send to it. ${instead}`)
   }
+  const scratch = starter ? undefined : workspaceFor(deps.db, caller, target)
+  if (!scratch && raw.inputs !== undefined) throw new Error('inputs require your own Scratch side session')
+  const inputs = inputPaths(raw.inputs)
   if (starter) {
     // The same reach rule holds upward; a refusal here says why, not how to start a side session.
     await childFolder(caller, target.provider, target.folder, deps.home).catch(() => {
       throw new Error(`${name} works in ${target.folder}, further than this session may reach from ${caller.folder}, so it cannot send to it. ${instead}`)
     })
-  } else {
+  } else if (!scratch) {
     await childFolder(caller, target.provider, target.folder, deps.home)
   }
   const top = topOf(deps.db, caller)
@@ -432,29 +516,52 @@ async function sendToSession(
     oneAtATime(top, async () => {
       // Its turn running (not only work it left going between turns, which a reply may join, as the user's may), a
       // message still on its way to it, or one waiting on the user, takes no follow-up yet.
-      const current = getRun(deps.db, target.id) ?? target
+      const current = callingRun(deps.db, target.id)
       assertNotWaitedOnBy(waits, caller, current, name)
       const held = waits.held(current)
       if (held === 'working') throw new Error(`${name} is still working on its turn. Call ${WAIT_TOOL} with its link to wait for its reply, then send the follow-up.`)
       if (held) throw new Error(`${name} is ${WAITING[held].toLowerCase()}. Ask the user to answer it in Orbit, then send.`)
       // One that holds a place already (work going on between turns) takes no new one, nor does the card's top session.
-      assertRoomUnder(deps.db, top, current)
+      const check = (worker = callingRun(deps.db, current.id)) => {
+        const grant = authorizeWorker(deps.db, callingRun(deps.db, runId), worker, undefined, deps, signal, current.id)
+        // The supervisor checks before it reopens the worker and again while it delivers the message.
+        if (grant && grant.seq !== grant.turnSeq && worker.status !== 'idle' && !isActive(worker.status)) {
+          throw new Error('This worker is no longer idle. Handle the repair directly.')
+        }
+        return grant
+      }
+      const access = check(current)
+      assertRoomUnder(deps.db, top, current, access ? caller : undefined)
+      if (scratch) verifyWorkspace(scratch, current)
+      const batch = scratch ? await revision(scratch, caller, text, inputs) : null
       afterSeq = lastEventSeq(deps.db, current.id)
       // Held under the card's lock until it is sent: the run reads running by then, so a start or send meanwhile counts it.
       // Only as a turn Orbit runs: the folder and permission checks above, and the wait below, hold for no other.
+      const guard = (dispatch?: boolean) => {
+        if (scratch) verifyWorkspace(scratch, callingRun(deps.db, current.id))
+        if (access) check()
+        if (!dispatch) return
+        // Codex can still refuse turn/start for another writer. Keep its files staged until acceptance.
+        if (current.provider !== 'codex') batch?.deliver?.()
+        if (access) stmt(deps.db, 'UPDATE delegation_workers SET corrected = 1 WHERE run_id = ?').run(current.id)
+      }
+      guard.requiresFreshInputs = inputs.length > 0
       try {
-        await sendInOrbit(deps, current, { text, images: [] })
+        await sendInOrbit(deps, current, { text: batch?.text ?? text, images: [] }, access || scratch ? guard : undefined)
+        if (current.provider === 'codex') batch?.deliver?.()
       } catch (err) {
         if (err instanceof HeldElsewhereError) {
           throw new Error(`${name} cannot take a message from here. ${ELSEWHERE} A message sent from here would go there, and Orbit could not wait for its reply. ${starter ? STARTER_INSTEAD : 'Start a new side session instead.'}`)
         }
         throw err
+      } finally {
+        await batch?.discard?.()
       }
     }),
   )
   const sent = `Sent to ${name}${link ? ` (${link})` : ''}.`
   if (!wait) return `${sent} It works on it on its own; call ${WAIT_TOOL} for its reply.`
-  return `${sent}\n\n${await waitedText(waits, caller, getRun(deps.db, target.id) ?? target, afterSeq, arrived, signal)}`
+  return `${sent}\n\n${await waitedText(deps.db, waits, caller, getRun(deps.db, target.id) ?? target, afterSeq, arrived, signal)}`
 }
 
 /** What a side session does when it cannot send to its starter: end its turn, whose final answer reaches it. */
@@ -475,7 +582,7 @@ async function waitForSession(deps: SessionsDeps, waits: TurnWaits, runId: strin
   assertNotWaitedOnBy(waits, caller, target, name)
   // Its turns there never reach Orbit's record of it, so no wait here would see one end.
   if (heldElsewhere(deps, target)) throw new Error(`${name} cannot be waited on from here. ${ELSEWHERE} Read what it has said with ${READ_TOOL}.`)
-  return waitedText(waits, caller, target, waits.afterSeqFor(target), arrived, signal)
+  return waitedText(deps.db, waits, caller, target, waits.afterSeqFor(target), arrived, signal)
 }
 
 /** How long a wait from run `caller` lasts at most: the longest call its CLI allows (waitBudgetMs). */
@@ -521,7 +628,7 @@ export function outcomeText(end: WaitEnd, child: Run): string {
  * The side sessions under run `runId` (it started them, or Chad did from its thread view), oldest first, as
  * list_side_sessions says them; first, the session that started it, when Orbit runs that one, since it may send there too.
  */
-export function listSideSessions(db: DatabaseSync, runId: string, approvals?: SessionsDeps['approvals']): string {
+export function listSideSessions(db: DatabaseSync, runId: string, approvals?: SessionsDeps['approvals'], results?: Map<string, ScratchResult>): string {
   const now = Date.now()
   const caller = callingRun(db, runId)
   const starter = starterOf(db, caller)
@@ -537,7 +644,10 @@ export function listSideSessions(db: DatabaseSync, runId: string, approvals?: Se
       const held = run.nativeRef ? (approvals?.forSession(run.provider, run.nativeRef).length ?? 0) : 0
       const lines = [`${i + 1}. ${runDisplayTitle(run)} (${run.provider}, ${run.model}): ${standing(run, openKinds(open.get(run.id) ?? [], held), now)}`]
       if (run.nativeRef) lines.push(`   Link: ${sessionLink(run.provider, run.nativeRef)}`)
-      const reply = replies.get(run.id)?.trim()
+      const result = results?.get(run.id)
+      const collected = result && !isActive(run.status) && result.seq === lastMessageSeq(db, run.id)
+      if (collected) lines.push(result.text)
+      const reply = (collected ? finalAnswerSince(db, run.id, result.seq) : replies.get(run.id))?.trim()
       if (reply) lines.push(`   Latest reply:\n${cutReply(reply).replace(/^/gm, '   > ')}`)
       return lines.join('\n')
     })
@@ -648,8 +758,10 @@ const NO_NOTICES: ShowNotice = () => Promise.reject(new Error('Orbit cannot show
  */
 export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits, show: ShowNotice = NO_NOTICES): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
+  // Remember the latest failure for a caller and launch target. A later successful start clears it.
+  const launchFailures = new Map<string, string>()
   return {
-    start: (runId, args, signal) => startSideSession(deps, waits, oneAtATime, runId, args, signal),
+    start: (runId, args, signal) => startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal),
     send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
     wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
     // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.
@@ -657,7 +769,15 @@ export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage, wa
       if (!getRun(deps.db, runId)) throw new Error('Orbit has no record of this session, so it cannot read sessions for it')
       return readSessionText(deps, args)
     },
-    list: async (runId) => listSideSessions(deps.db, runId, deps.approvals),
+    list: async (runId) => {
+      const caller = callingRun(deps.db, runId)
+      const results = new Map<string, ScratchResult>()
+      for (const child of listChildRuns(deps.db, sessionRefKey(caller.provider, caller.nativeRef))) {
+        const result = await scratchResult(deps.db, caller, child)
+        if (result) results.set(child.id, result)
+      }
+      return listSideSessions(deps.db, runId, deps.approvals, results)
+    },
     cost: (runId) => sessionCostText(deps.db, runId, readUsage),
     notify: (runId, args) => notifyFromSession(deps.db, runId, args, show),
   }

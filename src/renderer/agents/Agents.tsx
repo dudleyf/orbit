@@ -1,3 +1,5 @@
+import type { OrbitBridge } from '../../shared/types'
+import { ManagedAgents } from './ManagedAgents'
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { CalendarClock, Cloud, RefreshCw } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -12,6 +14,8 @@ import styles from './Agents.module.css'
 import type { RunningJob } from './running'
 
 export interface AgentsProps {
+  onNew?: () => void
+  bridge?: Pick<OrbitBridge, 'portable' | 'onChange'>
   /** Standing agents and unreadable sources, in main's order; null until the first read. */
   standing: StandingList | null
   /** Why the last read failed and why the latest refresh failed, each a line; empty when neither did. */
@@ -55,10 +59,10 @@ const STANDING_SECTIONS = [
  * The Agents tab: what runs for Chad without him. Scheduled (standing agents with a schedule), In the cloud (cloud runs,
  * which have none), and Running now (every background job on the board's sessions, and each shift worker at work). Each section hides
  * when empty; a source that could not be read says so in its
- * section's place; with nothing at all, one quiet line. The tab manages nothing: Open reaches each provider's app, or
+ * section's place; with nothing at all, one quiet line. Local drafts are managed separately. Open reaches each provider's app, or
  * the agent's session in Orbit when it is one (the dot).
  */
-export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, onNew, standing, errors, running, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   useLandOn(pageRef, focus, standing !== null, onFocused)
   // A click while a refresh runs asks again (main stops a fetch that hangs and starts anew); the spinner follows the
@@ -93,6 +97,7 @@ export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGo
           />
         </HoverTooltip>
       </div>
+      {bridge?.portable && <ManagedAgents onNew={onNew} api={bridge.portable} onChange={bridge.onChange} />}
       {errors.map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">
           {error}

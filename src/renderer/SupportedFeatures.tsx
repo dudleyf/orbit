@@ -62,6 +62,7 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
   { name: 'Sessions from other apps on the board', support: { ...both, gemini: 'No' } },
   { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
   { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes, except sessions on OpenRouter', gemini: 'No' } },
+  { name: 'Automatic model delegation', support: all },
   { name: 'Child sessions (fresh or fork)', support: all },
   { name: 'Agent handoffs (send to, wait on and read sessions)', support: { ...both, gemini: 'Yes; a long wait answers that it is still working, and the agent waits again' } },
   { name: 'Computer use', support: { ...both, gemini: 'No' } },
@@ -74,6 +75,7 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
   { name: 'Slash commands and skills from every provider', support: all },
   { name: 'Skills anywhere in a message, not just first', support: { ...both, gemini: 'Not yet tried' } },
   { name: '@ file mentions in the composer', support: all },
+  { name: 'Multiple folders in a session', support: all },
   { name: 'Rename synced with the provider', support: { claude: 'Claude desktop, while running', codex: 'Yes', gemini: 'Orbit only' } },
   { name: 'Housekeeping (titles, waiting checks)', support: { claude: 'Yes', codex: 'Yes; Linear ticket checks run on Claude', gemini: 'Yes; Linear ticket checks run on Claude' } },
   { name: 'Tasks', support: all },
@@ -98,7 +100,6 @@ export const NOT_SUPPORTED: string[] = [
   'Subagent threads as their own cards',
   'Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)',
   'Search inside transcripts: search covers session titles, first messages and folders',
-  'Notifications while Orbit is open (with Orbit closed, a Claude or Codex turn Orbit started posts one when it needs your approval)',
   'Gemini sessions started outside Orbit',
 ]
 

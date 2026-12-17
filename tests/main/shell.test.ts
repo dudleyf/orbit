@@ -451,3 +451,56 @@ describe('readToEnd with a Stop', () => {
     await waitUntil(() => expect([alive(child.pid!), alive(sleeper)]).toEqual([false, false]))
   })
 })
+
+it('watched checks keep results local across replies and dismiss only the selected check', async () => {
+  const key = 'run:checks'
+  const fail = runs.start(key, dir, 'echo FAIL; exit 7', true)
+  const pass = runs.start(key, dir, 'echo ok', true)
+  const ordinary = runs.start(key, dir, 'pwd')
+  await Promise.all([fail, pass, ordinary].map((r) => ended(key, r.id)))
+  expect(runs.activity()).toEqual([[key, [{ state: 'error', text: fail.command }]]])
+  const carried = await runs.carry(key, async (commands) => commands.map((r) => r.id), () => false)
+  expect(carried).toEqual([ordinary.id])
+  runs.dismiss(key, fail.id)
+  expect(runs.list(key).map((r) => r.id)).toEqual([pass.id])
+  expect(runs.activity()).toEqual([])
+})
+
+it('discovers a real loopback listener only under its owning shell and drops it after stop', async () => {
+  const { discover } = await import('../../src/main/previews')
+  const key = 'run:preview'
+  writeFileSync(join(dir, 'preview.cjs'), `
+    const s = require('node:http').createServer()
+    s.listen(0, '127.0.0.1', () => console.log(process.pid + ' ' + s.address().port))
+  `)
+  let onExit!: (code: number | null) => void
+  const exited = new Promise<number | null>((resolve) => { onExit = resolve })
+  runs = new ShellRuns(() => {}, async (command, cwd) => {
+    const child = await sh(command, cwd)
+    child.on('exit', onExit)
+    return child
+  })
+  const job = runs.start(key, dir, 'ELECTRON_RUN_AS_NODE=1 "' + process.execPath + '" preview.cjs & wait')
+  await waitUntil(() => {
+    const current = runs.list(key)[0]
+    expect(current.stdout, current.stderr).toMatch(/^\d+ \d+/)
+  }, exited)
+  const [pid, port] = runs.list(key)[0].stdout.trim().split(' ').map(Number)
+  expect(await discover(() => runs.roots('another'))).toEqual([])
+  expect(await discover(() => runs.roots(key))).toContainEqual({ pid, address: '127.0.0.1:' + port })
+  runs.stop(key)
+  await ended(key, job.id)
+  expect(await discover(() => runs.roots(key))).toEqual([])
+})
+
+it('a newer pass clears the previous failure even after dismissing the pass', async () => {
+  const key = 'run:retry'
+  const cmd = 'test -f ready'
+  await ended(key, runs.start(key, dir, cmd, true).id)
+  expect(runs.activity()).toHaveLength(1)
+  writeFileSync(join(dir, 'ready'), '')
+  const retry = await ended(key, runs.start(key, dir, cmd, true).id)
+  expect(retry.exitCode).toBe(0)
+  runs.dismiss(key, retry.id)
+  expect(runs.activity()).toEqual([])
+})

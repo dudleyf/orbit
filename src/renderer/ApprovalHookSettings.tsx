@@ -66,7 +66,7 @@ export function ApprovalHookSettings({
   return (
     <>
       <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
+        <Text variant="body-emphasis-sm">
           {label}
         </Text>
         {value !== null && (

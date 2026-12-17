@@ -12,6 +12,7 @@ import {
   TOO_MANY_FILES,
 } from '../../shared/attachments'
 import type { Attachment, AttachmentKind } from '../../shared/attachments'
+import { errorMessage } from '../../shared/errors'
 import styles from './Attachments.module.css'
 import { updateDraft, useDraftValue } from './drafts'
 import type { Draft, PendingAttachment } from './drafts'
@@ -107,6 +108,22 @@ export function useAttachments(kept: Draft) {
     [kept],
   )
 
+  // Reserve a read before asking main for the image. A send must wait even if the draft changes boxes
+  // before the bytes arrive. The regular file path checks the limits and takes over the reservation.
+  const addImage = async (read: () => Promise<File | null>) => {
+    updateDraft(kept, { reading: { ...kept.reading, count: kept.reading.count + 1 } })
+    let image: File | null
+    try {
+      image = await read()
+    } catch (err) {
+      updateDraft(kept, { problem: errorMessage(err) })
+      return
+    } finally {
+      updateDraft(kept, { reading: { ...kept.reading, count: kept.reading.count - 1 } })
+    }
+    if (image) add([image])
+  }
+
   const remove = useCallback(
     (id: number) => {
       updateDraft(kept, { files: kept.files.filter((i) => i.id !== id), problem: null })
@@ -171,10 +188,11 @@ export function useAttachments(kept: Draft) {
     files,
     problem,
     add,
+    addImage,
     remove,
     take,
     /** The message may go: it has text or files, and no file is still being read (so none is left behind). */
-    canSend: (text: string) => (text.trim().length > 0 || files.length > 0) && !reading,
+    canSend: (hasText: boolean) => (hasText || files.length > 0) && !reading,
     /** Props for the composer surface: its class (with the drop state while files are dragged over) and handlers. */
     surfaceProps: (baseClass: string) => ({ className: dragging ? `${baseClass} ${styles.dropping}` : baseClass, ...handlers }),
   }

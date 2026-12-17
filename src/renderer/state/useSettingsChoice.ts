@@ -15,14 +15,21 @@ export const saveFailed = (err: unknown) => `Not saved: ${errorMessage(err)}`
  * settles, `loaded` only once it has read them (never after a failed read). A failed read keeps `initial` and says it
  * could not read; a failed write puts back what was shown before,
  * then what the store holds, and says it was not saved. `error` is that line, shown as is, until the next pick.
- * `saving` is true while any pick's write is in flight.
+ * `saving` is true while any pick's write is in flight, also reported to onSaving when supplied.
  */
-export function useSettingsChoice<T>(settings: Settings, initial: T, read: (settings: Settings) => Promise<T>) {
+export function useSettingsChoice<T>(
+  settings: Settings,
+  initial: T,
+  read: (settings: Settings) => Promise<T>,
+  onSaving?: (saving: boolean) => void,
+) {
   const [value, setValue] = useState(initial)
   const [ready, setReady] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [writing, setWriting] = useState(0)
+  const saving = writing > 0
+  useEffect(() => onSaving?.(saving), [onSaving, saving])
   // Picks so far. A pick made before the stored settings arrive wins (the read saw the store before its write), and
   // a re-read after a failed write applies only while no newer pick has followed it.
   const picks = useRef(0)
@@ -51,12 +58,13 @@ export function useSettingsChoice<T>(settings: Settings, initial: T, read: (sett
     const pick = ++picks.current
     setValue(next)
     setError(null)
-    const saved = Promise.all(writes.map(([key, v]) => settings.set(key, v)))
     setWriting((n) => n + 1)
-    saved.catch((err: unknown) => {
+    void Promise.allSettled(writes.map(async ([key, v]) => settings.set(key, v))).then((results) => {
+      const failed = results.find((result) => result.status === 'rejected')
+      if (!failed) return
       // A newer pick has already replaced this one on screen; only the latest pick is put back or reported.
       if (picks.current !== pick) return
-      setError(saveFailed(err))
+      setError(saveFailed(failed.reason))
       setValue(previous)
       // Then show what the store really holds: what was shown before may predate the stored read. If this read fails
       // too, the pick's own error is already showing.
@@ -66,5 +74,5 @@ export function useSettingsChoice<T>(settings: Settings, initial: T, read: (sett
       )
     }).finally(() => setWriting((n) => n - 1))
   }
-  return { value, ready, loaded, write, error, saving: writing > 0 }
+  return { value, ready, loaded, write, error, saving }
 }

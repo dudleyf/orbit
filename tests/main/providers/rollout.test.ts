@@ -229,6 +229,20 @@ describe('findRollout', () => {
 describe('rolloutTurnSpans', () => {
   const at = (type: string, time: string) => JSON.stringify({ timestamp: time, type: 'event_msg', payload: { type } })
 
+  it('pairs a child wait across incremental reads and excludes an overnight abort', async () => {
+    const start = '2026-11-30T10:00:00.000Z'
+    const time = (minutes: number) => new Date(Date.parse(start) + minutes * 60_000).toISOString()
+    const line = (type: string, minutes: number) => JSON.stringify({
+      timestamp: time(minutes), type: 'response_item', payload: { type, name: 'request_user_input', call_id: 'a' },
+    })
+    const path = write([at('task_started', start), line('function_call', 5)])
+    const first = await rolloutTurnSpans(path, Date.parse(time(6)))
+    expect(first?.spans[0]?.pauses).toEqual([{ start: Date.parse(time(5)), end: null }])
+    appendFileSync(path, line('function_call_output', 10) + '\n' + at('turn_aborted', time(900)) + '\n')
+    const second = await rolloutTurnSpans(path, Date.parse(time(900)), first!.read)
+    expect(second?.spans[0]).toMatchObject({ endedAt: time(10), pauses: [{ start: Date.parse(time(5)), end: Date.parse(time(10)) }] })
+  })
+
   it("gives every turn from its start to its end, completed or aborted, and a last one still open with the rollout's last write", async () => {
     const path = write([
       at('task_started', '2026-11-30T10:00:00.000Z'), said('user', 'Review it'), at('task_complete', '2026-11-30T10:20:00.000Z'),

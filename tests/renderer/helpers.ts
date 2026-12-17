@@ -1,5 +1,5 @@
 import { fireEvent } from '@testing-library/react'
-import { vi } from 'vitest'
+import { onTestFinished, vi } from 'vitest'
 import type { ChangeEvent, OrbitBridge, OutsideRow, Run, Todo } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { AT_READY } from '../launchEvents'
@@ -157,3 +157,16 @@ export function pasteFiles(target: Element, files: File[], text?: string): boole
 
 /** A drag's data as the browser keeps it, for fireEvent's drag events: the types set on drag start (or given). */
 export const dt = (types: string[] = []) => ({ types, setData: vi.fn((type: string) => void types.push(type)), effectAllowed: '', dropEffect: '' })
+
+/** A clipboard for one test, including the change events the composer listens for. */
+export function mockClipboard() {
+  const writeText = vi.fn(async (_text: string) => {})
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const clipboard = Object.assign(new EventTarget(), { writeText })
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard })
+  onTestFinished(() => {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  })
+  return clipboard
+}

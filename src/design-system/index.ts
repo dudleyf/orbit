@@ -2,6 +2,8 @@
  * Orbit's design system: the components the renderer builds with, styled only through the tokens in tokens.css. Load
  * fonts.css, tokens.css and base.css once, before the app's own styles.
  */
+export { useRefs } from './internal'
+
 export { Button } from './Button'
 export type { ButtonHierarchy, ButtonProps, ButtonSize } from './Button'
 

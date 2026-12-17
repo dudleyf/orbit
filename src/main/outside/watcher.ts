@@ -320,17 +320,23 @@ export class SessionWatcher {
     return this.inFlight
   }
 
-  /** Join a pass covering every hours source before a weekly snapshot. A failed listing leaves the snapshot pending. */
+  /** Join a pass covering every hours source before backfilling the two rolling periods. */
   async discoverForHours(providers: ReadonlySet<Provider>): Promise<boolean> {
     if (!providers.size) return true
-    if (this.inFlight && [...providers].some((provider) => !this.inFlightProviders.has(provider))) {
-      // The next pass covers all the requested providers, even if their file watches keep queuing narrower scans.
-      for (const provider of providers) this.queued.add(provider)
+    // Join an initial listing, then rely on the regular watcher's latest result.
+    const sources = [...providers]
+    if (sources.every((p) => this.listedOnce.has(p))) {
       await this.inFlight
+    } else {
+      if (this.inFlight && sources.some((p) => !this.inFlightProviders.has(p))) {
+        // Queue the full set so narrower file watches cannot leave a source out.
+        for (const provider of providers) this.queued.add(provider)
+        await this.inFlight
+      }
+      if (this.disposed) return false
+      await this.scan(providers)
     }
-    if (this.disposed) return false
-    await this.scan(providers)
-    return !this.disposed && [...providers].every((provider) => !this.lastError.has(provider))
+    return !this.disposed && sources.every((p) => !this.lastError.has(p))
   }
 
   /**

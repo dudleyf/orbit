@@ -1,3 +1,6 @@
+import { ScreenshotProvider } from '../../src/renderer/composer/Screenshots'
+import { newDraft } from '../../src/renderer/composer/drafts'
+import { deferred } from '../deferred'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import attachStyles from '../../src/renderer/composer/Attachments.module.css'
@@ -13,7 +16,7 @@ import type { SessionRef, SessionThread } from '../../src/shared/thread'
 import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import { imageUrl, memorySettings, outsideRow, pasteFiles, run } from './helpers'
+import { imageUrl, memorySettings, mockClipboard, outsideRow, pasteFiles, run } from './helpers'
 
 /** A PNG whose bytes are the word `body`, so its base64 is known: btoa(body). */
 const png = (body = 'shot-one', name = 'shot.png') => new File([body], name, { type: 'image/png' })
@@ -119,14 +122,15 @@ describe('attaching images to a message', () => {
     expect(thumbs()[0]).toHaveAttribute('src', dataUrl('menu-picked'))
   })
 
-  it('with only files to add, + opens the file picker at once, and picked images attach', async () => {
+  it('without folders, Attach files still opens the file picker and picked images attach', async () => {
     render(<SessionComposer mode={replyMode()} />)
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
     // Any file can be picked: the picker narrows to no type.
     expect(input).not.toHaveAttribute('accept')
     expect(input).toHaveAttribute('multiple')
     const click = vi.spyOn(input, 'click')
-    fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach files' }))
     expect(click).toHaveBeenCalledTimes(1)
     pick([new File(['jpeg-bytes'], 'photo.jpg', { type: 'image/jpeg' })])
     await waitFor(() => expect(thumbs()).toHaveLength(1))
@@ -485,6 +489,7 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
 function threadBridge(data: SessionThread) {
   const fake = {
     sessions: {
+      previews: async () => [],
       thread: vi.fn(async () => data),
       watch: vi.fn(async () => {}),
       unwatch: vi.fn(async () => {}),
@@ -698,5 +703,107 @@ describe('fixture bridge', () => {
     const { stored } = await heldFiles([sent('pic'), sentPdf('%PDF g', 'memo.pdf')])
     expect(stored.map((i) => [i.mediaType, 'name' in i ? i.name : undefined])).toEqual([['image/png', undefined], ['application/pdf', 'memo.pdf']])
     expect(stored[1]!.path).toMatch(/\/attachments\/.+\.pdf$/)
+  })
+})
+
+describe('quick screenshot attachment', () => {
+  const replyWithFolders = () => ({
+    ...replyMode(),
+    extraFolders: [],
+    editFolders: { runFolder: '/w', save: async (f: string[]) => f, recent: async () => [], choose: async () => null },
+  })
+
+  it('checks on focus, reads only on click and holds the send for the original draft', async () => {
+    const bridge = createFixtureBridge()
+    const pending = deferred<ArrayBuffer>()
+    const read = vi.spyOn(bridge.screenshots, 'read').mockReturnValue(pending.promise)
+    const has = vi.spyOn(bridge.screenshots, 'hasClipboardImage').mockResolvedValue(false)
+    const draft = newDraft()
+    const mode = replyMode()
+    const view = (target: typeof draft) => <ScreenshotProvider bridge={bridge}><SessionComposer mode={mode} draft={target} /></ScreenshotProvider>
+    const mounted = render(view(draft))
+    type('look here')
+    expect(screen.queryByRole('button', { name: 'Paste image' })).toBeNull()
+    has.mockResolvedValue(true)
+    fireEvent.focus(window)
+    const paste = await screen.findByRole('button', { name: 'Paste image' })
+    expect(read).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled()
+    fireEvent.click(paste)
+    expect(box()).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    mounted.rerender(view(newDraft()))
+    await act(async () => pending.resolve(new Uint8Array([65]).buffer))
+    await waitFor(() => expect(draft.files).toHaveLength(1))
+    expect(thumbs()).toHaveLength(0)
+    mounted.rerender(view(draft))
+    expect(thumbs()[0]).toHaveAttribute('src', dataUrl('A'))
+    expect(box()).toHaveValue('look here')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('reacts to clipboard changes and never inserts text from a stale click', async () => {
+    const clipboard = mockClipboard()
+    const bridge = createFixtureBridge()
+    const has = vi.spyOn(bridge.screenshots, 'hasClipboardImage').mockResolvedValue(false)
+    vi.spyOn(bridge.screenshots, 'read').mockRejectedValue(new Error('Image gone'))
+    render(<ScreenshotProvider bridge={bridge}><SessionComposer mode={replyMode()} /></ScreenshotProvider>)
+    type('draft')
+    has.mockResolvedValue(true)
+    clipboard.dispatchEvent(new Event('clipboardchange'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste image' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Image gone')
+    expect(box()).toHaveValue('draft')
+    expect(thumbs()).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Paste image' })).toBeNull()
+  })
+
+  it('preserves the draft and any prior error when the Desktop chooser is canceled', async () => {
+    const bridge = createFixtureBridge()
+    const pending = deferred<ArrayBuffer | null>()
+    vi.spyOn(bridge.screenshots, 'last').mockReturnValue(pending.promise)
+    const draft = newDraft()
+    draft.problem = 'Prior attachment error'
+    render(<ScreenshotProvider bridge={bridge}><SessionComposer mode={replyMode()} draft={draft} /></ScreenshotProvider>)
+    type('still here')
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Paste last screenshot' }))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await act(async () => pending.resolve(null))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    expect(box()).toHaveValue('still here')
+    expect(thumbs()).toHaveLength(0)
+    expect(screen.getByRole('alert')).toHaveTextContent('Prior attachment error')
+  })
+
+  it('keeps the file picker available after Desktop access is denied', async () => {
+    const bridge = createFixtureBridge()
+    vi.spyOn(bridge.screenshots, 'last').mockRejectedValue(new Error('Desktop access denied'))
+    const mode = replyWithFolders()
+    render(<ScreenshotProvider bridge={bridge}><SessionComposer mode={mode} /></ScreenshotProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Paste last screenshot' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Desktop access denied')
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.getByRole('menuitem', { name: 'Attach files' })).toBeInTheDocument()
+  })
+
+  it.each([replyMode, replyWithFolders])('reads the last screenshot only when selected, even with a clipboard image', async (mode) => {
+    const bridge = createFixtureBridge()
+    vi.spyOn(bridge.screenshots, 'hasClipboardImage').mockResolvedValue(true)
+    const last = vi.spyOn(bridge.screenshots, 'last').mockResolvedValue(new Uint8Array([65]).buffer)
+    const clipboard = vi.spyOn(bridge.screenshots, 'read')
+    render(<ScreenshotProvider bridge={bridge}><SessionComposer mode={mode()} /></ScreenshotProvider>)
+    type('see this')
+    await screen.findByRole('button', { name: 'Paste image' })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(last).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Paste last screenshot' }))
+    expect(last).toHaveBeenCalledTimes(1)
+    expect(clipboard).not.toHaveBeenCalled()
+    expect(await screen.findByRole('img', { name: 'Attached image 1' })).toHaveAttribute('src', dataUrl('A'))
+    expect(box()).toHaveValue('see this')
+    expect(box()).toHaveFocus()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })

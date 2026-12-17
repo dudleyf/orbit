@@ -16,6 +16,10 @@
   border-radius: var(--border-radius-component-cards);
 }
 
+.confirm {
+  width: min(440px, calc(100vw - 2 * var(--padding-2xl)));
+}
+
 .content:focus {
   outline: none;
 }

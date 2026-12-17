@@ -71,6 +71,11 @@ describe('reconcileRun', () => {
     })
   })
 
+  it('recovers a preview cut inside the delegation header', () => {
+    const h = history([turn({ userText: 'My task <orbit_context> Orbit deleg…' })])
+    expect(reconcileRun(stored({ lastUserText: 'My task' }), h)).toMatchObject({ kind: 'recovered' })
+  })
+
   it('an ellipsis text that is not a prefix of the stored text does not match', () => {
     const h = history([turn({ userText: 'Fix the logout…' })])
     expect(reconcileRun(stored({ hasLaterEvent: true }), h)).toEqual({ kind: 'interrupted' })

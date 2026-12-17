@@ -89,13 +89,24 @@ export function matchSessions(db: DatabaseSync, words: readonly Word[], messageC
   if (words.length === 0) return []
   const indexed = words.every((w) => w.every((t) => [...t].length >= MIN_TRIGRAM))
   const any = (w: Word, one: string): string => (w.length === 1 ? one : `(${w.map(() => one).join(' OR ')})`)
-  const [from, where, params] = indexed
-    ? [
-        'FROM session_search_fts f JOIN session_search_index s ON s.id = f.rowid',
-        'session_search_fts MATCH ?',
-        [words.map((w) => (w.length === 1 ? phrase(w[0]!) : `(${w.map(phrase).join(' OR ')})`)).join(' AND ')],
-      ]
-    : ['FROM session_search_index s', words.map((w) => any(w, `s.text LIKE ? ESCAPE '\\'`)).join(' AND '), words.flatMap((w) => w.map(likePattern))]
+  // With a short word, LIKE still decides every match (including case and path aliases). A required ASCII
+  // term can narrow the candidates first without relying on FTS and LIKE folding non-ASCII text alike.
+  const terms = indexed ? words : words.filter((w) => w.length === 1 && w[0]!.length >= MIN_TRIGRAM && /^[a-zA-Z0-9]+$/.test(w[0]!))
+  const from = terms.length
+    ? 'FROM session_search_fts f JOIN session_search_index s ON s.id = f.rowid'
+    : 'FROM session_search_index s'
+  const where: string[] = []
+  const params: string[] = []
+  if (terms.length) {
+    where.push('session_search_fts MATCH ?')
+    params.push(terms.map((w) => (w.length === 1 ? phrase(w[0]!) : `(${w.map(phrase).join(' OR ')})`)).join(' AND '))
+  }
+  if (!indexed) {
+    for (const w of words) {
+      where.push(any(w, `s.text LIKE ? ESCAPE '\\'`))
+      params.push(...w.map(likePattern))
+    }
+  }
   return stmt(
     db,
     `SELECT s.kind, s.ref_id AS id, coalesce(os.provider, r.provider) AS provider, st.title AS sessionTitle,
@@ -111,7 +122,7 @@ export function matchSessions(db: DatabaseSync, words: readonly Word[], messageC
      LEFT JOIN runs r ON s.kind = 'run' AND r.id = s.ref_id
      LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
      LEFT JOIN session_titles st ON st.provider = coalesce(os.provider, r.provider) AND st.native_ref = coalesce(os.native_ref, r.native_ref)
-     WHERE ${where}
+     WHERE ${where.join(' AND ')}
        AND (r.id IS NOT NULL
          OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.provider = os.provider AND held.native_ref = os.native_ref))`,
   ).all(...params) as unknown as SessionMatch[]

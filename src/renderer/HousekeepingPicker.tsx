@@ -1,10 +1,10 @@
 import { DropdownSelect, Text } from '@orbit/design-system'
-import { runnable } from '../shared/agents'
+import { isHiddenProvider, runnable } from '../shared/agents'
 import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF as OFF, housekeepingChoice, MODEL_NAME } from '../shared/housekeeping'
 import type { HousekeepingBackend } from '../shared/housekeeping'
 import type { OrbitBridge, Provider } from '../shared/types'
 import { PROVIDER_NAME } from '../shared/providerNames'
-import styles from './Settings.module.css'
+import { SettingRow } from './SettingRow'
 import { useAgents } from './state/useAgents'
 import { useSettingsChoice } from './state/useSettingsChoice'
 
@@ -19,19 +19,19 @@ const readStored = (settings: OrbitBridge['settings']) => settings.get(HOUSEKEEP
  * (judgments already made still count), so only question cards and approvals newly put a session in Needs you. A
  * failed write shows the setting as it still is, with why.
  */
-export function HousekeepingPicker({ settings }: { settings: OrbitBridge['settings'] }) {
+export function HousekeepingPicker({ settings, onSaving }: {
+  settings: OrbitBridge['settings']
+  onSaving?(saving: boolean): void
+}) {
   const { detected, preferred } = useAgents()
-  const { value: stored, write, error } = useSettingsChoice<string | null>(settings, null, readStored)
+  const { value: stored, write, error } = useSettingsChoice<string | null>(settings, null, readStored, onSaving)
   const { shown, stale } = housekeepingChoice(stored, preferred, detected)
   const options = [...runnable(HOUSEKEEPING_BACKENDS, shown, detected).map((b) => ({ value: b, label: MODEL_NAME[b] })), { value: OFF, label: 'Off' }]
   return (
     <>
-      <div className={styles.row}>
-        <Text variant="body-sm" tone="secondary">
-          Housekeeping
-        </Text>
+      <SettingRow label="Housekeeping" hint="This model writes session titles and spots questions for Needs you.">
         <DropdownSelect name="Housekeeping" options={options} value={shown} onValueChange={(next) => write(next, [[HOUSEKEEPING_KEY, next]])} size="xs" hierarchy="secondary" />
-      </div>
+      </SettingRow>
       {shown === OFF && (
         <Text variant="body-sm" tone="tertiary">
           New questions asked in plain text are not detected, so those sessions stay in Recent. Question cards and approvals still show in Needs you.
@@ -45,9 +45,10 @@ export function HousekeepingPicker({ settings }: { settings: OrbitBridge['settin
 
 /** Says that a stored choice's agent is not installed, and which agent runs in its place until it is again. */
 export function StaleNote({ stale, using }: { stale: Provider; using: Provider }) {
+  const { hidden } = useAgents()
   return (
     <Text variant="body-sm" tone="tertiary">
-      {PROVIDER_NAME[stale]} is not installed; using {PROVIDER_NAME[using]}
+      {PROVIDER_NAME[stale]} is {isHiddenProvider(hidden, stale) ? 'hidden' : 'not installed'}; using {PROVIDER_NAME[using]}
     </Text>
   )
 }

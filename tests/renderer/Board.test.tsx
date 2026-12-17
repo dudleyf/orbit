@@ -1,15 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { flushSync } from 'react-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
 import { matchesHost } from '../../src/renderer/board/HostFilter'
 import { splitSessionTitle } from '../../src/renderer/board/sessionTitle'
+import * as startComposer from '../../src/renderer/composer/StartComposer'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { EMPTY_LAYOUT, pinnedOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
-import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
+import type { BoardGroup, BoardLayout, ChangeEvent, OutsideRow, SessionStep } from '../../src/shared/types'
+import * as cost from '../../src/shared/cost'
 import { dt, memorySettings, outsideRow } from './helpers'
 import { fakeJobs } from '../fakeJobs'
 
@@ -103,6 +105,30 @@ describe('Board tracks outside sessions', () => {
     const col = (name: string) => within(screen.getByRole('region', { name }))
     return { ...props, col }
   }
+
+  it('reuses an unchanged card across live updates but dispatches to the current actions and ages its label', () => {
+    const quiet = session({ id: 'quiet', title: 'Quiet' })
+    const live = session({ id: 'live', title: 'Live' })
+    const first = vi.fn(), current = vi.fn()
+    const { rerender } = render(<BoardOf outside={[quiet, live]} now={NOW} onViewSession={first} />)
+    const costs = vi.spyOn(cost, 'costLines')
+    try {
+      const updated = { ...live, title: 'New title' }
+      rerender(<BoardOf outside={[quiet, updated]} now={NOW + 100} onViewSession={current} />)
+      expect(costs).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: 'Open New title' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Quiet' }))
+      expect(first).not.toHaveBeenCalled()
+      expect(current).toHaveBeenCalledWith(quiet)
+      const card = screen.getByRole('listitem', { name: 'Quiet' })
+      expect(card).toHaveTextContent('2m ago')
+      rerender(<BoardOf outside={[quiet, updated]} now={NOW + 60_000} onRenameRow={vi.fn()} />)
+      expect(card).toHaveTextContent('3m ago')
+      expect(within(card).getByRole('button', { name: /Rename/ })).toBeInTheDocument()
+    } finally {
+      costs.mockRestore()
+    }
+  })
 
   it("the dot's card reads as Chad's own: first in Recent however old, OpenAI's mark, New while its answers wait, no Pin, Done or drag", () => {
     const codex = render(<BoardOf outside={[session({ id: 'cx', provider: 'codex', title: 'Codex work' })]} now={NOW} />)
@@ -790,6 +816,62 @@ describe('Board tracks outside sessions', () => {
 })
 
 describe('Board on the fixture bridge', () => {
+  it('updates two streaming cards between Home edits without rerendering the start controls', async () => {
+    const now = Date.now()
+    const active = new Date(now).toISOString()
+    const quiet = Array.from({ length: 238 }, (_, i) => outsideRow({ id: `quiet-${i}`, lastActivityAt: active }))
+    let live = ['a', 'b'].map((id) => outsideRow({
+      id, kind: 'run', title: `Streaming ${id}`, lastActivityAt: active, lastTurn: 'in_progress', processRunning: true,
+    }))
+    const bridge = createFixtureBridge({
+      settings: { 'ui.selected': 'board', 'composer.openStarted': 'stay' },
+      outside: quiet,
+    })
+    const listeners = new Set<(event: ChangeEvent) => void>()
+    const onChange = bridge.onChange
+    bridge.onChange = (listener) => {
+      const off = onChange(listener)
+      listeners.add(listener)
+      return () => {
+        off()
+        listeners.delete(listener)
+      }
+    }
+    bridge.sessions.list = async (ids) => ids ? live.filter((row) => ids.includes(row.id)) : live
+    const renderStart = vi.spyOn(startComposer, 'StartComposer')
+    onTestFinished(() => renderStart.mockRestore())
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    const box = await screen.findByRole<HTMLTextAreaElement>('combobox', { name: 'Message' })
+    const working = within(screen.getByRole('region', { name: 'Working' }))
+    await working.findByRole('listitem', { name: 'Streaming a' })
+    act(() => box.focus())
+    expect(renderStart).toHaveBeenCalled()
+    renderStart.mockClear()
+    for (const [index, typed] of ['Draft', 'Draft to', 'Draft to send'].entries()) {
+      fireEvent.change(box, { target: { value: typed } })
+      box.setSelectionRange(1, 3)
+      fireEvent.select(box)
+      const written = new Date(now + (index + 1) * 75).toISOString()
+      live = live.map((row) => ({
+        ...row, lastActivityAt: written, recordActivityAt: written,
+        step: { tool: null, text: `Update ${index + 1} for ${row.id}.` },
+      }))
+      await act(async () => listeners.forEach((listener) => listener({ kind: 'sessions', runIds: ['a', 'b'] })))
+      for (const id of ['a', 'b']) {
+        expect(working.getByRole('listitem', { name: `Streaming ${id}` })).toHaveTextContent(`Update ${index + 1} for ${id}.`)
+      }
+      expect(box).toHaveFocus()
+      expect(box).toHaveValue(typed)
+      expect([box.selectionStart, box.selectionEnd]).toEqual([1, 3])
+    }
+    expect(renderStart).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(start).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Draft to send' })))
+  })
+
   it('shows tracked sessions in their columns, with no way to hide them', async () => {
     const bridge = createFixtureBridge({
       settings: { 'ui.selected': 'board' },
@@ -1709,18 +1791,31 @@ describe('Board names why a Needs you card waits', () => {
     expect(chips(within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Still working' }))).toEqual([])
   })
 
-  it("a group card shows its waiting member's reason, through a side session too", () => {
+  it("a group card approves the waiting side session's request without opening it", async () => {
     const layout: BoardLayout = { groups: [{ id: 'g', label: 'Ops' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g' }, pinned: [] }
+    const approval = { source: 'pending', id: 'plan' } as const
+    const onApprove = vi.fn(async () => ({ ok: true as const }))
+    const onViewSession = vi.fn()
     render(
       <BoardOf
         now={NOW}
-        outside={[session('a', 'Alpha'), session('a1', 'Approve the plan', { parentId: 'a', needsYou: true, waitingReason: 'approval' }), session('b', 'Beta')]}
+        outside={[
+          session('a', 'Alpha'),
+          session('a1', 'Approve the plan', { parentId: 'a', needsYou: true, waitingReason: 'approval', approval }),
+          session('b', 'Beta'),
+        ]}
         layout={layout}
+        onApprove={onApprove}
+        onViewSession={onViewSession}
       />,
     )
     const group = needsYou().getByRole('listitem', { name: 'Ops' })
     expect(group).toHaveTextContent('Waiting on you in Approve the plan')
-    expect(chips(group)).toEqual(['Approval'])
+    const button = within(group).getByRole('button', { name: 'Approve? Approve the plan' })
+    await act(async () => fireEvent.click(button))
+    expect(onApprove).toHaveBeenCalledExactlyOnceWith(approval)
+    expect(onViewSession).not.toHaveBeenCalled()
+    expect(button).toBeDisabled()
   })
 
   it('the sample board shows a card for each reason in Needs you, and none elsewhere', async () => {
@@ -1729,7 +1824,7 @@ describe('Board names why a Needs you card waits', () => {
     const group = await within(column).findByRole('listitem', { name: 'Orbit UI' })
     expect(chips(group)).toEqual(['Asked in text'])
     expect(chips(within(column).getByRole('listitem', { name: 'Draft the pushback email on the renewal notice' }))).toEqual(['Question'])
-    expect(within(column).getAllByText('Approval', { exact: true }).length).toBeGreaterThan(0)
+    expect(within(column).getAllByRole('button', { name: /^Approve\?/ }).length).toBeGreaterThan(0)
     for (const name of ['Previous work', 'Recent · Idle', 'Working']) expect(chips(screen.getByRole('region', { name }))).toEqual([])
   })
 })

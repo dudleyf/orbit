@@ -165,9 +165,9 @@ async function startSession(page: Page, provider: 'codex' | 'claude', model: str
 }
 
 /** The composer's mic button. */
-const voiceButton = (page: Page) => page.getByRole('button', { name: 'Voice', exact: true })
+const voiceButton = (page: Page) => page.getByRole('button', { name: 'Start voice', exact: true })
 
-/** The quiet line under the composer while voice is on. */
+/** The status above the composer while voice is on. */
 const voiceLine = (page: Page) =>
   page
     .getByRole('status')
@@ -233,8 +233,9 @@ await step('codex', async (ev) => {
     ev.push(`Codex's answer counts three text files: ${/three|\b3\b/i.test(t.text)}`)
     ev.push(`Thread has no delegation wrapper: ${!t.text.includes('realtime_delegation')}`)
     ev.push(`Screenshot: ${await shot(page, 'codex-live')}`)
-    await voiceButton(page).click()
-    ev.push(`After ending voice the button is not pressed: ${(await voiceButton(page).getAttribute('aria-pressed')) === 'false'}`)
+    await page.getByRole('button', { name: 'End voice', exact: true }).click()
+    await voiceButton(page).waitFor()
+    ev.push('Start voice returned after ending voice')
   } finally {
     ev.push(`Last view: ${await page.screenshot({ path: join(HOME, `${currentStep}-last.png`) }).then(() => join(HOME, `${currentStep}-last.png`), () => 'none')}`)
     ev.push(`Voice lines seen: ${JSON.stringify(seenLines)}`)
@@ -275,7 +276,7 @@ await step('claude', async (ev) => {
     })
     ev.push(`Orbit spoke: ${JSON.stringify(spoken)}`)
     ev.push(`Screenshot: ${await shot(page, 'claude-turns')}`)
-    await page.getByRole('button', { name: /Voice|Stop speaking/ }).click()
+    await page.getByRole('button', { name: 'End voice', exact: true }).click()
   } finally {
     ev.push(`Last view: ${await page.screenshot({ path: join(HOME, `${currentStep}-last.png`) }).then(() => join(HOME, `${currentStep}-last.png`), () => 'none')}`)
     ev.push(`Voice lines seen: ${JSON.stringify(seenLines)}`)
@@ -310,7 +311,7 @@ await step('board', async (ev) => {
       `Thread line: ${JSON.stringify(
         await until('live voice in the new thread', 120_000, async () => {
           const l = await voiceLine(page)
-          return /^Live voice · (Listening|Hearing you|Codex said)/.test(l) && l
+          return /^Live voice · (Listening|You|Codex)/.test(l) && l
         }),
       )}`,
     )

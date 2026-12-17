@@ -2,9 +2,11 @@ import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-s
 import { Check, PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react'
 import { useId } from 'react'
 import type { ReactNode } from 'react'
-import type { BoardColumn, Placement } from '../../shared/outside'
+import { rowTitle, type BoardColumn, type Placement } from '../../shared/outside'
+import type { OutsideApprovalResult } from '../../shared/outsideApproval'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
-import type { StatusKind } from '../../shared/types'
+import type { AnswerResult, BoardApproval, OutsideRow, StatusKind } from '../../shared/types'
+import { useAnswerOnce } from '../state/useAnswerOnce'
 import { COLUMN_LOOK, placementLook, STATUS_LABEL, STATUS_LOOK } from './look'
 import styles from './Board.module.css'
 
@@ -61,16 +63,46 @@ export function CardIcon(placement: Pick<Placement, 'column' | 'unseen' | 'backg
   )
 }
 
-/**
- * Why a card in Needs you waits (an approval, a question, or a question asked in text), as a chip in the column's amber;
- * nothing when no reason is known (only a Needs you placement carries one). Its words are its name.
- */
-export function ReasonTag({ reason }: Pick<Placement, 'reason'>) {
+export type ApproveAction = (approval: BoardApproval) => Promise<AnswerResult | OutsideApprovalResult>
+
+/** Why the card is in Needs you, with a one-time Approve button when its request can be answered from here. */
+export function ReasonTag({
+  reason,
+  row,
+  onApprove,
+}: Pick<Placement, 'reason'> & { row?: OutsideRow | null; onApprove?: ApproveAction }) {
   if (!reason) return null
+  if (reason === 'approval' && row?.approval && onApprove) {
+    return <ApproveButton key={row.approval.id} approval={row.approval} title={rowTitle(row)} onApprove={onApprove} />
+  }
   return (
     <Tag color="warning" className={styles.reason}>
       {NEEDS_YOU_LABEL[reason]}
     </Tag>
+  )
+}
+
+function ApproveButton({ approval, title, onApprove }: { approval: BoardApproval; title: string; onApprove: ApproveAction }) {
+  const answer = useAnswerOnce<AnswerResult | OutsideApprovalResult>((result) => {
+    if (result.ok) return { settled: 'Approved' }
+    if (result.reason === 'not_shown') return { error: 'Review the full request in the session.' }
+    return { settled: 'Request closed' }
+  })
+  const settled = answer.locked ? answer.status : null
+  return (
+    <div className={styles.approval}>
+      <Button
+        hierarchy="secondary"
+        size="xs"
+        className={styles.approveButton}
+        aria-label={settled ? undefined : `Approve? ${title}`}
+        disabled={answer.locked}
+        onClick={() => answer.send(() => onApprove(approval))}
+      >
+        {settled ?? 'Approve?'}
+      </Button>
+      {answer.isError && <Text variant="body-xs" tone="system-destructive" role="alert">{answer.status}</Text>}
+    </div>
   )
 }
 

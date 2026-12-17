@@ -9,8 +9,10 @@ import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { TERMINAL_CANCELLED, TERMINAL_NO_AGENT, TERMINAL_NOT_LOCAL, terminalKey, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import type { Run } from '../../shared/types'
-import { claudeSessionEnv } from '../providers/claude/binary'
-import { agentTerminalRefusal, resolveSession, sessionFolder, TERMINAL_HELD_ELSEWHERE } from '../sessions'
+import { claudeSessionEnv, resolveClaudeBin } from '../providers/claude/binary'
+import { type LiveSessions, agentTerminalRefusal, resolveSession, sessionFolder, TERMINAL_HELD_ELSEWHERE } from '../sessions'
+import { codexBinPath } from '../providers/codex/binary'
+import { CODEX_MOVED, type SharedCodex } from '../providers/codex/sharedTerminal'
 import { loginShell } from '../shell'
 import { externalSessionOfRun } from '../store/external'
 import { assertFolder, type RunSupervisor } from '../supervisor'
@@ -30,7 +32,8 @@ export interface SessionTerminalsDeps {
    * Whether a live process outside Orbit holds a Claude session, read from the registry now: false when none does, null
    * when it could not be read. Absent: only the last stored reading is checked.
    */
-  liveHolder?: (nativeRef: string, desktopSessionId: string | null) => Promise<unknown>
+  liveHolder?: LiveSessions['holderNow']
+  codexTerminal?: Pick<SharedCodex, 'socket' | 'state'>
 }
 
 export class SessionTerminals {
@@ -63,9 +66,28 @@ export class SessionTerminals {
       const spec: TerminalSpec = { file: loginShell(false), args: ['-l'], cwd: sessionFolder(this.deps, ref), env: ptyEnv(claudeSessionEnv()) }
       return terminals.open(key, kind, spec, size)
     }
-    if (!run) throw new Error(TERMINAL_NO_AGENT)
-    return this.starting.run(key, async (signal) => {
+    return this.starting.run(`${key}:${kind}`, async (signal) => {
       try {
+        if (kind === 'attach') {
+          const target = 'run' in resolved ? resolved.run : resolved.outside
+          if (target.provider === 'codex' && target.nativeRef && this.deps.codexTerminal) {
+            const socket = await unlessAborted(this.deps.codexTerminal.socket(target.nativeRef), signal)
+            if (!socket) throw new Error(CODEX_MOVED)
+            return terminals.open(key, kind, {
+              file: codexBinPath(), args: ['resume', target.nativeRef, '--remote', `unix://${socket}`],
+              cwd: sessionFolder(this.deps, ref), env: ptyEnv(process.env),
+            }, size)
+          }
+          if (target.provider !== 'claude' || !target.nativeRef) throw new Error(TERMINAL_NO_AGENT)
+          if (!this.deps.liveHolder) throw new Error(TERMINAL_HOLDER_UNKNOWN)
+          const file = await resolveClaudeBin()
+          const holder = await unlessAborted(this.deps.liveHolder(target.nativeRef, null), signal)
+          if (holder === null) throw new Error(TERMINAL_HOLDER_UNKNOWN)
+          if (!holder || !holder.jobId) throw new Error('Claude is no longer sharing this session. Refresh the thread and try again.')
+          const cwd = sessionFolder(this.deps, ref)
+          return terminals.open(key, kind, { file, args: ['attach', holder.jobId], cwd, env: ptyEnv(claudeSessionEnv()) }, size)
+        }
+        if (!run) throw new Error(TERMINAL_NO_AGENT)
         return await this.openAgent(run, key, size, signal)
       } catch (err) {
         // However the step it was on ended once stopped, a cancelled start says it was cancelled.
@@ -79,13 +101,17 @@ export class SessionTerminals {
    * the session stays (or goes back to being) Orbit's. A no-op when none is starting (a shell starts at once).
    */
   cancel(ref: SessionRef): void {
-    this.starting.stop(this.keyOf(ref))
+    const key = this.keyOf(ref)
+    this.starting.stop(`${key}:agent`)
+    this.starting.stop(`${key}:attach`)
   }
 
   private async openAgent(run: Run, key: string, size: { cols: number; rows: number }, signal: AbortSignal): Promise<TerminalInfo> {
     const { db, terminals, supervisor, liveHolder } = this.deps
     if (!PROVIDER_TRAITS[run.provider].local) throw new Error(TERMINAL_NOT_LOCAL)
     const filed = externalSessionOfRun(db, run.id)
+    if (run.provider === 'codex' && run.nativeRef && this.deps.codexTerminal &&
+        await unlessAborted(this.deps.codexTerminal.state(run.nativeRef), signal)) throw new Error(CODEX_MOVED)
     const refused = agentTerminalRefusal(filed)
     if (refused) throw new Error(refused)
     // The stored reading can be a scan old: a Claude terminal opened since, writing nothing yet, shows only in a read now.

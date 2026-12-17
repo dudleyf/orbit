@@ -10,6 +10,7 @@ import {
   DEFAULT_MODEL,
   defaultEffort,
   DOT_MODEL,
+  effectiveModelVisibility,
   effortChangeable,
   effortLabel,
   effortsFor,
@@ -461,6 +462,13 @@ describe('Claude models offered through Gemini', () => {
   const id = 'claude-opus-5-5'
   const cloud: ModelInfo = { id, provider: 'gemini', label: 'Claude Opus 5.5', efforts: ['high', 'max'] }
   const cloudKey = modelKey(id, 'gemini')
+
+  it('offers the cloud model when the local CLI is missing while respecting hidden routes', () => {
+    setDiscovered({ claude: [], gemini: [cloud] })
+    expect(effectiveModelVisibility({}, true, false)).toEqual({ [cloudKey]: true })
+    expect(effectiveModelVisibility({ [cloudKey]: false }, true, false)).toEqual({ [cloudKey]: false })
+    expect(effectiveModelVisibility({}, false, false, id)).toEqual({ [cloudKey]: true })
+  })
 
   const opusRows = (shown: Record<string, boolean>, keep?: string) => {
     const { top, more } = pickerRows(shown, keep)

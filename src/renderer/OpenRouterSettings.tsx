@@ -33,8 +33,9 @@ export const OPENROUTER_NEEDS_CODEX = "OpenRouter's models run on Codex. Install
  * OpenRouter's band in Settings > Providers, after the agent CLIs' and shaped like them: its mark and name, where its key
  * comes from, and a Show box (`openrouter.shown`), which hides its models from every picker. Shown, it lists the key's
  * spend as OpenRouter reports it, read as the band opens (today, this week, this month, and what is left of a limit), or
- * why it could not be read, then its lines: Key (a field that saves to the Keychain, saying why a key was refused and clearing on success;
- * Remove while the saved key is the one used; a link to make one), Routing (OpenRouter's own cost tier and allowed models
+ * why it could not be read, then its lines: Key (with a key in use, Key set, Edit and, while the saved key is the one
+ * used, Remove; with none, or while editing, a field that saves to the Keychain, saying why a key was refused and closing
+ * on success, and a link to make one), Routing (OpenRouter's own cost tier and allowed models
  * for Auto and Auto Code, which Orbit does not set) and the Auto and Auto Code checklist (ModelsSettings), or, while
  * Codex is not installed, that its models need it.
  */
@@ -43,6 +44,8 @@ export function OpenRouterSettings() {
   const { raw } = useAgents()
   const openExternal = useContext(OpenExternal)
   const [key, setKey] = useState('')
+  // Replacing a key in use: the field shows in place of Key set until a save or Cancel.
+  const [editing, setEditing] = useState(false)
   const { run, busy, error } = useAction()
   // A failed Show write or spend read, said under the row so it shows whether or not the band is shown.
   const [bandError, setBandError] = useState<string | null>(null)
@@ -56,12 +59,20 @@ export function OpenRouterSettings() {
     spendRead.current = true
     refresh().catch((err: unknown) => setBandError(`Could not read the spend: ${errorMessage(err)}`))
   }, [hasKey, refresh])
+  // A key that goes (removed elsewhere) ends any edit of it, so a key that comes back shows as Key set.
+  useEffect(() => {
+    if (!hasKey) setEditing(false)
+  }, [hasKey])
 
   const save = async (e: FormEvent) => {
     e.preventDefault()
     const typed = key.trim()
     if (!typed) return
-    if (await run(() => saveKey(typed))) setKey('')
+    if (await run(() => saveKey(typed))) closeField()
+  }
+  const closeField = () => {
+    setKey('')
+    setEditing(false)
   }
   const onShow = (show: boolean) => {
     setBandError(null)
@@ -89,28 +100,45 @@ export function OpenRouterSettings() {
             <Text variant="body-sm" tone="tertiary">
               Key
             </Text>
-            <form className={styles.keyForm} onSubmit={(e) => void save(e)}>
-              <Input
-                type="password"
-                className={styles.keyField}
-                aria-label={`${OPENROUTER_NAME} key`}
-                placeholder="sk-or-..."
-                autoComplete="off"
-                spellCheck={false}
-                value={key}
-                disabled={busy}
-                onChange={(e) => setKey(e.target.value)}
-              />
-              <Button type="submit" hierarchy="secondary" size="xs" disabled={busy || !key.trim()}>
-                Save
-              </Button>
-              {status?.source === 'keychain' && (
-                <Button hierarchy="link" size="xs" aria-label={`Remove the saved ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => void run(removeKey)}>
-                  Remove
+            {hasKey && !editing ? (
+              <div className={styles.keyForm}>
+                <Text variant="body-sm">Key set</Text>
+                <Button hierarchy="link" size="xs" aria-label={`Edit the ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => setEditing(true)}>
+                  Edit
                 </Button>
-              )}
-            </form>
-            <ExternalLink label="Get a key" onClick={() => openExternal(OPENROUTER_KEYS_URL)} />
+                {status?.source === 'keychain' && (
+                  <Button hierarchy="link" size="xs" aria-label={`Remove the saved ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => void run(removeKey)}>
+                    Remove
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <>
+                <form className={styles.keyForm} onSubmit={(e) => void save(e)}>
+                  <Input
+                    type="password"
+                    className={styles.keyField}
+                    aria-label={`${OPENROUTER_NAME} key`}
+                    placeholder="sk-or-..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    autoFocus={editing}
+                    value={key}
+                    disabled={busy}
+                    onChange={(e) => setKey(e.target.value)}
+                  />
+                  <Button type="submit" hierarchy="secondary" size="xs" disabled={busy || !key.trim()}>
+                    Save
+                  </Button>
+                  {hasKey && (
+                    <Button hierarchy="link" size="xs" disabled={busy} onClick={closeField}>
+                      Cancel
+                    </Button>
+                  )}
+                </form>
+                <ExternalLink label="Get a key" onClick={() => openExternal(OPENROUTER_KEYS_URL)} />
+              </>
+            )}
           </div>
           {error && <SettingsError error={error} />}
           <div className={styles.line}>

@@ -54,6 +54,19 @@ const block = (text: string, open: string, close: string) => {
 const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html' }
 
 describe('website', () => {
+  it('every Download action goes directly to the latest installer built for Mac', () => {
+    const config = readFileSync(join(__dirname, '../../electron-builder.yml'), 'utf8')
+    const filename = config.match(/^dmg:\n(?:  .*\n)*?  artifactName: (\S+\.dmg)$/m)?.[1]
+    expect(filename).toBe('Orbit.dmg')
+    const url = `https://github.com/Jinkxed/orbit/releases/latest/download/${filename}`
+    for (const name of Object.keys(PAGES)) {
+      const links = [...page(name).matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/gs)]
+      const downloads = links.filter(([, , label]) => label?.includes('Download'))
+      expect(downloads.length, name).toBeGreaterThan(0)
+      for (const link of downloads) expect(link[1], name).toBe(url)
+    }
+  })
+
   // The pages share one header and footer, written into each (the site has no build step).
   it('every page has the same header and footer, with only its own link marked current', () => {
     const headers = Object.entries(PAGES).map(([name, href]) => {
@@ -133,7 +146,7 @@ describe('website', () => {
   // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
   it("Home's privacy section keeps every disclosure", () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
-    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'OpenRouter spend', 'Agent installers']
+    const connections = ['GitHub releases', 'Codex Cloud', 'Orbit Mobile preview', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'OpenRouter spend', 'Agent installers']
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
     for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)', 'persistent.oaistatic.com', 'openrouter.ai/api/v1/key', 'never at launch or on a timer', '<code>Orbit OpenRouter</code>']) {

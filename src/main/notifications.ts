@@ -15,6 +15,7 @@ import {
   type UpdateNotification,
   updateNotification,
 } from '../shared/notifications'
+import { parseOrbitUrl } from '../shared/orbitLinks'
 import { readTextSync } from './jsonl'
 import type { SessionNotice } from './notices'
 import { stmt, transaction } from './store/db'
@@ -86,8 +87,15 @@ export function releaseNotesLoader(file: string): () => ReleaseNotes {
   }
 }
 
-/** When a notification happened, to order the list: a session's when it was sent, a release's the start of its day (UTC). */
-const orderOf = (n: ReleaseNotification | SessionNotification): number => Date.parse(n.kind === 'session' ? n.at : `${n.date}T00:00:00Z`)
+const releaseTime = (r: Release): string | undefined => typeof r.at === 'string' && Number.isFinite(Date.parse(r.at)) ? r.at : undefined
+
+/** Only older release histories lack the time of day. */
+const orderOf = (n: OrbitNotification): number => Date.parse(n.kind === 'release' ? n.at ?? n.date : n.at)
+
+/** Removing an alert never answers its request. A later notice from the same session starts fresh. */
+export function clearSessionNotices(db: DatabaseSync, link: string): boolean {
+  return Number(stmt(db, 'DELETE FROM session_notices WHERE link = ?').run(link).changes) > 0
+}
 
 interface NoticeRow {
   id: number
@@ -101,7 +109,7 @@ interface NoticeRow {
 }
 
 /**
- * Orbit's notifications, newest first, at most MAX_NOTIFICATIONS, of two kinds.
+ * Orbit's notifications, newest first, at most MAX_NOTIFICATIONS, of three kinds.
  *
  * Releases are derived when read: one per release in the bundled history after the first version seen here, up to the
  * running one. A release is unread until its version passes the last read. Only those two versions are kept (in the
@@ -109,9 +117,11 @@ interface NoticeRow {
  * dev build (version 0.1.0) changes nothing.
  *
  * Sessions' notifications (the notify tool, and a session entering Needs you) are kept as sent in the session_notices
- * table, the newest MAX_NOTIFICATIONS of them, each unread until marked read.
+ * table, the newest MAX_NOTIFICATIONS of them, each unread until marked read. A session's Needs you notices are one: each
+ * new one replaces its older ones, so the bell says what waits on Chad rather than every approval a session ever asked
+ * for.
  *
- * A downloaded update waiting for a restart (`ready`) is listed first while it waits, unread until marked read (the
+ * A downloaded update waiting for a restart (`ready`) is listed from when it became ready, unread until marked read (the
  * version read is kept in the settings table), and goes once the restart installs it.
  *
  * `onChange` hears a notification kept and marking read, so the bell can follow them.
@@ -125,8 +135,6 @@ export class Notifications {
     private readonly hooks: {
       /** Hears a notification kept, and marking read. */
       onChange?: () => void
-      /** The downloaded update a restart installs, or null when none waits. */
-      ready?: () => string | null
     } = {},
   ) {}
 
@@ -134,8 +142,14 @@ export class Notifications {
     this.hooks.onChange?.()
   }
 
-  private ready(): string | null {
-    return this.hooks.ready?.() ?? null
+  private installedAt?: string
+  private ready: { version: string; at: string } | null = null
+
+  /** Other updater progress must not bump a waiting download back to the top. */
+  setReady(version: string | null, at = Date.now()): void {
+    if (version === (this.ready?.version ?? null)) return
+    this.ready = version === null ? null : { version, at: new Date(at).toISOString() }
+    this.onChange()
   }
 
   /**
@@ -143,20 +157,47 @@ export class Notifications {
    * carries) records its version as the first seen, so nothing before it is news. A dev build carries no history (or a
    * stale one without its version) and a dry run's build is 0.0.0-dryrun, so neither takes that place.
    */
-  noteLaunch(): void {
-    if (
-      getSetting(this.db, FIRST_SEEN_VERSION_KEY) === null &&
-      RELEASE_VERSION.test(this.version) &&
-      this.history().releases?.some((r) => r.version === this.version)
-    ) {
-      setSetting(this.db, FIRST_SEEN_VERSION_KEY, this.version)
+  noteLaunch(now = Date.now()): void {
+    // Only a strictly later visit or done mark can retire a saved notice. Neither the bell's read bit
+    // nor a run's output_seen_at (also set while the window is hidden) proves a visit.
+    transaction(this.db, () => {
+      const remove = stmt(this.db, `DELETE FROM session_notices WHERE link = ?1 AND (
+        EXISTS (SELECT 1 FROM runs WHERE provider = ?2 AND native_ref = ?3
+          AND done_at > session_notices.created_at)
+        OR EXISTS (SELECT 1 FROM external_sessions WHERE provider = ?2 AND native_ref = ?3
+          AND (marked_done_at > session_notices.created_at OR seen_at > session_notices.created_at))
+      )`)
+      for (const { link } of stmt(this.db, 'SELECT DISTINCT link FROM session_notices').all()) {
+        if (typeof link !== 'string') continue
+        const session = parseOrbitUrl(link)
+        if (session) remove.run(link, session.provider, session.ref)
+      }
+    })
+    if (!RELEASE_VERSION.test(this.version)) return
+    const current = this.history().releases?.find((r) => r.version === this.version)
+    if (!current) return
+    if (getSetting(this.db, FIRST_SEEN_VERSION_KEY) === null) setSetting(this.db, FIRST_SEEN_VERSION_KEY, this.version)
+    // The build precedes publication. Its own bell entry arrives on the first launch of this version.
+    // A later bundle knows the actual publication time. Date-only histories keep their original day.
+    if (releaseTime(current)) {
+      const key = `notifications.installed.${this.version}`
+      const at = getSetting(this.db, key)
+      if (at && Number.isFinite(Date.parse(at))) this.installedAt = at
+      else {
+        this.installedAt = new Date(now).toISOString()
+        setSetting(this.db, key, this.installedAt)
+      }
     }
   }
 
-  /** Keeps a notification about a session, unread, letting the oldest past MAX_NOTIFICATIONS go. */
+  /**
+   * Keeps a notification about a session, unread, letting the oldest past MAX_NOTIFICATIONS go. A Needs you notice
+   * replaces the session's (its link's) older ones.
+   */
   addSessionNotice(notice: SessionNotice, at: number = Date.now()): void {
     transaction(this.db, () => {
-      const { lastInsertRowid } = stmt(this.db, 'INSERT INTO session_notices (title, body, session, link, created_at, needs_you) VALUES (?, ?, ?, ?, ?, ?)').run(
+      if (notice.needsYou) stmt(this.db, 'DELETE FROM session_notices WHERE needs_you = 1 AND link = ?').run(notice.link)
+      stmt(this.db, 'INSERT INTO session_notices (title, body, session, link, created_at, needs_you) VALUES (?, ?, ?, ?, ?, ?)').run(
         notice.title,
         notice.body,
         notice.session,
@@ -164,20 +205,17 @@ export class Notifications {
         at,
         notice.needsYou ? 1 : 0,
       )
-      // Ids only count up (AUTOINCREMENT), so the newest MAX_NOTIFICATIONS are the ids above this.
-      stmt(this.db, 'DELETE FROM session_notices WHERE id <= ?').run(Number(lastInsertRowid) - MAX_NOTIFICATIONS)
+      // Visits and replacement alerts leave gaps in the ids. Count only notices still in the bell.
+      stmt(this.db, 'DELETE FROM session_notices WHERE id IN (SELECT id FROM session_notices ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?)').run(MAX_NOTIFICATIONS)
     })
     this.onChange()
   }
 
-  /**
-   * Every notification, newest first: a waiting update, then the releases since the first version seen (none before one
-   * is, or without a readable history) and the sessions'.
-   */
+  /** Apply the limit after merging all three kinds by time. */
   list(): OrbitNotification[] {
     const update = this.update()
-    const rest = [...this.releases(), ...this.sessionNotices()].sort((a, b) => orderOf(b) - orderOf(a))
-    return [...(update ? [update] : []), ...rest].slice(0, MAX_NOTIFICATIONS)
+    const list = [...(update ? [update] : []), ...this.releases(), ...this.sessionNotices()]
+    return list.sort((a, b) => orderOf(b) - orderOf(a)).slice(0, MAX_NOTIFICATIONS)
   }
 
   /**
@@ -206,9 +244,9 @@ export class Notifications {
   }
 
   private update(): UpdateNotification | null {
-    const version = this.ready()
-    if (version === null) return null
-    return updateNotification(version, getSetting(this.db, LAST_READ_UPDATE_KEY) === version)
+    if (!this.ready) return null
+    const { version, at } = this.ready
+    return updateNotification(version, getSetting(this.db, LAST_READ_UPDATE_KEY) === version, at)
   }
 
   private releases(): ReleaseNotification[] {
@@ -217,7 +255,6 @@ export class Notifications {
     const lastRead = getSetting(this.db, LAST_READ_VERSION_KEY)
     return (this.history().releases ?? [])
       .filter((r) => versionOrder(r.version, first) > 0 && versionOrder(r.version, this.version) <= 0)
-      .slice(0, MAX_NOTIFICATIONS)
       .map((r) => ({
         id: `release:${r.version}`,
         kind: 'release',
@@ -225,6 +262,7 @@ export class Notifications {
         version: r.version,
         notes: r.notes,
         date: r.date,
+        at: r.version === this.version && this.installedAt ? this.installedAt : releaseTime(r),
         read: lastRead !== null && versionOrder(r.version, lastRead) <= 0,
       }))
   }

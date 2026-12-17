@@ -129,7 +129,7 @@ async function holding(cwd: string, commit: string, refs: BaseRef[], options: Gi
  */
 async function rebaseMerged(cwd: string, refSha: string, commit: string, options: GitOptions): Promise<boolean> {
   if (Number(await git(cwd, ['rev-list', '--count', '--merges', commit, `^${refSha}`], options)) > 0) return false
-  const lines = (await git(cwd, ['cherry', refSha, commit], options)).split('\n').filter(Boolean)
+  const lines = (await git(cwd, ['cherry', refSha, commit], { timeout: 0, ...options })).split('\n').filter(Boolean)
   if (lines.length === 0 || !lines.every((line) => line.startsWith('-'))) return false
   // Confirmed byte for byte (landedExactly). A commit changing nothing has nothing to land.
   const [changes, names] = await Promise.all([
@@ -203,8 +203,8 @@ async function standingOf(cwd: string, commonDir: string, commit: string, refs: 
  * command the repository's config names. Null when the folder is in no worktree (no repository, or inside a git dir). First
  * match wins: uncommitted (the working tree has changes), merged (not the base branch, and its work is on the base,
  * local or origin's copy, through a merge or as a squash), committed (not the base branch, with commits the base
- * lacks), clean. Each git command is capped at 10 s; a failure rejects, as does any failure to find the repository
- * other than git saying there is none (a repository git distrusts, or one with broken config, is still there).
+ * lacks), clean. Patch comparisons wait for git to finish; ordinary reads use git's default timeout. A command failure
+ * rejects, except when git says there is no repository.
  */
 export async function probeGit(folder: string): Promise<GitReading | null> {
   let where: string

@@ -1,5 +1,5 @@
 import { Text } from '@orbit/design-system'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -13,8 +13,8 @@ import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
 import { GroupCard } from './GroupCard'
 import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { SessionCard, type CardLinks } from './SessionCard'
-import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn } from './status'
+import { SessionCard, type CardLinks, type SessionCardProps } from './SessionCard'
+import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { useCardDrag } from './useCardDrag'
 
 export interface BoardProps {
@@ -33,6 +33,7 @@ export interface BoardProps {
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
   sessionExtensions?(row: OutsideRow): ReactNode
+  onApprove?: ApproveAction
   /** Shows a card's shift run on the Shifts tab; without it a card shows no shift line. */
   onViewShift?(shiftRunId: string): void
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
@@ -54,8 +55,8 @@ export interface BoardProps {
   onFocused?(): void
   now?: number
   /**
-   * The host filter (useHostFilter, kept by the shell, which draws it beside search so the board spends no row on it).
-   * Without it the board keeps its own and draws it above the columns.
+   * The host filter (useHostFilter), kept by the shell so Sites and search share it; drawn at the columns' top right.
+   * Without it the board keeps its own.
    */
   hostFilter?: HostFilterState
 }
@@ -110,12 +111,12 @@ export type BoardOrder = Map<Provider | null, BoardCard[]>
 export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Map())[0]
 
 /**
- * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed
- * by time and by what it waits on (arrangeBoard), the dot's card first, then pinned cards, then newest first in each
- * column, each card
- * keeping its place while it stays in its column (steadyOrder). A side session sits on the card of the session that
- * started it, not on a card of its own; sessions Chad grouped sit on their group's card, in its most pressing member's
- * column. Nothing moves because Chad clicked it; a session card dragged onto another groups the two.
+ * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed by time and by what it waits
+ * on (arrangeBoard), the dot's card first, then pinned cards, then newest first in each column, each card keeping its
+ * place while it stays in its column (steadyOrder; Previous work is always newest first). A side session sits on the
+ * card of the session that started it, not on a card of its own; sessions Chad grouped sit on their group's card, in
+ * its most pressing member's column. Nothing moves because Chad clicked it; a session card dragged onto another groups
+ * the two.
  */
 export function Board({
   families = NO_FAMILIES,
@@ -125,6 +126,7 @@ export function Board({
   onRenameRow,
   onViewSession = noop,
   sessionExtensions,
+  onApprove,
   onViewShift,
   fold,
   order,
@@ -151,6 +153,23 @@ export function Board({
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
   const drag = useCardDrag({ group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
+  // Session rows survive incremental refreshes. Their callbacks can change even then
+  // (marking done, for example, consults the current families). Share one set of dispatchers.
+  const actions = {
+    onView: onViewSession, onOpen: onOpenOutside, onSetDone: onSetRowDone, onPin: board.pin,
+    onRename: onRenameRow, onApprove, onViewShift,
+  }
+  const latest = useRef(actions)
+  useLayoutEffect(() => { latest.current = actions })
+  const handlers = useMemo(() => ({
+    onView: (row) => latest.current.onView(row),
+    onOpen: (id) => latest.current.onOpen(id),
+    onSetDone: (row, done) => latest.current.onSetDone(row, done),
+    onPin: (key, pinned) => latest.current.onPin(key, pinned),
+    onRename: (row, title) => latest.current.onRename!(row, title),
+    onApprove: (approval) => latest.current.onApprove!(approval),
+    onViewShift: (id) => latest.current.onViewShift!(id),
+  }) satisfies Partial<SessionCardProps>, [])
   // The dot is read over a socket; while that is down (polled every minute instead), its card says so. Read once here.
   const dot = useDot().status
   const dotPolling = dot?.state === 'ready' && dot.live === false
@@ -189,11 +208,6 @@ export function Board({
   useFocusFlash(pageRef, cardSelector, focusShown ? focus : null, onFocused)
   return (
     <div ref={pageRef} className={styles.page}>
-      {!hostFilter && (
-        <div className={styles.toolbar}>
-          <HostFilter host={host} onChange={setHost} />
-        </div>
-      )}
       {fold?.error && <SettingsError error={fold.error} />}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">
@@ -201,26 +215,27 @@ export function Board({
         </Text>
       )}
       <div className={styles.board} style={{ gridTemplateColumns: BOARD_COLUMNS.map((c) => (c.column === 'previous' && previousFolded ? 'auto' : 'minmax(200px, 1fr)')).join(' ') }}>
-        {BOARD_COLUMNS.map((col) => {
+        {BOARD_COLUMNS.map((col, i) => {
           const inColumn = cards.filter((c) => c.column === col.column)
           if (col.column === 'previous' && previousFolded)
             return (
               <FoldedColumn key={col.column} column={col.column} label={col.label} count={inColumn.length} autoFocus={refocus} onExpand={() => setFolded(false)} />
             )
-          const collapse = `Collapse ${col.label}`
           const space = drag.target({ kind: 'column', column: col.column })
+          // The last head holds the host filter, at the columns' top right; Previous work's holds its collapse.
+          const action =
+            i === BOARD_COLUMNS.length - 1 ? (
+              <HostFilter host={host} onChange={setHost} />
+            ) : fold && col.column === 'previous' ? (
+              <FoldButton label={`Collapse ${col.label}`} autoFocus={refocus} onClick={() => setFolded(true)} />
+            ) : undefined
           return (
             <section key={col.column} aria-label={col.label} className={styles.column}>
               <ColumnHead
                 icon={<ColumnIcon column={col.column} spin={inColumn.some((c) => placementLook(c).spin)} />}
                 label={col.label}
                 count={inColumn.length}
-                action={
-                  fold &&
-                  col.column === 'previous' && (
-                    <FoldButton label={collapse} autoFocus={refocus} onClick={() => setFolded(true)} />
-                  )
-                }
+                action={action}
               />
               <ul {...space.props} className={[styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ')}>
                 {inColumn.map((c) => {
@@ -237,6 +252,7 @@ export function Board({
                         board={board}
                         onView={onViewSession}
                         sessionExtensions={sessionExtensions}
+                        onApprove={onApprove}
                         onOpen={onOpenOutside}
                         onSetDone={onSetRowDone}
                         dropProps={target.props}
@@ -266,14 +282,12 @@ export function Board({
                       background={c.background}
                       jobs={c.jobs}
                       now={now}
-                      onView={onViewSession}
-                      onViewShift={onViewShift}
+                      {...handlers}
+                      onApprove={onApprove && handlers.onApprove}
+                      onViewShift={onViewShift && handlers.onViewShift}
+                      onRename={onRenameRow && handlers.onRename}
                       sessionExtensions={sessionExtensions}
-                      onOpen={onOpenOutside}
-                      onSetDone={onSetRowDone}
-                      onRename={onRenameRow}
                       pinned={c.pinned}
-                      onPin={board.pin}
                       // A session card on the board is in no group: grouped sessions sit on their group's card.
                       dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}
                       dropActive={target?.active}

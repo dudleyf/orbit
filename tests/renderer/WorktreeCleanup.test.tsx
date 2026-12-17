@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
@@ -117,6 +117,20 @@ describe('Done cleans up the worktree a session ran in', () => {
       [{ kind: 'outside', id: 't' }, true],
     ])
     await doneCard()
+  })
+
+  it('does not force removal if another card starts working in the tree during the recheck', async () => {
+    const result = kept({ uncommitted: 1 })
+    const { bridge, cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: result } } })
+    fireEvent.click(check())
+    const dialog = await screen.findByRole('dialog', { name: 'Remove worktree fix-login?' })
+    let finish!: () => void
+    cleanUp.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(result) }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove anyway' }))
+    await act(async () => bridge.addOutside(outsideRow({ id: 'other', worktree: tree })))
+    await act(async () => finish())
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('A card open on the board')
+    expect(cleanUp).not.toHaveBeenCalledWith(expect.anything(), true)
   })
 
   it('Remove anyway asks again, without removing, when the session now works in another worktree than the one asked about', async () => {

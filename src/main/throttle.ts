@@ -50,3 +50,25 @@ export function throttle(fn: () => void, ms: number, opts: { leading?: boolean }
     openWindow()
   }
 }
+
+/** One batch of changed ids per window. A change of unknown scope takes precedence over every named id. */
+export function throttleChanges(fn: (ids?: string[], silent?: string[]) => void, ms: number) {
+  let ids: Set<string> | undefined = new Set()
+  const silent = new Set<string>()
+  const flush = throttle(() => {
+    const batch = ids
+    const included = batch && silent.size ? [...silent] : undefined
+    ids = new Set()
+    silent.clear()
+    fn(batch && [...batch], included)
+  }, ms)
+  return {
+    /** Include a silent write in the next batch without scheduling one. */
+    include(id: string) { silent.add(id) },
+    change(id?: string) {
+      if (id === undefined) ids = undefined
+      else ids?.add(id)
+      flush()
+    },
+  }
+}

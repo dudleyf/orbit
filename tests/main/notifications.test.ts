@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearSessionNotices,
   FIRST_SEEN_VERSION_KEY,
   LAST_READ_UPDATE_KEY,
   LAST_READ_VERSION_KEY,
@@ -40,11 +41,11 @@ const NONE: ReleaseNotes = { releases: null, error: null }
  * Orbit at `version` launching over this test's database, as each launch opens it (a new store over the same file),
  * carrying `notes`.
  */
-function launch(version: string, notes: ReleaseNotes, onChange?: () => void, ready?: () => string | null): Notifications {
+function launch(version: string, notes: ReleaseNotes, onChange?: () => void, now?: number): Notifications {
   db.close()
   db = openDb(join(dir, 'orbit.db'))
-  const store = new Notifications(db, version, () => notes, { onChange, ready })
-  store.noteLaunch()
+  const store = new Notifications(db, version, () => notes, { onChange })
+  store.noteLaunch(now)
   return store
 }
 
@@ -208,6 +209,92 @@ describe('Notifications from sessions', () => {
     ])
   })
 
+  it("lists one Needs you notice per session, its newest, unread again, leaving other sessions' and its sent ones", () => {
+    const store = launch('0.1.0', NONE)
+    const needsYou = (body: string, link = 'orbit://session/claude/abc') => ({ ...notice('Needs you', body), link, needsYou: true })
+    store.addSessionNotice(needsYou('Approval'), at('2026-12-10T15:00:00Z'))
+    store.addSessionNotice(notice('Halfway', 'Tests written.'), at('2026-12-10T15:01:00Z'))
+    store.addSessionNotice(needsYou('Approval', 'orbit://session/codex/other'), at('2026-12-10T15:02:00Z'))
+    store.markAllRead()
+    store.addSessionNotice(needsYou('Asked in text'), at('2026-12-10T15:03:00Z'))
+    expect(store.list().map((n) => (n.kind === 'session' ? [n.body, n.link, n.read] : null))).toEqual([
+      ['Asked in text', 'orbit://session/claude/abc', false],
+      ['Approval', 'orbit://session/codex/other', true],
+      ['Tests written.', 'orbit://session/claude/abc', true],
+    ])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM session_notices WHERE needs_you = 1').get()).toEqual({ n: 2 })
+  })
+
+  it("a session's Needs you copies kept before they replaced each other go at the next launch, its newest and sent ones staying", () => {
+    const insert = db.prepare('INSERT INTO session_notices (title, body, session, link, created_at, needs_you) VALUES (?, ?, ?, ?, ?, ?)')
+    insert.run('Needs you', 'Approval', 'Fix the flaky suite', 'orbit://session/claude/abc', at('2026-12-10T15:00:00Z'), 1)
+    insert.run('Halfway', 'Tests written.', 'Fix the flaky suite', 'orbit://session/claude/abc', at('2026-12-10T15:00:30Z'), 0)
+    insert.run('Needs you', 'Asked in text', 'Fix the flaky suite', 'orbit://session/claude/abc', at('2026-12-10T15:01:00Z'), 1)
+    insert.run('Needs you', 'Approval', 'Other', 'orbit://session/codex/other', at('2026-12-10T15:02:00Z'), 1)
+    const store = launch('0.1.0', NONE)
+    expect(store.list().map((n) => (n.kind === 'session' ? [n.id, n.body] : null))).toEqual([
+      ['session:4', 'Approval'],
+      ['session:3', 'Asked in text'],
+      ['session:2', 'Tests written.'],
+    ])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM session_notices').get()).toEqual({ n: 3 })
+  })
+
+  it('mixes same-day releases, Needs you and session messages by time, falling back to the day for an invalid time', () => {
+    launch('0.1.107', history(...releasesUpTo(107)))
+    const store = launch('0.1.110', history(
+      { ...release('0.1.110'), at: '2026-12-10T11:00:00.000Z' },
+      { ...release('0.1.109'), at: '2026-12-10T10:00:00Z' },
+      { ...release('0.1.108'), at: 'invalid' },
+    ), undefined, at('2026-12-10T15:00:00Z'))
+    store.addSessionNotice(notice('Morning'), at('2026-12-10T08:00:00Z'))
+    store.addSessionNotice({ ...notice('Needs you'), needsYou: true }, at('2026-12-10T12:00:00Z'))
+    store.addSessionNotice(notice('Evening'), at('2026-12-10T19:00:00Z'))
+    expect(versions(store)).toEqual(['Evening', '0.1.110', 'Needs you', '0.1.109', 'Morning', '0.1.108'])
+  })
+
+  it('a restart keeps the installed release at its first launch, even after later messages', () => {
+    launch('0.1.109', history(...releasesUpTo(109)))
+    const notes = history({ ...release('0.1.110'), at: '2026-12-10T11:00:00Z' })
+    const store = launch('0.1.110', notes, undefined, at('2026-12-10T12:00:00Z'))
+    store.addSessionNotice(notice('After launch'), at('2026-12-10T13:00:00Z'))
+    expect(versions(launch('0.1.110', notes, undefined, at('2026-12-10T14:00:00Z')))).toEqual(['After launch', '0.1.110'])
+    launch('0.1.111', history({ ...release('0.1.111'), at: '2026-12-10T14:30:00Z' }), undefined, at('2026-12-10T15:00:00Z'))
+    expect(versions(launch('0.1.110', notes, undefined, at('2026-12-10T16:00:00Z')))).toEqual(['After launch', '0.1.110'])
+  })
+
+  it('clearing one session repeatedly never ages another notice out of a mostly empty bell', () => {
+    const store = launch('0.1.0', NONE)
+    store.addSessionNotice({ ...notice('Keep'), link: 'orbit://session/claude/other' })
+    for (let i = 0; i < MAX_NOTIFICATIONS; i++) {
+      const sent = notice('Temporary')
+      store.addSessionNotice(sent)
+      clearSessionNotices(db, sent.link)
+    }
+    expect(versions(store)).toEqual(['Keep'])
+  })
+
+  it('cleans up old notices only through a recorded visit or done mark, including outside sessions', async () => {
+    const { upsertExternalSession, markSeen } = await import('../../src/main/store/external')
+    const { boardRun } = await import('./outside/builders')
+    const { setNativeRef, setRunDone } = await import('../../src/main/store/runs')
+    const store = launch('0.1.0', NONE)
+    const run = boardRun(db)
+    setNativeRef(db, run.id, 'abc')
+    const outside = upsertExternalSession(db, { provider: 'codex', nativeRef: 'abc', folder: null, title: null, firstMessage: 'Test', lastActivityAt: 1 })
+    const other = { ...notice('Visited'), link: 'orbit://session/codex/abc' }
+    store.addSessionNotice(notice('Completed'), 100)
+    store.addSessionNotice(other, 100)
+    setRunDone(db, run.id, true, 200)
+    markSeen(db, outside.id, 200)
+    store.addSessionNotice(notice('After done'), 200) // same millisecond, order unknown on disk
+    // Finishing a run with a hidden window can mark its output seen.
+    db.prepare('UPDATE runs SET output_seen_at = 350 WHERE id = ?').run(run.id)
+    store.addSessionNotice({ ...other, title: 'After visit' }, 200)
+    store.markAllRead()
+    expect(versions(launch('0.1.0', NONE))).toEqual(['After visit', 'After done'])
+  })
+
   it('lists them with releases, newest first: a release by the start of its day', () => {
     launch('0.1.108', history(...releasesUpTo(108)))
     const store = launch('0.1.110', history({ ...release('0.1.110'), date: '2026-12-10' }, { ...release('0.1.109'), date: '2026-12-08' }, ...releasesUpTo(108)))
@@ -341,21 +428,21 @@ describe('readReleaseNotes', () => {
 describe('A downloaded update', () => {
   const notice = (title: string) => ({ title, body: '', session: 'Fix the flaky suite', link: 'orbit://session/claude/abc' })
 
-  it('is listed first, unread, while it waits, and not at all when none does', () => {
-    let ready: string | null = null
-    const store = launch('0.1.108', history(...releasesUpTo(108)), undefined, () => ready)
-    store.addSessionNotice(notice('Build finished'), Date.parse('2030-01-01T00:00:00Z'))
-    expect(versions(store)).toEqual(['Build finished'])
-    ready = '0.1.109'
-    expect(store.list()[0]).toEqual({ id: 'update:0.1.109', kind: 'update', title: 'Orbit 0.1.109 is ready to install', version: '0.1.109', read: false })
-    expect(versions(store)).toEqual(['Orbit 0.1.109 is ready to install', 'Build finished'])
-    expect(unread(store)).toEqual(['Orbit 0.1.109 is ready to install', 'Build finished'])
+  it('stays at the time the download finished while newer notices move above it', () => {
+    const store = launch('0.1.108', history(...releasesUpTo(108)))
+    store.addSessionNotice(notice('Earlier'), 100)
+    store.setReady('0.1.109', 200)
+    store.addSessionNotice(notice('Later'), 300)
+    store.setReady('0.1.109', 400)
+    expect(unread(store)).toEqual(['Later', 'Orbit 0.1.109 is ready to install', 'Earlier'])
+    store.setReady(null)
+    expect(versions(store)).toEqual(['Later', 'Earlier'])
   })
 
   it('marking read reads it, tells once, keeps it read across launches, and a newer download is unread again', () => {
-    let ready: string | null = '0.1.109'
     const onChange = vi.fn()
-    const store = launch('0.1.108', NONE, onChange, () => ready)
+    const store = launch('0.1.108', NONE, onChange)
+    store.setReady('0.1.109')
     // A list that did not show it (it arrived since) leaves it unread.
     store.markAllRead({ sessions: null, update: null })
     store.markAllRead({ sessions: null, update: '0.1.108' })
@@ -367,15 +454,17 @@ describe('A downloaded update', () => {
     expect(unread(store)).toEqual([])
     store.markAllRead({ sessions: null, update: '0.1.109' })
     expect(onChange).toHaveBeenCalledTimes(1)
-    const relaunched = launch('0.1.108', NONE, undefined, () => ready)
+    const relaunched = launch('0.1.108', NONE)
+    relaunched.setReady('0.1.109')
     expect(unread(relaunched)).toEqual([])
-    ready = '0.1.110'
+    relaunched.setReady('0.1.110')
     expect(unread(relaunched)).toEqual(['Orbit 0.1.110 is ready to install'])
   })
 
   it('counts within the most listed', () => {
-    const store = launch('0.1.0', NONE, undefined, () => '0.1.1')
+    const store = launch('0.1.0', NONE)
     for (let i = 0; i < MAX_NOTIFICATIONS; i++) store.addSessionNotice(notice(`Notice ${i}`))
+    store.setReady('0.1.1')
     const listed = store.list()
     expect(listed).toHaveLength(MAX_NOTIFICATIONS)
     expect(listed[0]!.kind).toBe('update')

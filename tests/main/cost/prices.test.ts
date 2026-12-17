@@ -75,6 +75,7 @@ describe('OpenAI prices', () => {
   it('prices GPT-6.1 Sol at its standard rates, a cache write at 1.25x input', () => {
     const all = { input: M, cacheRead: M, cacheWrite5m: M, output: M }
     expect(usd(priceBucket('codex', bucket('gpt-6.1-sol', all)))).toBe(14.6)
+    expect(usd(priceBucket('codex', bucket('gpt-6.3-astra', { input: M, output: M, cacheRead: M })))).toBe(48.4)
     expect(usd(priceBucket('codex', bucket('gpt-6.2-astra', { output: M })))).toBe(40)
   })
 
@@ -84,6 +85,7 @@ describe('OpenAI prices', () => {
     expect(usd(priceBucket('codex', bucket('gpt-6.1-sol', all, 'fast')))).toBe(29.2)
     // Fast and long compose: the long rates, doubled.
     expect(usd(priceBucket('codex', bucket('gpt-6.1-sol', all, 'fast,long')))).toBe(48.4)
+    expect(usd(priceBucket('codex', bucket('gpt-6.3-astra', { input: M, output: M, cacheRead: M }, 'fast,long')))).toBe(153.6)
     expect(usd(priceBucket('codex', bucket('gpt-6.2-astra', { output: M }, 'fast,long')))).toBe(120)
   })
 

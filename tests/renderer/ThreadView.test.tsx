@@ -1,4 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { ImageViewer } from '../../src/renderer/thread/LocalImages'
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
@@ -6,16 +8,20 @@ import type { Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
+import { useThreadHistory } from '../../src/renderer/thread/useThreadHistory'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
+import { ThreadUpdates } from '../../src/shared/threadUpdates'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
 import type { SessionCost } from '../../src/shared/cost'
 import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach } from '../../src/shared/types'
 import type { NewShiftItem, ShiftItem, ShiftLink } from '../../src/shared/shifts'
 import { attachedFiles } from './attached'
-import { pasteFiles, run } from './helpers'
+import { deferred } from '../deferred'
+import { mockClipboard, pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
+import type { Visit } from '../../src/renderer/state/history'
 import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
 
 const RUN_REF: SessionRef = { type: 'run', id: 'r1' }
@@ -67,7 +73,7 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
 }
 
 function fakeBridge(first: SessionThread) {
-  let listener: ((e: ChangeEvent) => void) | null = null
+  const listeners = new Set<(e: ChangeEvent) => void>()
   let current = first
   const bridge = {
     sessions: {
@@ -77,6 +83,8 @@ function fakeBridge(first: SessionThread) {
       reply: vi.fn(async (ref: SessionRef) => ref),
       shell: vi.fn(async () => {}),
       stopShell: vi.fn(async () => {}),
+      previews: vi.fn(async () => []),
+      dismissCheck: vi.fn(async () => {}),
       warmShell: vi.fn(async () => {}),
       retryHeld: vi.fn(async (_ref: SessionRef) => {}),
       rename: vi.fn(async (_ref: SessionRef, _title: string): Promise<RenameReach> => ({ orbitOnly: false })),
@@ -100,16 +108,14 @@ function fakeBridge(first: SessionThread) {
     openLink: vi.fn(async (_href: string, _folder: string | null) => {}),
     openPrivacySettings: vi.fn(async () => {}),
     onChange: (cb: (e: ChangeEvent) => void) => {
-      listener = cb
-      return () => {
-        listener = null
-      }
+      listeners.add(cb)
+      return () => listeners.delete(cb)
     },
   }
   return {
     bridge: bridge as unknown as OrbitBridge,
     fake: bridge,
-    emit: (e: ChangeEvent) => listener?.(e),
+    emit: (e: ChangeEvent) => [...listeners].forEach((listener) => listener(e)),
     set: (next: SessionThread) => (current = next),
   }
 }
@@ -161,6 +167,79 @@ function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clien
 }
 
 describe('ThreadView', () => {
+  describe('follow-up suggestions', () => {
+    const finished = (over: Partial<SessionThread> = {}) => thread({
+      thread: { items: [
+        { kind: 'user', id: 'u', text: 'Check the release script', at: null },
+        { kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null },
+      ] },
+      ...over,
+    })
+    const use = { name: /Use suggested reply/ }
+    const message = { name: 'Message' }
+
+    it.each(['claude', 'codex', 'gemini', 'dot'] as const)('lets a %s reply be edited before sending', async (provider) => {
+      const { fake } = show(finished({ provider, run: null, ref: OUTSIDE_REF, answerComplete: true }))
+      const button = await screen.findByRole('button', use)
+      const box = screen.getByRole('combobox', message)
+      expect(box).toHaveValue('')
+      fireEvent.keyDown(box, { key: 'Enter' })
+      fireEvent.click(button)
+      expect(box).toHaveValue('Could you review the release checklist?')
+      expect(box).toHaveFocus()
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+      fireEvent.change(box, { target: { value: 'Review only the packaging steps.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Review only the packaging steps.', []))
+    })
+
+    it('respects an existing draft, IME keys, dismissal and later turns', async () => {
+      const { set, emit, fake } = show(finished())
+      await screen.findByRole('button', use)
+      const box = screen.getByRole('combobox', message)
+      fireEvent.change(box, { target: { value: ' ' } })
+      expect(screen.queryByRole('button', use)).toBeNull()
+      fireEvent.keyDown(box, { key: 'ArrowRight' })
+      expect(box).toHaveValue(' ')
+      fireEvent.change(box, { target: { value: '' } })
+      fireEvent.keyDown(box, { key: 'ArrowRight', isComposing: true })
+      fireEvent.keyDown(box, { key: 'ArrowRight', shiftKey: true })
+      expect(box).toHaveValue('')
+      fireEvent.keyDown(box, { key: 'Escape' })
+      expect(screen.queryByRole('button', use)).toBeNull()
+      set(finished({ thread: { items: [{ kind: 'assistant', id: 'b', text: 'I can draft a welcome email.', at: null }] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByRole('button', use)
+      fireEvent.keyDown(box, { key: 'ArrowRight' })
+      expect(box).toHaveValue('Could you draft a welcome email?')
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+    })
+
+    it('retires the old suggestion as soon as a handwritten reply succeeds, before the thread refresh', async () => {
+      const { fake } = show(finished())
+      await screen.findByRole('button', use)
+      const box = screen.getByRole('combobox', message)
+      fireEvent.change(box, { target: { value: 'Check the rollback steps instead.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(box).toHaveValue(''))
+      expect(fake.sessions.reply).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', use)).toBeNull()
+    })
+
+    it.each<Partial<SessionThread>>([
+      { working: true },
+      { run: null, ref: OUTSIDE_REF, answerComplete: false },
+      { run: run({ id: 'r1', provider: 'claude', status: 'failed' }) },
+      { pending: [approval('p1', 'git push')] },
+      { reply: { mode: 'blocked', message: 'Paused' } },
+      { queued: [{ id: 'q1', text: 'Review it', at: null }] },
+    ])('gives work in progress and pending actions precedence (%o)', async (over) => {
+      show(finished(over))
+      await screen.findByText('I can review the release checklist.')
+      expect(screen.queryByRole('button', use)).toBeNull()
+    })
+  })
+
   // The box shows a recalled prompt once its draft subscription is live: that subscribes in a passive effect, which can
   // run a macrotask after the box first appears (findByRole resolves, then waits one zero timer; on a loaded machine the
   // timer comes due first). Until then the recall lands in the draft and shows a tick later, so each press waits on what
@@ -213,6 +292,15 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.runs.setModel).toHaveBeenCalledWith('r1', 'claude-haiku-5-5'))
     expect(fake.runs.setEffort).not.toHaveBeenCalled()
     expect(fake.runs.setFast).not.toHaveBeenCalled()
+  })
+
+  it('keeps a live Codex reply bound to its terminal', async () => {
+    const t = thread({ ref: OUTSIDE_REF, provider: 'codex', run: null, codexTerminal: 'external' })
+    const { fake } = show(t)
+    const input = await screen.findByRole('combobox', { name: 'Message' })
+    fireEvent.change(input, { target: { value: 'Try tea' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Try tea', [], undefined, true))
   })
 
   it('a model switch that fails says why beside the menu, and the box still sends', async () => {
@@ -346,8 +434,10 @@ describe('ThreadView', () => {
   it('a session Orbit does not run offers no Add folder', async () => {
     showFolders(thread({ ref: OUTSIDE_REF, run: null }), OUTSIDE_REF)
     await screen.findByRole('heading', { name: 'Tidy the release script' })
-    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.getByRole('menuitem', { name: 'Attach files' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Paste last screenshot' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Add folder' })).not.toBeInTheDocument()
   })
 
   it('a session whose folder git has read shows the git chip on the meta line after the folder', async () => {
@@ -360,7 +450,7 @@ describe('ThreadView', () => {
     // worktree badge.
     const meta = chip.parentElement!
     expect(meta.tagName).toBe('P')
-    expect(meta.textContent).toMatch(/ · vale · fix-login · committedBranch fix-login, committed$/)
+    expect(meta.textContent).toMatch(/ · vale · fix-login · committedBranch fix-login, committed Connect in Terminal$/)
     expect(header.querySelector('[data-worktree="fix-login"]')).not.toBeNull()
     expect(header.querySelector('h1')!.parentElement!.contains(chip)).toBe(false)
     fireEvent.mouseEnter(chip)
@@ -653,6 +743,31 @@ describe('ThreadView', () => {
     ])
   })
 
+  it('keeps transcript order through tail edits, inserts, moves and removals', async () => {
+    const snapshot = (...texts: string[]) => thread({
+      thread: { items: texts.map((text) => ({ kind: 'user', id: text[0]!, text, at: null })) },
+    })
+    const { set, emit } = show(snapshot('Alpha', 'Beta'))
+    const list = await screen.findByRole('list', { name: 'Thread' })
+    for (const texts of [['Alpha', 'Bravo'], ['Alpha', 'Bravo', 'Charlie'], ['Charlie', 'Alpha', 'Bravo'], ['Charlie']]) {
+      set(snapshot(...texts))
+      await act(async () => { emit({ kind: 'sessions' }) })
+      expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(texts)
+    }
+  })
+
+  it('replaces attachments even when the item ID, text and attachment counts stay the same', async () => {
+    const snapshot = (name: string, base64: string) => thread({
+      thread: { items: [{ kind: 'user', id: 'u', text: 'Review', at: null, files: [name], images: [`data:image/png;base64,${base64}`] }] },
+    })
+    const { set, emit } = show(snapshot('before.txt', 'AAAA'))
+    await screen.findByText('before.txt')
+    set(snapshot('after.txt', 'BBBB'))
+    act(() => emit({ kind: 'sessions' }))
+    expect(await screen.findByText('after.txt')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Attached image 1' })).toHaveAttribute('src', 'data:image/png;base64,BBBB')
+  })
+
   it('says how many images a message had that the thread leaves out, and keeps an image-only message', async () => {
     show(
       thread({
@@ -887,6 +1002,435 @@ describe('ThreadView', () => {
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
       return screen.findByText(text)
     }
+
+    it('leaves bottom following to resize when a streaming snapshot needs no new placement', async () => {
+      const t = thread()
+      const { view, set, emit } = show(t)
+      const { scroller, size, grow } = layout(view)
+      await screen.findByRole('heading', { name: t.title })
+      const height = vi.spyOn(scroller, 'scrollHeight', 'get')
+      await addItem(t, 'Next step', set, emit)
+      expect(height).not.toHaveBeenCalled()
+      grow(60)
+      expect(size.scrollTop).toBe(2560)
+      height.mockRestore()
+    })
+
+    const replies = (length: number) =>
+      Array.from({ length }, (_, i) => ({ id: 'id' + i, kind: 'assistant' as const, text: 'Reply ' + i, at: null }))
+
+    function watchHistory() {
+      let latest: IntersectionObserverCallback
+      const disconnect = vi.fn()
+      vi.stubGlobal('IntersectionObserver', class {
+        constructor(callback: IntersectionObserverCallback) { latest = callback }
+        observe() {}
+        disconnect = disconnect
+      })
+      const intersect = (isIntersecting = true) => act(() => {
+        latest([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver)
+      })
+      const enter = () => {
+        intersect(false)
+        intersect()
+      }
+      return { intersect, enter, disconnect }
+    }
+
+    it.each([true, false])('keeps earlier images reachable after the opener disappears (duplicate remaining: %s)', async (duplicate) => {
+      const items = replies(500)
+      items[0]!.text = '![first](out/first.png)'
+      if (duplicate) items[498]!.text = '![last](out/last.png)'
+      items[499]!.text = '![last](out/last.png)'
+      const f = fakeBridge(thread({ thread: { items } }))
+      render(<ImageViewer><ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} /></ImageViewer>)
+      const thumb = (await screen.findAllByAltText('last.png')).at(-1)!
+      expect(screen.queryByAltText('first.png')).toBeNull()
+      fireEvent.click(thumb)
+      f.set(thread({ thread: { items: items.slice(0, -1) } }))
+      act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+      await waitFor(() => expect(thumb).not.toBeInTheDocument())
+      expect(screen.queryByAltText('first.png')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Show earlier images' }))
+      expect(await screen.findByText('2 of 2')).toBeInTheDocument()
+    })
+
+    it('keeps the beginning of a shorter replacement mounted when it grows again', async () => {
+      const items = replies(500)
+      const { set, emit } = show(thread({ thread: { items } }))
+      await screen.findByText('Reply 499')
+      const shorter = thread({ thread: { items: items.slice(0, 70) } })
+      set(shorter)
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      const first = await screen.findByText('Reply 0')
+      await addItem(thread({ thread: { items: items.slice(0, 100) } }), 'More', set, emit)
+      expect(screen.getByText('Reply 0')).toBe(first)
+    })
+
+    it('preserves a focused first row through removals and notice insertions above it', async () => {
+      const { intersect } = watchHistory()
+      const items: ThreadItem[] = replies(500)
+      items[420] = { kind: 'tools', id: 'tools', calls: [{ name: 'Read', summary: 'notes.md' }] }
+      const { view, set, emit } = show(thread({ thread: { items } }))
+      layout(view)
+      await screen.findByText('Reply 499')
+      const fold = view.container.querySelector<HTMLButtonElement>('ol[aria-label="Thread"] button[aria-expanded]')!
+      fireEvent.click(fold)
+      fold.focus()
+      set(thread({ thread: { items: [...items.slice(1), { kind: 'assistant', id: 'tail', text: 'New tail', at: null }] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('New tail')
+      expect(fold).toHaveFocus()
+      intersect()
+      fireEvent.click(screen.getByRole('button', { name: 'Show all messages' }))
+      fold.focus()
+      set(thread({ thread: { items: [{ kind: 'notice', id: 'slow', text: 'Changing speed', at: '2026-12-17T00:00:00Z' }, ...items] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Changing speed')
+      expect(fold).toHaveFocus()
+      expect(fold).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('keeps a focused tool open when a large block arrives inside its page', async () => {
+      const items: ThreadItem[] = replies(80)
+      items[0] = { kind: 'tools', id: 'tools', calls: [{ name: 'Read', summary: 'notes.md' }] }
+      const { view, set, emit } = show(thread({ thread: { items } }))
+      await screen.findByText('Reply 79')
+      const fold = view.container.querySelector<HTMLButtonElement>('ol[aria-label="Thread"] button[aria-expanded]')!
+      fireEvent.click(fold)
+      fold.focus()
+      const inserted = replies(81).map((item) => ({ ...item, id: 'new-' + item.id, text: 'Added ' + item.id }))
+      set(thread({ thread: { items: [items[0]!, ...inserted, ...items.slice(1)] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Added id80')
+      expect(fold).toHaveFocus()
+      expect(fold).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('restores the saved start when only a few messages remain after it', async () => {
+      const f = fakeBridge(thread({ thread: { items: replies(500) } }))
+      const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id460', index: 460 } }
+      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const { size } = layout(view)
+      await screen.findByText('Reply 460')
+      expect(screen.queryByText('Reply 459')).toBeNull()
+      expect(size.scrollTop).toBe(500)
+    })
+
+    it('restores near the saved row when that row has been removed while away', async () => {
+      const items = replies(500).filter((item) => item.id !== 'id420')
+      const f = fakeBridge(thread({ thread: { items } }))
+      const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id420', index: 420 } }
+      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const { size } = layout(view)
+      await screen.findByText('Reply 421')
+      expect(screen.queryByText('Reply 419')).toBeNull()
+      expect(size.scrollTop).toBe(500)
+    })
+
+    it('keeps history bounded while typing and streaming, and catches up on request without disturbing the draft', async () => {
+      const { intersect, enter } = watchHistory()
+      const { view, set, emit } = show(thread({ thread: { items: replies(1100) } }))
+      layout(view)
+      await screen.findByText('Reply 1099')
+      const box = screen.getByRole('combobox', { name: 'Message' }) as HTMLTextAreaElement
+      box.focus()
+      for (let i = 0; i < 8; i++) {
+        fireEvent.input(box, { target: { value: 'draft ' + i } })
+        box.setSelectionRange(2, 2)
+        if (i === 3) {
+          set(thread({ thread: { items: replies(1101) } }))
+          act(() => emit({ kind: 'thread', key: 'run:r1' }))
+          await screen.findByText('Reply 1100')
+        }
+        intersect(i === 7)
+        if (!i) expect(screen.queryByText('Reply 1019')).toBeNull()
+      }
+      expect(screen.getByText('Reply 940')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 939')).toBeNull()
+      for (let i = 0; i < 6; i++) enter()
+      expect(screen.getByText('Reply 460')).toBeInTheDocument()
+      expect(box).toHaveFocus()
+      expect(box).toHaveValue('draft 7')
+      expect(box.selectionStart).toBe(2)
+    })
+
+    it('opens long history at the tail, keeps streamed items mounted and cancels pending batches on navigation', async () => {
+      const { intersect, enter, disconnect } = watchHistory()
+      const items = replies(1100)
+      const t = thread({ thread: { items } })
+      const f = fakeBridge(t)
+      const visit: Visit = { key: 'session:run:r1' }
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = open()
+      const { scrollTo } = layout(view)
+      const tail = await screen.findByText('Reply 1099')
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      scrollTo(1200)
+      const start = visit.threadStart!
+      expect(start).toEqual({ id: 'id1020', index: 1020 })
+      await addItem(t, 'Streaming now', f.set, f.emit)
+      expect(screen.getByText('Reply 1020')).toBeInTheDocument()
+      for (let i = 0; i < 6; i++) enter()
+      expect(visit.threadStart).toBe(start) // No scroll event for the new layout yet.
+      expect(screen.getByText('Reply 1099')).toBe(tail)
+      scrollTo(1000)
+      const partial = visit.threadStart
+      expect(partial).toEqual({ id: 'id540', index: 540 })
+      for (let i = 0; i < 6; i++) enter()
+      expect(screen.getByText('Reply 100')).toBeInTheDocument()
+      disconnect.mockClear()
+      view.unmount()
+      expect(disconnect).toHaveBeenCalled()
+      intersect()
+      expect(visit.threadStart).toBe(partial)
+
+      const back = open()
+      const { size, scrollTo: scrollBack } = layout(back)
+      await screen.findByText('Streaming now')
+      expect(visit.threadStart).toBe(partial)
+      expect(size.scrollTop).toBe(1000)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      for (let i = 0; i < 7; i++) enter()
+      scrollBack(1000)
+      expect(visit.threadStart).toBeUndefined()
+      expect(screen.getByText('Reply 0')).toBeInTheDocument()
+      expect(screen.getByText('Streaming now')).toBeInTheDocument()
+      back.unmount()
+
+      // A saved position in the fully loaded view restores against every row on the very first frame.
+      const restored = open()
+      const restoredLayout = layout(restored)
+      await screen.findByText('Reply 0')
+      expect(restoredLayout.size.scrollTop).toBe(1000)
+    })
+
+    it('bounds a 12,000-row thread and reveals a left-off marker without changing a mounted selection', async () => {
+      const { intersect } = watchHistory()
+      const items = replies(12_000)
+      saveLeftOff('run:r1', { item: 'id11917', size: items[11917]!.text.length })
+      const { view } = show(thread({ thread: { items } }))
+      layout(view)
+      const tail = await screen.findByText('Reply 11999')
+      const transcript = screen.getByRole('list', { name: 'Thread' })
+      expect(transcript.querySelectorAll('[role="listitem"]')).toHaveLength(80)
+      expect(screen.queryByRole('listitem', { name: 'Where you left off' })).toBeNull()
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      const range = document.createRange()
+      range.selectNodeContents(tail)
+      selection.addRange(range)
+      try {
+        expect(selection.toString()).toBe('Reply 11999')
+        intersect(false)
+        expect(transcript.querySelectorAll('[role="listitem"]')).toHaveLength(80)
+        intersect()
+        expect(transcript.querySelectorAll('[role="listitem"]')).toHaveLength(161)
+        expect(screen.getByRole('listitem', { name: 'Where you left off' })).toBeInTheDocument()
+        expect(screen.getByText('Reply 11999')).toBe(tail)
+        expect(selection.toString()).toBe('Reply 11999')
+      } finally {
+        selection.removeAllRanges()
+      }
+    })
+
+    it('restores an expanded page at the very top without another scroll event', async () => {
+      const { intersect } = watchHistory()
+      const f = fakeBridge(thread({ thread: { items: replies(500) } }))
+      const visit: Visit = { key: 'session:run:r1' }
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = open()
+      const { scrollTo } = layout(view)
+      const earlier = await screen.findByRole('button', { name: 'Load earlier messages' })
+      earlier.focus()
+      scrollTo(0)
+      intersect()
+      fireEvent.click(earlier)
+      expect(visit.threadStart).toEqual({ id: 'id340', index: 340 })
+      view.unmount()
+
+      const { size } = layout(open())
+      await screen.findByText('Reply 340')
+      intersect()
+      expect(screen.queryByText('Reply 339')).toBeNull()
+      expect(size.scrollTop).toBe(0)
+    })
+
+    it('holds the first approval through Back and resize until the reader moves', async () => {
+      const f = fakeBridge(thread({ thread: { items: replies(500) }, pending: [approval('p1', 'git push')] }))
+      const visit: Visit = { key: 'session:run:r1' }
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = open()
+      const first = layout(view)
+      await screen.findByText('git push')
+      expect(screen.getByText('Reply 420')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 419')).toBeNull()
+      first.scrollTo(first.size.scrollTop)
+      expect(visit.scroll).toBeUndefined()
+      view.unmount()
+
+      const { size, grow, scrollTo } = layout(open())
+      await screen.findByText('git push')
+      grow(60)
+      expect(size.scrollTop).toBe(2060)
+      scrollTo(1000)
+      expect(visit.scroll).toBe(1000)
+      grow(60)
+      expect(size.scrollTop).toBe(1000)
+    })
+
+    it('provides keyboard-accessible controls to load pages and reveal the beginning', async () => {
+      const { intersect } = watchHistory()
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      layout(view)
+      const earlier = await screen.findByRole('button', { name: 'Load earlier messages' })
+      earlier.focus()
+      intersect()
+      expect(screen.queryByText('Reply 419')).toBeNull()
+      fireEvent.click(earlier)
+      expect(earlier).toHaveFocus()
+      expect(screen.getByText('Reply 340')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 339')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Show all messages' }))
+      expect(screen.getByRole('region', { name: 'Session transcript' })).toHaveFocus()
+      expect(screen.getByText('Reply 0')).toBeInTheDocument()
+    })
+
+    it('loads once when the controls stay visible at the exact top and lets the reader load again', async () => {
+      const { intersect, enter, disconnect } = watchHistory()
+      const { view } = show(thread({ thread: { items: replies(12_000) } }))
+      const { size, grow, scrollTo } = layout(view)
+      await screen.findByText('Reply 11999')
+      scrollTo(0)
+      intersect()
+      expect(screen.getByText('Reply 11840')).toBeInTheDocument()
+      for (let i = 0; i < 10; i++) {
+        grow(10)
+        intersect()
+      }
+      expect(size.scrollTop).toBe(0)
+      expect(disconnect).not.toHaveBeenCalled()
+      expect(screen.queryByText('Reply 11839')).toBeNull()
+      enter()
+      expect(screen.getByText('Reply 11760')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }))
+      expect(screen.getByText('Reply 11680')).toBeInTheDocument()
+    })
+
+    it('leaves the scroll offset alone when Chromium can anchor the old rows', async () => {
+      const { intersect } = watchHistory()
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      const { size, grow, scrollTo } = layout(view)
+      await screen.findByText('Reply 499')
+      scrollTo(120)
+      intersect()
+      grow(1500)
+      expect(screen.getByText('Reply 340')).toBeInTheDocument()
+      expect(size.scrollTop).toBe(120)
+    })
+
+    it('fills an underfilled viewport a page at a time and stops once it can scroll', async () => {
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      const { size, grow } = layout(view)
+      size.clientHeight = 3500
+      await screen.findByText('Reply 499')
+      grow(0)
+      expect(screen.getByText('Reply 340')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 339')).toBeNull()
+      grow(250)
+      expect(screen.getByText('Reply 260')).toBeInTheDocument()
+      grow(500)
+      expect(screen.queryByText('Reply 259')).toBeNull()
+      expect(size.scrollTop).toBe(250)
+    })
+
+    const selectStart = (target: Element) => fireEvent(target, new Event('selectstart', { bubbles: true, cancelable: true }))
+
+    it('reveals history before Chromium selects all from the keyboard or native menu, leaving drags alone', async () => {
+      show(thread({ thread: { items: replies(500) } }))
+      const tail = await screen.findByText('Reply 499')
+      const transcript = screen.getByRole('region', { name: 'Session transcript' })
+      transcript.focus()
+      expect(selectStart(tail)).toBe(true)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      const nextListener = vi.fn(() => screen.queryByText('Reply 0'))
+      window.addEventListener('selectstart', nextListener, { once: true })
+      try {
+        expect(selectStart(document.body)).toBe(true)
+        expect(nextListener).toHaveReturnedWith(screen.getByText('Reply 0'))
+        expect(transcript).toHaveFocus()
+      } finally {
+        window.removeEventListener('selectstart', nextListener)
+      }
+    })
+
+    it('leaves global search and Select All in editors, dialogs and terminals alone', async () => {
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      await screen.findByText('Reply 499')
+      const transcript = screen.getByRole('region', { name: 'Session transcript' })
+      const box = screen.getByRole('combobox', { name: 'Message' }) as HTMLTextAreaElement
+      box.focus()
+      fireEvent.input(box, { target: { value: 'Existing draft' } })
+      box.setSelectionRange(1, 6)
+      expect(fireEvent.keyDown(box, { key: 'a', metaKey: true })).toBe(true)
+      expect(selectStart(box)).toBe(true)
+      expect(fireEvent.keyDown(box, { key: 'f', metaKey: true })).toBe(true)
+      expect(box.selectionStart).toBe(1)
+      expect(box.selectionEnd).toBe(6)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      transcript.focus()
+      expect(fireEvent.keyDown(transcript, { key: 'k', metaKey: true })).toBe(true)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+
+      const editor = document.createElement('input')
+      transcript.append(editor)
+      const terminal = document.createElement('div')
+      terminal.className = 'xterm'
+      terminal.tabIndex = 0
+      transcript.append(terminal)
+      const dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      try {
+        for (const target of [editor, terminal]) {
+          target.focus()
+          expect(fireEvent.keyDown(target, { key: 'a', ctrlKey: true })).toBe(true)
+          expect(selectStart(document.body)).toBe(true)
+          expect(screen.queryByText('Reply 0')).toBeNull()
+        }
+        view.container.append(dialog)
+        transcript.focus()
+        expect(selectStart(document.body)).toBe(true)
+        expect(fireEvent.keyDown(transcript, { key: 'a', metaKey: true })).toBe(true)
+        expect(fireEvent.keyDown(transcript, { key: 'f', metaKey: true })).toBe(true)
+        expect(screen.queryByText('Reply 0')).toBeNull()
+      } finally {
+        editor.remove()
+        terminal.remove()
+        dialog.remove()
+      }
+    })
+
+    it('reuses the committed boundary index for tail updates and finds a shifted boundary once', () => {
+      const items = replies(12_000)
+      const scrollRef = { current: null }
+      const { result, rerender } = renderHook(({ rows }) => useThreadHistory(rows, undefined, scrollRef),
+        { initialProps: { rows: items } })
+      expect(result.current.from).toBe(11_920)
+      const append = (rows: typeof items, id: string) => [...rows, { ...items[0]!, id }]
+      const updated = append(items, 'live')
+      const updatedLookup = vi.spyOn(updated, 'findIndex')
+      rerender({ rows: updated })
+      expect(result.current.from).toBe(11_920)
+      expect(updatedLookup).not.toHaveBeenCalled()
+      const shifted = [{ ...items[0]!, id: 'inserted' }, ...updated]
+      rerender({ rows: shifted })
+      expect(result.current.from).toBe(11_921)
+      const later = append(shifted, 'later')
+      const laterLookup = vi.spyOn(later, 'findIndex')
+      rerender({ rows: later })
+      expect(result.current.from).toBe(11_921)
+      expect(laterLookup).not.toHaveBeenCalled()
+    })
 
     it('with approvals waiting, opens on the first one, not the end, and keeps it there until Chad scrolls', async () => {
       const t = thread({ pending: [approval('p1', 'rm -rf build'), approval('p2', 'git push')] })
@@ -1314,6 +1858,16 @@ describe('ThreadView', () => {
     expect(fake.sessions.stopShell).toHaveBeenLastCalledWith(RUN_REF, undefined)
   })
 
+  it('keeps a check that finished during the first read even when more output arrives', async () => {
+    const check = { id: 'c', watched: true as const, command: 'make', stdout: '', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
+    const { emit } = show(thread({ shells: [check] }))
+    act(() => {
+      emit({ kind: 'shells', key: 'run:r1', shells: [{ ...check, running: false, exitCode: 1 }] })
+      emit({ kind: 'shells', key: 'run:r1', shells: [], outputOnly: true })
+    })
+    expect(await screen.findByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+  })
+
   it("a thread read that started before a command's latest change does not put the older state back", async () => {
     const run = (running: boolean) => ({ id: 's1', command: 'make', stdout: 'built', stderr: '', exitCode: running ? null : 0, signal: null, error: null, stopped: false, running })
     const { fake, emit } = show(thread({ shells: [run(true)] }))
@@ -1393,14 +1947,23 @@ describe('ThreadView', () => {
   })
 
   it('the out-arrow opens the session in its app; the resume command copies', async () => {
-    const writeText = vi.fn(async () => {})
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, opensIn: 'codex', provider: 'codex' }), OUTSIDE_REF)
+    const { writeText } = mockClipboard()
+    const resumeCommand = "codex resume abc --remote 'unix:///Application Support/Orbit/run/session.sock'"
+    const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, opensIn: 'codex', provider: 'codex', resumeCommand }), OUTSIDE_REF)
     const out = await screen.findByRole('button', { name: 'Open in Codex' })
+    expect(screen.queryByText(resumeCommand)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect in Terminal' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(writeText).toHaveBeenCalledWith(resumeCommand)
+    expect(fake.outside.open).not.toHaveBeenCalled()
     fireEvent.click(out)
     await waitFor(() => expect(fake.outside.open).toHaveBeenCalledWith('o1'))
-    fireEvent.click(screen.getByRole('button', { name: 'Copy claude --resume 1234' }))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('claude --resume 1234'))
+  })
+
+  it('omits Connect in Terminal when there is no command', async () => {
+    show(thread({ resumeCommand: null }))
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('button', { name: 'Connect in Terminal' })).not.toBeInTheDocument()
   })
 
   it("does not mark a run's output seen while Settings covers the thread, and does once it is uncovered", async () => {
@@ -1461,6 +2024,265 @@ describe('ThreadView', () => {
     f.fake.sessions.thread.mockRejectedValueOnce(new Error('Unknown session'))
     render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('Unknown session')
+  })
+})
+
+describe('ThreadUpdates', () => {
+  it('sends a full record for a stale revision, another session or a newly filed outside session', async () => {
+    const updates = new ThreadUpdates()
+    const outside = async () => thread({ ref: OUTSIDE_REF })
+    const run = async () => thread()
+    const initial = await updates.read(OUTSIDE_REF, null, outside)
+    const missed = await updates.read(OUTSIDE_REF, initial.revision, outside)
+    expect(missed).toMatchObject({ base: initial.revision, changes: { prefix: 4, items: [] } })
+    const reset = await updates.read(OUTSIDE_REF, initial.revision, outside)
+    expect(reset).toEqual({ revision: reset.revision, data: await outside() })
+    const filed = await updates.read(OUTSIDE_REF, reset.revision, run)
+    expect(filed).not.toHaveProperty('base')
+    expect(await updates.read(RUN_REF, filed.revision, run)).not.toHaveProperty('base')
+  })
+
+  it('does not retain a late read after switching or leaving a session', async () => {
+    const updates = new ThreadUpdates()
+    const late = deferred<SessionThread>()
+    const first = updates.read(RUN_REF, null, () => late.promise)
+    const outside = async () => thread({ ref: OUTSIDE_REF })
+    const current = await updates.read(OUTSIDE_REF, null, outside)
+    updates.clear(RUN_REF)
+    late.resolve(thread())
+    await first
+    expect(await updates.read(OUTSIDE_REF, current.revision, outside)).toHaveProperty('base', current.revision)
+    const leaving = updates.read(OUTSIDE_REF, null, outside)
+    updates.clear(OUTSIDE_REF)
+    expect(await updates.read(OUTSIDE_REF, (await leaving).revision, outside)).not.toHaveProperty('base')
+  })
+})
+
+describe('ThreadView: live refresh', () => {
+  const change = { kind: 'thread', key: 'run:r1' } as const
+
+  it('streams only changed rows, keeps the rest mounted and refreshes session metadata', async () => {
+    const first = thread()
+    const f = fakeBridge(first)
+    const updates = new ThreadUpdates()
+    const read = vi.fn(async (ref: SessionRef, base: number | null) =>
+      structuredClone(await updates.read(ref, base, f.fake.sessions.thread)))
+    f.bridge.sessions.threadUpdate = read
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} />)
+    const original = await screen.findByText('Done: the script now checks the tag first.')
+    const initial = await read.mock.results[0]!.value
+    expect(read).toHaveBeenNthCalledWith(1, RUN_REF, null, { opened: true })
+    const reply: ThreadItem = { kind: 'assistant', id: 'new', text: 'Streaming reply', at: null }
+    f.set(thread({ title: 'Renamed', thread: { items: [...first.thread!.items, reply] } }))
+    await act(async () => f.emit(change))
+    expect(read).toHaveBeenNthCalledWith(2, RUN_REF, initial.revision, undefined)
+    const next = await read.mock.results[1]!.value
+    expect(next).toMatchObject({ base: initial.revision, changes: { prefix: 4, items: [reply] } })
+    expect(next.data).not.toHaveProperty('thread')
+    expect(screen.getByRole('heading', { name: 'Renamed' })).toBeInTheDocument()
+    expect(screen.getByText('Streaming reply')).toBeInTheDocument()
+    expect(screen.getByText('Done: the script now checks the tag first.')).toBe(original)
+    f.set(thread({ thread: null }))
+    await act(async () => f.emit(change))
+    expect(screen.getByText("Orbit cannot read this session's record")).toBeInTheDocument()
+    f.set(first)
+    await act(async () => f.emit(change))
+    expect(screen.getByText('Done: the script now checks the tag first.')).toBeInTheDocument()
+    expect(screen.queryByText('Streaming reply')).toBeNull()
+  })
+
+  it('recovers an unexpected base with a full read without repeating the guarded folder check', async () => {
+    const f = fakeBridge(thread({ title: 'Recovered' }))
+    const { thread: _record, ...data } = thread({ title: 'Invalid patch' })
+    const read = vi.fn<NonNullable<OrbitBridge['sessions']['threadUpdate']>>()
+      .mockResolvedValueOnce({ revision: 1, data: thread() })
+      .mockResolvedValueOnce({ revision: 3, base: 2, data, thread: {}, changes: { prefix: 4, suffix: 0, items: [] } })
+    f.bridge.sessions.threadUpdate = read
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    await act(async () => f.emit(change))
+    expect(screen.getByRole('heading', { name: 'Recovered' })).toBeInTheDocument()
+    expect(f.fake.sessions.thread.mock.calls).toEqual([[RUN_REF, undefined]])
+  })
+
+  it('skips streaming steps on other runs and still reads a batch that includes this one', async () => {
+    const f = fakeBridge(thread())
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another', RUN_REF.id] }))
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+  })
+
+  it('reevaluates an observed run’s quiet period on a step from another session', async () => {
+    const observed = run({
+      id: RUN_REF.id, provider: 'claude',
+      outside: {
+        startedIn: 'terminal', driven: false, lastTurn: 'completed', recordActivityAt: new Date().toISOString(),
+        sessionStartedAt: null, processRunning: false, jobs: [],
+      },
+    })
+    const message = 'Active in the last 2 minutes'
+    const f = fakeBridge(thread({ run: observed, reply: { mode: 'blocked', message } }))
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await screen.findByText(message)
+    f.set(thread({ run: observed }))
+    await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
+    expect(screen.queryByText(message)).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows each completed read under sustained updates with one trailing read per burst', async () => {
+    const f = fakeBridge(thread())
+    const read = f.fake.sessions.thread
+    const first = deferred<SessionThread>()
+    const second = deferred<SessionThread>()
+    const third = deferred<SessionThread>()
+    read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
+    render(<StrictMode><ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} /></StrictMode>)
+    await act(async () => {})
+    expect(read.mock.calls).toEqual([[RUN_REF, { opened: true }]])
+
+    const burst = () => {
+      for (let i = 0; i < 10; i++) {
+        f.emit(change)
+        f.emit({ kind: 'sessions' })
+      }
+    }
+    act(burst)
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(async () => first.resolve(thread({ title: 'First snapshot' })))
+    expect(screen.getByRole('heading', { name: 'First snapshot' })).toBeInTheDocument()
+    expect(read).toHaveBeenCalledTimes(2)
+
+    act(burst)
+    expect(read).toHaveBeenCalledTimes(2)
+    await act(async () => second.resolve(thread({ title: 'Second snapshot' })))
+    expect(screen.getByRole('heading', { name: 'Second snapshot' })).toBeInTheDocument()
+    expect(read).toHaveBeenCalledTimes(3)
+
+    await act(async () => third.resolve(thread({ title: 'Caught up' })))
+    expect(screen.getByRole('heading', { name: 'Caught up' })).toBeInTheDocument()
+    expect(read.mock.calls).toEqual([[RUN_REF, { opened: true }], [RUN_REF, undefined], [RUN_REF, undefined]])
+  })
+
+  it('shows an older answer during a refresh and marks output seen only after showing the latest answer', async () => {
+    const f = fakeBridge(thread())
+    const first = deferred<SessionThread>()
+    const trailing = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(first.promise).mockReturnValueOnce(trailing.promise)
+    const answer = (id: string, text: string) => ({ kind: 'assistant' as const, id, text, at: null })
+    const older = answer('older', 'Answer from the previous turn')
+    const latest = answer('latest', 'Answer from the finished turn')
+    const unread = run({ id: RUN_REF.id, provider: 'claude', status: 'idle', hasOutput: true, outputSeenAt: null })
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+
+    act(() => f.emit({ kind: 'sessions' })) // The newer turn completes while the first read is in flight.
+    await act(async () => first.resolve(thread({ run: unread, thread: { items: [older] } })))
+    expect(screen.getByText(older.text)).toBeInTheDocument()
+    expect(screen.queryByText(latest.text)).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+    expect(f.fake.runs.markSeen).not.toHaveBeenCalled()
+
+    await act(async () => trailing.resolve(thread({ run: unread, thread: { items: [older, latest] } })))
+    expect(screen.getByText(latest.text)).toBeInTheDocument()
+    expect(f.fake.runs.markSeen).toHaveBeenCalledExactlyOnceWith(RUN_REF.id)
+  })
+
+  it('suppresses a failed read with another pending and shows a failed final read until recovery', async () => {
+    const f = fakeBridge(thread())
+    const stale = deferred<SessionThread>()
+    const latest = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(stale.promise).mockReturnValueOnce(latest.promise)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+    act(() => f.emit(change))
+    await act(async () => stale.reject(new Error('Superseded failure')))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+
+    await act(async () => latest.reject(new Error('Current failure')))
+    expect(screen.getByRole('alert')).toHaveTextContent('Current failure')
+    await act(async () => f.emit(change))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
+  })
+
+  it('discards in-flight results and queued reads on switching sessions and on unmount', async () => {
+    const f = fakeBridge(thread())
+    const read = f.fake.sessions.thread
+    const old = deferred<SessionThread>()
+    const next = deferred<SessionThread>()
+    const unmounted = deferred<SessionThread>()
+    read.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise).mockReturnValueOnce(unmounted.promise)
+    const at = (ref: SessionRef) => <ThreadView bridge={f.bridge} sessionRef={ref} onBack={vi.fn()} onShow={vi.fn()} />
+    const view = render(at(RUN_REF))
+    await act(async () => {})
+    act(() => f.emit(change))
+    view.rerender(at(OUTSIDE_REF))
+    await act(async () => next.resolve(thread({ ref: OUTSIDE_REF, title: 'Current session' })))
+    await act(async () => old.resolve(thread({ title: 'Old session' })))
+    expect(screen.getByRole('heading', { name: 'Current session' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Old session' })).toBeNull()
+    expect(read.mock.calls).toEqual([[RUN_REF, undefined], [OUTSIDE_REF, undefined]])
+
+    await act(async () => f.emit({ kind: 'outside' }))
+    act(() => f.emit({ kind: 'sessions' }))
+    view.unmount()
+    await act(async () => {
+      f.emit({ kind: 'outside' })
+      unmounted.reject(new Error('Visit ended'))
+    })
+    expect(read.mock.calls).toEqual([[RUN_REF, undefined], [OUTSIDE_REF, undefined], [OUTSIDE_REF, undefined]])
+    expect(f.fake.sessions.watch.mock.calls).toEqual([[RUN_REF], [OUTSIDE_REF]])
+    expect(f.fake.sessions.unwatch.mock.calls).toEqual([[RUN_REF], [OUTSIDE_REF]])
+  })
+
+  it('follows a move immediately while a read and its trailing refresh are pending', async () => {
+    const f = fakeBridge(thread())
+    const reading = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(reading.promise)
+    const onShow = vi.fn()
+    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onBack={vi.fn()} onShow={onShow} />)
+    await act(async () => {})
+    act(() => {
+      f.emit({ kind: 'outside' })
+      f.emit({ kind: 'thread', key: 'outside:o1', movedTo: RUN_REF })
+    })
+    expect(onShow).toHaveBeenCalledExactlyOnceWith(RUN_REF)
+    await act(async () => reading.resolve(thread({ title: 'Moved session' })))
+    expect(screen.queryByRole('heading', { name: 'Moved session' })).toBeNull()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+  })
+
+  it('overlays shell events from a filed run on both reads while the outside visit refreshes', async () => {
+    const f = fakeBridge(thread())
+    const first = deferred<SessionThread>()
+    const trailing = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(first.promise).mockReturnValueOnce(trailing.promise)
+    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    await act(async () => {})
+    const shell = { id: 's1', command: 'make', stdout: 'Starting', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
+    const shellChange = { kind: 'shells', key: 'run:r1' } as const
+    const output = () => screen.getByRole('region', { name: 'Command output' })
+    act(() => {
+      f.emit({ ...shellChange, shells: [shell] })
+      f.emit({ ...shellChange, shells: [{ ...shell, stdout: 'Compiling' }], outputOnly: true })
+      f.emit({ ...shellChange, key: 'outside:o1', shells: [{ ...shell, stdout: 'Wrong storage key' }] })
+      f.emit({ kind: 'outside' })
+    })
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+    await act(async () => first.resolve(thread()))
+    expect(output()).toHaveTextContent('Compiling')
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+
+    act(() => f.emit({ ...shellChange, shells: [{ ...shell, stdout: 'Built', running: false, exitCode: 0 }] }))
+    expect(output()).toHaveTextContent('Built')
+    await act(async () => trailing.resolve(thread({ shells: [shell] })))
+    expect(output()).toHaveTextContent('Built')
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -1655,6 +2477,24 @@ describe("ThreadView: a session's unsent reply", () => {
   const THIRD: SessionRef = { type: 'outside', id: 'o3' }
   /** Each held draft's text, by session key. */
   const texts = (drafts: Drafts) => Object.fromEntries([...drafts].map(([k, d]) => [k, d.text]))
+
+  it('retires the suggestion when a reply finishes on a different mount', async () => {
+    const { box, open, emit, set, fake } = showSessions(new Map())
+    const sent = deferred<SessionRef>()
+    fake.sessions.reply.mockReturnValueOnce(sent.promise)
+    set(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null }] } }))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    const use = { name: /Use suggested reply/ }
+    await screen.findByRole('button', use)
+    fireEvent.change(await box(), { target: { value: 'Check the other items.' } })
+    fireEvent.keyDown(await box(), { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledOnce())
+    await open(OTHER)
+    expect(await open(RUN_REF)).toHaveValue('Check the other items.')
+    await act(async () => sent.resolve(RUN_REF))
+    expect(await box()).toHaveValue('')
+    expect(screen.queryByRole('button', use)).toBeNull()
+  })
 
   it("each session's box keeps its own unsent text across switching between them, and none shows in another's", async () => {
     const drafts: Drafts = new Map()
@@ -2314,4 +3154,17 @@ describe('ThreadView: Add to a shift', () => {
     expect(strip).toHaveTextContent('Added to a shift·Night shift: Done')
     expect(addButton()).toBeInTheDocument()
   })
+})
+
+it('runs a watched command explicitly and keeps the failure available for a handoff', async () => {
+  const { fake, emit } = show(thread())
+  const box = await screen.findByRole('combobox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: '!npm test' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Watch' }))
+  await waitFor(() => expect(fake.sessions.shell).toHaveBeenCalledWith(RUN_REF, 'npm test', true))
+  const check = { watched: true as const, command: 'npm test', id: 'test', running: false, exitCode: 7, stdout: '', stderr: 'fail', stopped: false, signal: null, error: null }
+  act(() => emit({ kind: 'shells', key: 'run:r1', shells: [check] }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }))
+  expect(fake.sessions.dismissCheck).toHaveBeenCalledWith(RUN_REF, 'test')
+  expect(fake.sessions.reply).not.toHaveBeenCalled()
 })

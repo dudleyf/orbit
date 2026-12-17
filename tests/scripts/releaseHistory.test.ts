@@ -49,7 +49,7 @@ afterEach(() => {
 
 const env = (extra: Record<string, string>) => ({ ...process.env, PATH: `${GH}:${process.env.PATH}`, ...extra })
 const history = (args: string[], extra: Record<string, string> = {}, script = SCRIPT) => run(process.execPath, [script, ...args], { cwd: repo, env: env(extra) })
-type Release = { version: string; date: string; notes: string[] }
+type Release = { version: string; date: string; at?: string; notes: string[] }
 /** The history the script prints, which must be one line of JSON; stderr may hold the runtime's own startup lines, never the script's. */
 const releases = async (args: string[], extra: Record<string, string> = {}, script = SCRIPT) => {
   const result = await history(args, extra, script)
@@ -78,8 +78,8 @@ describe('release history', () => {
 
     expect(await releases(['0.1.2', 'HEAD', BUILT], released)).toEqual([
       { version: '0.1.2', date: BUILT, notes: ['A bell shows what is new'] },
-      { version: '0.1.1', date: '2026-12-03', notes: ['Search stays at the far right', 'Tooltips fit their content. They wrap long names.'] },
-      { version: '0.1.0', date: '2026-12-01', notes: ['Orbit runs your sessions'] },
+      { version: '0.1.1', date: '2026-12-03', at: '2026-12-03T23:30:00Z', notes: ['Search stays at the far right', 'Tooltips fit their content. They wrap long names.'] },
+      { version: '0.1.0', date: '2026-12-01', at: '2026-12-01T23:30:00Z', notes: ['Orbit runs your sessions'] },
     ])
   })
 
@@ -88,6 +88,8 @@ describe('release history', () => {
     const before = today()
     const [built] = await releases(['0.1.0', 'HEAD'])
     expect([before, today()]).toContain(built?.date)
+    expect(built?.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+    expect(built?.at?.slice(0, 10)).toBe(built?.date)
 
     const bad = await history(['0.1.0', 'HEAD', '12/10/2026'])
     expect(bad.status).toBe(1)
@@ -106,8 +108,8 @@ describe('release history', () => {
 
     expect(await releases(['0.1.2', 'HEAD', BUILT])).toEqual([
       { version: '0.1.2', date: BUILT, notes: ['Wide mode for threads'] },
-      { version: '0.1.1', date: '2026-11-01', notes: [NO_NOTES] },
-      { version: '0.1.0', date: '2026-11-01', notes: ['First'] },
+      { version: '0.1.1', date: '2026-11-01', at: '2026-11-01T23:30:00Z', notes: [NO_NOTES] },
+      { version: '0.1.0', date: '2026-11-01', at: '2026-11-01T23:30:00Z', notes: ['First'] },
     ])
   })
 
@@ -124,8 +126,8 @@ describe('release history', () => {
     const list = await releases(['0.1.13', 'HEAD', BUILT], { RELEASED: 'v0.1.9=2026-11-20 v0.1.11=2026-11-25 nightly', DRAFT: 'v0.1.10' })
     expect(list).toEqual([
       { version: '0.1.13', date: BUILT, notes: ['Not released yet'] },
-      { version: '0.1.11', date: '2026-11-25', notes: ['Its release run was cancelled', 'Shipped'] },
-      { version: '0.1.9', date: '2026-11-20', notes: ['Base'] },
+      { version: '0.1.11', date: '2026-11-25', at: '2026-11-25T23:30:00Z', notes: ['Its release run was cancelled', 'Shipped'] },
+      { version: '0.1.9', date: '2026-11-20', at: '2026-11-20T23:30:00Z', notes: ['Base'] },
     ])
   })
 
@@ -139,7 +141,7 @@ describe('release history', () => {
 
     expect(await releases(['0.1.1', commit, BUILT])).toEqual([
       { version: '0.1.1', date: BUILT, notes: ['In this release'] },
-      { version: '0.1.0', date: '2026-11-01', notes: ['Base'] },
+      { version: '0.1.0', date: '2026-11-01', at: '2026-11-01T23:30:00Z', notes: ['Base'] },
     ])
   })
 
@@ -279,11 +281,13 @@ describe("the release workflow's history step", () => {
       const written = readFileSync(join(repo, 'out', 'release-notes.json'), 'utf8')
       // The step gives no build day, so the release being built is dated UTC today.
       const built = [before, today()].find((day) => written.includes(`"date":"${day}"`)) ?? before
+      const at = JSON.parse(written).releases[0].at
+      expect(new Date(at).toISOString().slice(0, 10)).toBe(built)
       expect(written).toBe(
         `${JSON.stringify({
           releases: [
-            { version: '0.1.1', date: built, notes: ['Wide mode for threads'] },
-            { version: '0.1.0', date: '2026-11-01', notes: ['Base'] },
+            { version: '0.1.1', date: built, at, notes: ['Wide mode for threads'] },
+            { version: '0.1.0', date: '2026-11-01', at: '2026-11-01T23:30:00Z', notes: ['Base'] },
           ],
         })}\n`,
       )

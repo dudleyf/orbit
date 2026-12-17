@@ -27,12 +27,14 @@ export function MenuList({
   onClose,
   className,
   disabledClassName,
+  footer,
 }: {
   label: string
   items: MenuItem[]
   onClose(): void
   className?: string
   disabledClassName?: string
+  footer?: ReactNode
 }) {
   const id = useId()
   const listRef = useRef<HTMLDivElement>(null)
@@ -41,6 +43,13 @@ export function MenuList({
   const [active, setActive] = useState(current >= 0 ? current : (enabled[0] ?? 0))
 
   useEffect(() => listRef.current?.focus(), [])
+
+  // Focus stays on the list, so arrow keys alone do not scroll a tall menu to the active row.
+  const activeId = `${id}-${active}`
+  useEffect(() => {
+    const list = listRef.current
+    if (list && list.scrollHeight > list.clientHeight) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
+  }, [activeId])
 
   const pick = (i: number) => {
     const item = items[i]
@@ -69,7 +78,7 @@ export function MenuList({
 
   return (
     <DropdownMenu className={className}>
-      <DropdownMenuList ref={listRef} role="menu" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown} aria-activedescendant={`${id}-${active}`}>
+      <DropdownMenuList ref={listRef} role="menu" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown} aria-activedescendant={activeId}>
         {items.map((item, i) => {
           const option = (
             <MenuOption
@@ -84,7 +93,7 @@ export function MenuList({
               active={i === active}
               aria-description={item.tooltip}
               className={[styles.fill, item.disabled && disabledClassName].filter(Boolean).join(' ')}
-              onPointerEnter={() => !item.disabled && setActive(i)}
+              onPointerMove={() => !item.disabled && i !== active && setActive(i)}
               onClick={() => pick(i)}
             />
           )
@@ -98,6 +107,7 @@ export function MenuList({
           )
         })}
       </DropdownMenuList>
+      {footer}
     </DropdownMenu>
   )
 }

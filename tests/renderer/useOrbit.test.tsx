@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { keep, useOrbit } from '../../src/renderer/state/useOrbit'
 import type { ChangeEvent } from '../../src/shared/types'
+import { deferred } from '../deferred'
 import { launching, outsideRow } from './helpers'
 
 afterEach(() => vi.restoreAllMocks())
@@ -24,6 +25,89 @@ function setup() {
 }
 
 describe('useOrbit refresh', () => {
+  it('keeps the link context callbacks stable as streamed steps change the board', async () => {
+    const { bridge, fire } = setup()
+    const open = vi.spyOn(bridge, 'openLink').mockRejectedValue(new Error('Cannot open this file'))
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    const { openLink, openExternal } = result.current
+    bridge.sessions.list = vi.fn().mockResolvedValue([outsideRow({ id: 'new', kind: 'run' })])
+    await fire({ kind: 'sessions', runIds: ['new'] })
+    expect(result.current.sessionRows[0]?.id).toBe('new')
+    expect(result.current.openLink).toBe(openLink)
+    expect(result.current.openExternal).toBe(openExternal)
+    await act(async () => openLink('src/main.ts', '/work'))
+    expect(open).toHaveBeenCalledWith('src/main.ts', '/work')
+    expect(result.current.error).toBe('Cannot open this file')
+  })
+
+  it('patches only changed runs, keeps untouched objects, and restores database order on a tie', async () => {
+    const { bridge, fire } = setup()
+    const run = (id: string, ms: number) => outsideRow({ kind: 'run', id, lastActivityAt: new Date(ms).toISOString() })
+    const a = run('a', 1)
+    const b = run('b', 2)
+    const list = vi.fn().mockResolvedValueOnce([b, a]).mockResolvedValueOnce([run('a', 2)]).mockResolvedValueOnce([run('a', 2)])
+    bridge.sessions.list = list
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.sessionRows).toEqual([b, a]))
+    await fire({ kind: 'sessions', runIds: ['a'] })
+    expect(list).toHaveBeenLastCalledWith(['a'])
+    const rows = result.current.sessionRows
+    expect(rows).toEqual([run('a', 2), b])
+    expect(rows[1]).toBe(b)
+    await fire({ kind: 'sessions', runIds: ['a'] })
+    expect(result.current.sessionRows).toBe(rows)
+  })
+
+  it('rereads untouched cards if a shift link expires during a patch', async () => {
+    const { bridge, fire } = setup()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100)
+    const card = outsideRow({ id: 'a', kind: 'run' })
+    const linked = { ...card, shift: { shiftRunId: 'shift', role: 'worker', label: 'Done', expiresAt: 101 } }
+    const patch = deferred<never[]>()
+    const list = vi.fn().mockResolvedValueOnce([linked]).mockReturnValueOnce(patch.promise).mockResolvedValue([card])
+    bridge.sessions.list = list
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.sessionRows).toEqual([linked]))
+    await fire({ kind: 'sessions', runIds: ['b'] })
+    now.mockReturnValue(101)
+    await act(async () => patch.resolve([]))
+    expect(list.mock.calls).toEqual([[undefined], [['b']], [undefined]])
+    expect(result.current.sessionRows).toEqual([card])
+  })
+
+  it('collects changes during a read and recovers with a full snapshot after a failure or an outside change', async () => {
+    const { bridge, fire } = setup()
+    const initial = deferred<never[]>()
+    const patch = deferred<never[]>()
+    const list = vi.fn().mockResolvedValue([]).mockReturnValueOnce(initial.promise).mockReturnValueOnce(patch.promise)
+    bridge.sessions.list = list
+    renderHook(() => useOrbit(bridge))
+    await fire({ kind: 'sessions', runIds: ['a'] })
+    await fire({ kind: 'sessions', runIds: ['a'], heartbeatIds: ['b'] })
+    expect(list).toHaveBeenCalledTimes(1)
+    await act(async () => initial.resolve([]))
+    expect(list).toHaveBeenLastCalledWith(['a', 'b'])
+    await fire({ kind: 'sessions', runIds: ['c'] })
+    await act(async () => patch.reject(new Error('Read failed')))
+    expect(list.mock.calls).toEqual([[undefined], [['a', 'b']], [undefined]])
+    await fire({ kind: 'outside' })
+    expect(list).toHaveBeenNthCalledWith(4, undefined)
+  })
+
+  it('only a visit clears alerts, even if a held reply moves the thread to another ref', async () => {
+    const { bridge } = setup()
+    const clear = vi.spyOn(bridge.sessions, 'clearNotices').mockResolvedValue(undefined)
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    await act(async () => result.current.viewSession({ type: 'outside', id: 'o1' }))
+    const ref = { type: 'run' as const, id: 'r1' }
+    await act(async () => result.current.select({ kind: 'session', ref }, null, { type: 'outside', id: 'o1' }))
+    expect(clear).toHaveBeenCalledExactlyOnceWith({ type: 'outside', id: 'o1' })
+    await act(async () => result.current.viewSession(ref))
+    expect(clear).toHaveBeenLastCalledWith(ref)
+  })
+
   it('an action error stays visible after the refresh that follows it', async () => {
     const { bridge, fire } = setup()
     bridge.board.pin = vi.fn().mockRejectedValue(new Error('Could not unpin the card'))
@@ -267,4 +351,16 @@ describe('keep', () => {
     const first = [{ id: 'a' }]
     expect(keep(undefined, first)).toBe(first)
   })
+})
+
+it('a late reply updates only its own history entry after leaving the session', async () => {
+  const { bridge } = setup()
+  const { result } = renderHook(() => useOrbit(bridge))
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  const from = { type: 'outside' as const, id: 'o1' }
+  await act(async () => result.current.viewSession(from))
+  await act(async () => result.current.select({ kind: 'board' }))
+  await act(async () => result.current.select({ kind: 'session', ref: { type: 'run', id: 'r1' } }, null, from))
+  expect(result.current.view.kind).toBe('board')
+  expect(await bridge.settings.get('ui.selected')).toBe('board')
 })

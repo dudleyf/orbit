@@ -4,6 +4,9 @@
  * windows as it comes and is kept, bounded, only in memory, so a panel opened again (or a new window) shows it; it is
  * never logged or stored. Terminals end with Orbit, before their worktree is removed, and idle ones with their session.
  */
+import { ProgramStatus } from '../programStatus'
+import { throttleByKey } from '../throttle'
+import type { Activities } from '../../shared/shell'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -125,6 +128,7 @@ const realPath = (folder: string): string => {
 export const HOST_STOPPED = 'The terminal stopped because its host process ended'
 
 interface Rec {
+  status: ProgramStatus
   info: TerminalInfo
   /** The folder it started in, until its program's current one is read (cwd). */
   cwd: string
@@ -161,11 +165,26 @@ export class TerminalManager {
     private readonly descendants: ReadDescendants = readDescendants,
   ) {}
 
+  private readonly report = throttleByKey((key) => this.changed(key), 200)
+
+  roots(key: string): number[] {
+    return [...this.recs.values()].flatMap(({ info, pid }) => info.key === key && info.running && !info.closed && pid ? [pid] : [])
+  }
+
+  activity(): Activities {
+    const result: Activities = []
+    for (const { info, status } of this.recs.values()) {
+      const entries = status.list()
+      if (entries.length && !info.closed) result.push([info.key, entries])
+    }
+    return result
+  }
+
   /** The session's terminals, agent first. */
   list(key: string): TerminalInfo[] {
     return [...this.recs.values()]
       .filter((r) => r.info.key === key)
-      .sort((a, b) => (a.info.kind === b.info.kind ? 0 : a.info.kind === 'agent' ? -1 : 1))
+      .sort((a, b) => a.info.kind.localeCompare(b.info.kind))
       .map((r) => ({ ...r.info }))
   }
 
@@ -199,6 +218,7 @@ export class TerminalManager {
     let end!: () => void
     const ended = new Promise<void>((resolve) => (end = resolve))
     const rec: Rec = {
+      status: new ProgramStatus(),
       info: { id, key, kind, running: true, exitCode: null, signal: null, error: null, closed: false, busy: kind === 'agent' },
       cwd: spec.cwd,
       pid: null,
@@ -225,7 +245,7 @@ export class TerminalManager {
     // again. Into an agent's TUI, only a prompt (a bare Enter; Option+Enter or a paste adds a line) starts a turn: its
     // run counts it (agentSubmit), not busyCount.
     if (rec.info.kind !== 'shell') {
-      if (data === '\r') this.events.agentSubmit?.(rec.info.key)
+      if (rec.info.kind === 'agent' && data === '\r') this.events.agentSubmit?.(rec.info.key)
       return
     }
     rec.unconfirmed = true
@@ -311,14 +331,15 @@ export class TerminalManager {
   }
 
   /**
-   * Ends and forgets the session's idle terminals (it was marked done), and forgets those already ended with what they
+   * Ends and forgets the marked sessions' idle terminals in one probe, and forgets those already ended with what they
    * kept; a busy one runs on until Chad closes it, and none ends when what they run cannot be read now.
    */
-  async closeIdle(key: string): Promise<void> {
-    const ended = [...this.recs.values()].filter((r) => r.info.key === key && !r.info.running)
+  async closeIdle(keys: ReadonlySet<string>): Promise<void> {
+    const matching = [...this.recs.values()].filter((r) => keys.has(r.info.key))
+    const ended = matching.filter((r) => !r.info.running)
     for (const r of ended) this.recs.delete(r.info.id)
-    if (ended.length) this.changed(key)
-    if (await this.probe()) await this.closeAndForget((r) => r.info.key === key && !r.info.busy)
+    for (const key of new Set(ended.map((r) => r.info.key))) this.changed(key)
+    if (matching.length > ended.length && (await this.probe())) await this.closeAndForget((r) => keys.has(r.info.key) && !r.info.busy)
   }
 
   /**
@@ -415,12 +436,14 @@ export class TerminalManager {
       case 'failed':
         return this.finish(rec, { exitCode: null, signal: null, error: msg.message })
       case 'data':
+        if (rec.status.feed(msg.data)) this.report(rec.info.key)
         this.keep(rec, msg.data)
         return this.events.data(msg.id, msg.data)
       case 'activity': {
         // An agent's TUI is always busy; a shell is while another program is in front or it has children of its own
         // (a script it runs, a background job, an editor stopped with Ctrl+Z).
         const busy = rec.info.kind === 'agent' || basename(msg.foreground) !== rec.program || msg.children
+        if (!busy && rec.status.end()) this.report(rec.info.key)
         if (busy === rec.info.busy) return
         rec.info.busy = busy
         return this.changed(rec.info.key)
@@ -433,6 +456,7 @@ export class TerminalManager {
   private finish(rec: Rec, how: Pick<TerminalInfo, 'exitCode' | 'signal' | 'error'>): void {
     if (!rec.info.running) return
     Object.assign(rec.info, how, { running: false, busy: false })
+    rec.status.end()
     rec.end()
     const onEnd = rec.onEnd
     rec.onEnd = undefined

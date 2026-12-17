@@ -6,6 +6,21 @@ import type { Skill } from '../skills/discover'
 
 export type { NormalizedEvent, Provider, RequestAnswer }
 
+// Recheck at preparation boundaries. Reserve the one allowed correction only on dispatch.
+export interface DeliveryGuard {
+  (dispatch?: boolean): void
+  /** A refused file handoff must be sent anew. Replaying its prompt alone loses the staged inputs. */
+  requiresFreshInputs?: boolean
+  existingSessionOnly?: boolean
+}
+
+// Only the provider receives this hook. Call after asynchronous preparation, immediately before dispatch.
+export interface OutgoingMessage extends UserMessage {
+  /** Check authorization before creating a native conversation, separately from dispatching its first message. */
+  beforeCreate?: () => void
+  beforeWrite?: () => void
+}
+
 export interface RunConfig {
   runId: string
   folder: string
@@ -68,8 +83,12 @@ export const skillsFolder = (cfg: { folder: string; tools?: 'none' | undefined }
  */
 export type ReattachResult = 'attached' | 'replayed' | 'none'
 
+export type WorkPause = { start: number; end: number | null }
+
 /** One user turn as the provider recorded it. */
 export interface ProviderHistoryTurn {
+  /** Last observed work before a delayed interruption marker. */
+  abandonedAt?: string
   /**
    * The provider's identity for the turn, which a fork's copy of it keeps: a Codex turn's id, or the uuid of the Claude
    * transcript line that began it. Null when the record does not show it (the line that began it lies before the read
@@ -94,6 +113,7 @@ export interface ProviderHistoryTurn {
    * mid-turn). Absent for providers that do not read it.
    */
   lastAt?: string | null
+  pauses?: WorkPause[]
 }
 
 /**
@@ -101,6 +121,7 @@ export interface ProviderHistoryTurn {
  * record shows (a running agent's latest step, a sub-agent rollout's last write); lastAt absent or null when none.
  */
 export interface BackgroundSpan {
+  worker?: string
   /**
    * Its identity, which a fork's copy of it shares and no other run has: a Claude job's id and start (a resumed agent
    * keeps its id), a Codex sub-agent rollout's name and turn start.
@@ -109,6 +130,7 @@ export interface BackgroundSpan {
   startedAt: string
   endedAt: string | null
   lastAt?: string | null
+  pauses?: WorkPause[]
   /**
    * Its own record times it (a Codex sub-agent's turn, from the rollout it writes): it counts from start to end as is, and
    * while it runs to its own last write, never kept alive by its session's signs.
@@ -247,18 +269,20 @@ export interface StopOutcome {
 }
 
 export interface ProviderAdapter {
+  /** Only a dedicated per-session process. Never a server shared between runs. */
+  previewPid?(runId: string): number | undefined
   readonly provider: Provider
   /**
    * Starts a session with its first message (its images as saved under Orbit's attachments folder). `signal` is the
    * send's (the supervisor aborts it when a Stop begins): aborted before the message reaches the session, the start
    * rejects with StoppedBeforeSendError and the message is never sent.
    */
-  start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }>
+  start(cfg: RunConfig, firstMessage: OutgoingMessage, signal?: AbortSignal): Promise<{ nativeRef: string }>
   /**
    * Sends a message (its images as saved under Orbit's attachments folder); steers or queues if mid-turn. Aborted
    * (`signal`, as for start) before the message reaches the session, it rejects with StoppedBeforeSendError.
    */
-  send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void>
+  send(runId: string, message: OutgoingMessage, signal?: AbortSignal, onNewTurn?: () => UserMessage): Promise<void>
   /**
    * Throws when the message calls a command this provider cannot run as given (a /goal with no objective, a Codex
    * command with attached files), so it is refused before anything is recorded. Absent: every message can be sent.
@@ -269,6 +293,8 @@ export interface ProviderAdapter {
    * refused before the run is written. Absent: every model of the provider can start.
    */
   checkModel?(model: string): Promise<void>
+  /** Checks the CLI and explicitly required PATH executables without starting a side session. */
+  checkLaunch?(requiredCommands: readonly string[]): Promise<void>
   /**
    * Idempotent: an adapter MUST no-op when it already holds a live session for cfg.runId
    * (for example after interrupt(), when the CLI process is still alive). `signal` is the send's it resumes for (as
@@ -283,7 +309,7 @@ export interface ProviderAdapter {
    */
   interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | string | void>
   /** Answers an open request. */
-  answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void>
+  answer(runId: string, providerRequestId: string, answer: RequestAnswer, generation?: string): Promise<void>
   stop(runId: string): Promise<void>
   /**
    * The run's extra folders changed to `extraFolders` (absolute, as RunConfig.extraFolders; empty when none are left):

@@ -318,18 +318,25 @@ describe('gemini clones of untrusted skills', () => {
 
   it('walks each real directory once however many aliases point at it', async () => {
     const dir = claudeSkill('alias')
-    let level = join(dir, 'd0')
-    mkdirSync(level)
+    let level = 'd0'
+    const expected = [level]
+    mkdirSync(join(dir, level))
     for (let i = 1; i <= 8; i++) {
-      for (let k = 0; k < 4; k++) symlinkSync(level, join(level, `a${k}`))
+      for (let k = 0; k < 4; k++) {
+        const alias = join(level, `a${k}`)
+        symlinkSync(join(dir, level), join(dir, alias))
+        expected.push(alias)
+      }
       level = join(level, 'next')
-      mkdirSync(level)
+      mkdirSync(join(dir, level))
+      expected.push(level)
     }
-    writeFileSync(join(level, 'leaf.md'), 'leaf')
-    const started = Date.now()
-    const base = await geminiSkills()
-    expect(Date.now() - started).toBeLessThan(2000)
-    expect(await readFile(join(base, 'alias/d0/next/next/next/next/next/next/next/next/leaf.md'), 'utf8')).toBe('leaf')
+    const leaf = join(level, 'leaf.md')
+    writeFileSync(join(dir, leaf), 'leaf')
+    const clone = join(await geminiSkills(), 'alias')
+    // Each alias must be empty. Only the real chain may have children, regardless of disk speed.
+    expect((await readdir(clone, { recursive: true })).sort()).toEqual([...expected, leaf, 'SKILL.md'].sort())
+    expect(await readFile(join(clone, leaf), 'utf8')).toBe('leaf')
   })
 
   it('skips a skill over the entry cap, directories included, whole', async () => {

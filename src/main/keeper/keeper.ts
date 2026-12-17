@@ -233,8 +233,10 @@ class ClaudeKeeper {
     const m = TRACKED_OUT.some((s) => line.includes(s)) ? parseJsonObject<Record<string, unknown>>(line) : null
     const type = m?.['type']
     if (type === 'system' && m?.['subtype'] === 'init') this.busy = true
-    else if (type === 'result') this.busy = false
-    else if (type === 'control_request' && isRecord(m?.['request']) && m['request']['subtype'] === 'can_use_tool') {
+    else if (type === 'result') {
+      this.busy = false
+      this.open.clear() // Claude can finish without cancelling each outstanding request.
+    } else if (type === 'control_request' && isRecord(m?.['request']) && m['request']['subtype'] === 'can_use_tool') {
       if (typeof m['request_id'] === 'string') this.open.set(m['request_id'], entry)
     } else if (type === 'control_cancel_request' && typeof m?.['request_id'] === 'string') this.open.delete(m['request_id'])
     if (this.client) return sendEnvelope(this.client, { t: 'out', ...entry })
@@ -270,6 +272,7 @@ class ClaudeKeeper {
       // A child that exited waits on nothing.
       open: this.exited ? [] : [...this.open.keys()],
       keptThrough: this.n,
+      guardedAnswers: true,
     })
     // Requests still open whose lines were acked come again first (their numbers are all below the unacked ones).
     const reopened = [...this.open.values()].filter((l) => l.n <= this.acked).sort((a, b) => a.n - b.n)
@@ -300,6 +303,17 @@ class ClaudeKeeper {
     switch (msg.t) {
       case 'in':
         return this.toChild(msg.line)
+      case 'answer': {
+        // A cancellation and replacement can reach the keeper while Orbit is
+        // answering an earlier occurrence with the very same provider id.
+        const m = parseJsonObject<Record<string, unknown>>(msg.line)
+        const id = m?.type === 'control_response' && isRecord(m.response) && m.response.request_id
+        const stdin = this.child?.stdin
+        const sent = typeof id === 'string' && this.open.get(id)?.n === msg.n && !!stdin && !stdin.destroyed && !stdin.writableEnded
+        if (sent) this.toChild(msg.line)
+        if (this.client) sendEnvelope(this.client, { t: 'answered', n: msg.n, sent })
+        return
+      }
       case 'end':
         this.child?.stdin.end()
         return
@@ -449,6 +463,9 @@ const SIGNALS = new Set(Object.keys(constants.signals))
 export function parseClientMessage(line: string): ClientMessage | null {
   const m = parseJsonObject<Record<string, unknown>>(line)
   switch (m?.['t']) {
+    case 'answer':
+      return typeof m.line === 'string' && !m.line.includes('\n') && Number.isSafeInteger(m.n)
+        ? { t: 'answer', n: m.n as number, line: m.line } : null
     case 'in':
       return typeof m['line'] === 'string' ? { t: 'in', line: m['line'] } : null
     case 'end':

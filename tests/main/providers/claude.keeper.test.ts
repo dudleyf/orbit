@@ -1009,10 +1009,20 @@ describe('claude adapter: letting go and taking back at the edges', () => {
     })
     // The start waits on the keeper as long as it runs, so it never settles here.
     const { nativeRef } = await startQueued(a, run)
-    const at = Date.now()
-    await a.dispose(Date.now() + 800)
-    // Bounded by the deadline it was given, less its margin, and never silent.
-    expect(Date.now() - at).toBeLessThan(800)
+    // The keeper never connects. Check the 250 ms quit margin without timing the test worker's scheduling.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let disposed = false
+      const quit = a.dispose(Date.now() + 800).then(() => (disposed = true))
+      await vi.advanceTimersByTimeAsync(549)
+      expect(disposed).toBe(false)
+      expect(releasedAs(run.runId, gen)).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(disposed).toBe(true)
+      await quit
+    } finally {
+      vi.useRealTimers()
+    }
     expect(releasedAs(run.runId, gen)).toBe('undelivered')
     const next = new ClaudeAdapter({ injectSkills: noSkills, binPath: '/fake/claude', env: {}, keeperState: store, pendingJobs: async () => [], spawn: () => { throw new Error('no spawn here') } })
     expect(await next.reattach({ ...run, nativeRef })).toBe('none')

@@ -156,10 +156,14 @@ export function useHoverTooltip<T extends HTMLElement>(
   // A fixed tooltip would drift from a trigger that scrolls; listened for only while one shows or is about to.
   useEffect(() => {
     if (!visible && !waiting) return
-    window.addEventListener('scroll', close, true)
+    // Only an ancestor can scroll the trigger away. Streaming captions and threads scroll independently.
+    const scrolled = (event: Event) => {
+      if (!(event.target instanceof Node) || event.target.contains(triggerRef.current)) close()
+    }
+    window.addEventListener('scroll', scrolled, true)
     window.addEventListener('resize', close)
     return () => {
-      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('scroll', scrolled, true)
       window.removeEventListener('resize', close)
     }
   }, [visible, waiting, close])

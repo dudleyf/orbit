@@ -17,6 +17,8 @@ export interface ReleaseNotification {
   notes: string[]
   /** The release's date, YYYY-MM-DD. */
   date: string
+  /** When published, or first launched here for the running version. Older histories only have the day. */
+  at?: string
   read: boolean
 }
 
@@ -25,6 +27,8 @@ export interface UpdateNotification {
   /** `update:<version>` */
   id: string
   kind: 'update'
+  /** When the download became ready to install. */
+  at: string
   /** "Orbit 0.1.150 is ready to install" */
   title: string
   version: string
@@ -35,9 +39,10 @@ export interface UpdateNotification {
 export const updateTitle = (version: string): string => `Orbit ${version} is ready to install`
 
 /** The notification for downloaded update `version`. */
-export const updateNotification = (version: string, read: boolean): UpdateNotification => ({
+export const updateNotification = (version: string, read: boolean, at = new Date().toISOString()): UpdateNotification => ({
   id: `update:${version}`,
   kind: 'update',
+  at,
   title: updateTitle(version),
   version,
   read,
@@ -109,6 +114,8 @@ export interface Release {
   version: string
   /** YYYY-MM-DD */
   date: string
+  /** UTC publication time (build time for the current version). Older histories only have the day. */
+  at?: string
   /** Its notes, one line each; a release with nothing to tell says "Behind-the-scenes fixes and improvements.". */
   notes: string[]
 }

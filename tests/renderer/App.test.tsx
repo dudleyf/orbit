@@ -5,6 +5,8 @@ import { pluginKey, type InstalledPlugin } from '../../src/shared/plugins/instal
 import { ORBIT_PLUGIN_API_VERSION, parseManifest, PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
 import type { ProjectNotice } from '../../src/shared/plugins/projects'
 import type { ChangeEvent } from '../../src/shared/types'
+import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
+import { fakeDeps } from './voiceFakes'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
@@ -49,41 +51,54 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
-  it('the board host filter sits just before search, not above the columns; off the board it hides but keeps its place', async () => {
+  it('search sits in the top strip before the bell; the host filter sits over the board columns, keeping its choice', async () => {
     // A default agent is stored, as after first-run setup, so the board shows.
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude' } })} />)
     await screen.findByRole('region', { name: 'Needs you' })
     const search = screen.getByRole('combobox', { name: 'Search' })
     const main = screen.getByRole('main')
-    // In the pinned row, just above main.
-    const filter = () => main.previousElementSibling!.querySelector<HTMLElement>('[aria-label="Filter by host"]')!
+    // Search is in the top strip, with the tabs, before the update arrow's place and the bell; the pinned row is left
+    // to pins.
+    const strip = screen.getByRole('tab', { name: 'Home' }).closest<HTMLElement>('[data-labels]')!
+    expect(strip).toContainElement(search)
+    expect(search.compareDocumentPosition(screen.getByRole('button', { name: /^Notifications/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(main.previousElementSibling).not.toContainElement(search)
+    // The host filter is on the board, at the right of the last column's head (Needs you), and nowhere in the strips.
+    const filter = () => within(main).getByRole('group', { name: 'Filter by host' })
     const openai = () => within(filter()).getByRole('button', { name: 'OpenAI only' })
     expect(filter()).toBeVisible()
-    // Just before search, which ends the row; no copy above the columns.
-    expect(filter().nextElementSibling).toContainElement(search)
-    expect(filter().nextElementSibling!.nextElementSibling).toBeNull()
-    expect(main.querySelector('[aria-label="Filter by host"]')).toBeNull()
+    expect(within(main).getByRole('heading', { name: 'Needs you' }).parentElement).toContainElement(filter())
+    expect(screen.getAllByRole('group', { name: 'Filter by host' })).toHaveLength(1)
     // It filters the board: an Anthropic card goes when OpenAI is picked.
     expect(within(main).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
     fireEvent.click(openai())
     expect(openai()).toHaveAttribute('aria-pressed', 'true')
     expect(within(main).queryByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeNull()
 
-    // Off the board (under Settings, or another view) it is out of sight and reach but keeps its place, so search does
-    // not move; back on the board its choice is kept.
+    // Under Settings the board, its filter included, is out of sight; Back shows it with its choice.
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(filter()).not.toBeVisible()
+    expect(main.querySelector('[aria-label="Filter by host"]')).not.toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     expect(filter()).toBeVisible()
     expect(openai()).toHaveAttribute('aria-pressed', 'true')
 
+    // Another view has no host filter; back on the board its choice is kept.
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
-    expect(filter()).not.toBeVisible()
+    expect(screen.queryByRole('group', { name: 'Filter by host' })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
     await screen.findByRole('region', { name: 'Needs you' })
     expect(filter()).toBeVisible()
     expect(openai()).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it("in the left layout search stays at the pinned row's end: the rail has no room for it", async () => {
+    render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude', 'ui.layout': 'left' } })} />)
+    const rail = await screen.findByRole('navigation', { name: 'Main navigation' })
+    const search = screen.getByRole('combobox', { name: 'Search' })
+    expect(rail).not.toContainElement(search)
+    expect(screen.getByRole('main').previousElementSibling).toContainElement(search)
+    expect(screen.getAllByRole('combobox', { name: 'Search' })).toHaveLength(1)
   })
 
   it("Home's prompt box keeps unsent text while a card or another page is open", async () => {
@@ -98,6 +113,31 @@ describe('App', () => {
 
     await viaTasks()
     expect(homeBox()).toHaveValue('Draft the launch notes')
+  })
+
+  it('keeps the voice warning visible through mute and Settings until leaving the session', async () => {
+    const env = fakeDeps()
+    render(
+      <VoiceDepsProvider value={env.deps}>
+        <App bridge={homeBridge()} />
+      </VoiceDepsProvider>,
+    )
+    await screen.findByRole('region', { name: 'Needs you' })
+    await openCard()
+    const notice = 'Leaving this session ends voice. Any work in progress continues.'
+    const start = await screen.findByRole('button', { name: 'Start voice' })
+    expect(screen.queryByText(notice)).not.toBeInTheDocument()
+    fireEvent.click(start)
+    expect(await screen.findByText(notice)).toBeVisible()
+    const mute = screen.getByRole('button', { name: 'Mute' })
+    fireEvent.click(mute)
+    expect(mute).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(screen.getByText(notice)).toBeVisible()
+    expect(env.micStop).not.toHaveBeenCalled()
+    await backHome()
+    expect(screen.queryByText(notice)).not.toBeInTheDocument()
+    expect(env.micStop).toHaveBeenCalledTimes(1)
   })
 
   it("each session's reply box keeps its own unsent text across the card's tabs, another card and another page", async () => {
@@ -694,4 +734,32 @@ it('drops queued Home labels when trust changes and only accepts notices from th
   await act(async () => { sendLabel(approvedAgain, 'NEW-1') })
   await backHome()
   expect(chip('NEW-1')).toBeVisible()
+})
+
+it('navigates to the exact session with its draft and branches from Home', async () => {
+  await renderHome()
+  const button = (name: string) => screen.getByRole('button', { name })
+  expect(button('Navigate back')).toBeDisabled()
+  await openCard()
+  const box = await screen.findByRole('combobox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'unsent follow-up' } })
+  const history = within(screen.getByRole('group', { name: 'Visit history' }))
+  expect(history.getAllByRole('button')).toEqual([button('Navigate back'), button('Navigate forward')])
+  fireEvent.click(button('Navigate back'))
+  fireEvent.keyDown(window, { metaKey: true, altKey: true, code: 'BracketRight' })
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('unsent follow-up'))
+  fireEvent.click(button('Navigate back'))
+  await screen.findByRole('region', { name: 'Needs you' })
+  await viaTasks()
+  expect(button('Navigate forward')).toBeDisabled()
+})
+
+it('clears a saved unread reminder made before the run gained its native session key', async () => {
+  const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.markedUnread': '["run:l1"]' } })
+  await renderHome(bridge)
+  fireEvent.click(await screen.findByRole('button', { name: 'Unread' }))
+  await leftHome()
+  await waitFor(async () => expect(await bridge.settings.get('ui.markedUnread')).toBe('[]'))
+  await backHome()
+  expect(screen.queryByText('Unread')).not.toBeInTheDocument()
 })

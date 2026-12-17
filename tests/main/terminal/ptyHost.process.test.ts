@@ -85,6 +85,22 @@ describe('terminal host (real ptys)', () => {
     await waitUntil(() => expect(output.get(t.id)).toContain('43 132'), exited)
   })
 
+  it('clears a transient question even when the shell stays in the foreground', async () => {
+    setUp()
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    const t = manager.open('run:q', 'shell', { ...SHELL, cwd }, { cols: 80, rows: 24 }, ended)
+    let idle = false
+    channel.onMessage((msg) => {
+      if (msg.type === 'activity' && !msg.children && msg.foreground.endsWith('zsh')) idle = true
+    })
+    channel.post({ type: 'probe', seq: 100 })
+    await waitUntil(() => expect(idle).toBe(true), exited)
+    manager.input(t.id, "printf '\\033]7501;state=blocked:id=quick\\007'\r")
+    await waitUntil(() => expect(output.get(t.id)).toContain('\x1b]7501;state=blocked:id=quick\x07'), exited)
+    await waitUntil(() => expect(manager.activity()).toEqual([]), exited)
+  })
+
   it('reads busy while a program other than the shell runs in its foreground, and idle once it ends', async () => {
     setUp()
     // Waits fail at once if the shell ends early, rather than wait out the stage.

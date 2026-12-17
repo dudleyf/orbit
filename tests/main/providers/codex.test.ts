@@ -2385,7 +2385,10 @@ describe('CodexAdapter skills and commands', () => {
       server().emitLine({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-2', status: 'completed', items: [], error: null } } })
       return new Reject('no active turn to steer')
     })
-    await adapter.send('run-1', msg('again'))
+    const onNewTurn = vi.fn(() => msg('new request'))
+    await adapter.send('run-1', msg('again'), undefined, onNewTurn)
+    expect(onNewTurn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(server().sent('turn/start').at(-1))).toContain('new request')
     expect(order().slice(-2)).toEqual(['turn/steer thr-1', 'turn/start thr-1'])
   })
 
@@ -2888,6 +2891,18 @@ describe('Chrome', () => {
       await adapter.start(cfg(chrome === undefined ? {} : { chrome }), msg('hi'))
       expect(server().sent('config/read')).toEqual([])
       expect(server().sent('thread/start')[0]!['params']).not.toHaveProperty('config')
+    }
+  })
+
+  it('passes Chrome availability to the session tools on start and resume', async () => {
+    const { adapter, server } = setup('simple')
+    const enabled = { chrome: true, sessionTools: true } as const
+    await adapter.start(cfg({ ...enabled, runId: 'r1' }), msg('hi'))
+    await adapter.resume({ ...cfg({ ...enabled, runId: 'r2' }), nativeRef: '019a0000-0000-7000-8000-00000000beef' })
+    for (const [method, id] of [['thread/start', 'r1'], ['thread/resume', 'r2']] as const) {
+      expect(server().sent(method)[0]!['params']).toMatchObject({
+        config: { mcp_servers: { orbit: sessionToolsServer(id, 'codex', true) } },
+      })
     }
   })
 

@@ -41,18 +41,25 @@ const PLAIN_REF = /^[A-Za-z0-9_-]+$/
 /** An id safe to put in a command or link as is: letters, digits, '_' and '-' only. */
 export const isPlainRef = (ref: string): boolean => PLAIN_REF.test(ref)
 
-/** Each agent CLI's terminal command that resumes a session by its id. The dot has none: it lives in ChatGPT. */
-const RESUME: Record<Provider, ((ref: string) => string) | null> = {
-  claude: (ref) => `claude --resume ${ref}`,
-  codex: (ref) => `codex resume ${ref}`,
-  gemini: (ref) => `agy --resume ${ref}`,
+/** Each agent CLI's terminal command that resumes a session: its program and what goes before the session id. The dot has none: it lives in ChatGPT. */
+const RESUME: Record<Provider, { program: string; resume: string } | null> = {
+  claude: { program: 'claude', resume: '--resume' },
+  codex: { program: 'codex', resume: 'resume' },
+  gemini: { program: 'agy', resume: '--resume' },
   dot: null,
 }
 
-/** The terminal command that resumes the run's provider session by hand; null for an id that is not a plain token, and for the dot. */
-export function resumeCommand(run: Pick<Run, 'provider'>, nativeRef: string): string | null {
-  const resume = RESUME[run.provider]
-  return resume && PLAIN_REF.test(nativeRef) ? resume(nativeRef) : null
+/** A program path as one shell word: as is when it has no character a shell treats specially, else single-quoted. */
+export const shellWord = (s: string): string => (/^[\w/.+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
+
+/**
+ * The terminal command that resumes the run's provider session by hand; null for an id that is not a plain token, and for
+ * the dot. `program` is the CLI Orbit runs the provider with, when that is not the one on the PATH (Codex: the ChatGPT
+ * app's bundled CLI), so the command resumes with the same build that wrote the session.
+ */
+export function resumeCommand(run: Pick<Run, 'provider'>, nativeRef: string, program?: string): string | null {
+  const cli = RESUME[run.provider]
+  return cli && PLAIN_REF.test(nativeRef) ? `${shellWord(program ?? cli.program)} ${cli.resume} ${nativeRef}` : null
 }
 
 /** What a run says while Chad's Stop is under way: its state, the composer's button, and the note under its box. */

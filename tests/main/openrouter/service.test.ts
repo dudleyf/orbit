@@ -334,6 +334,9 @@ describe('createOpenRouter', () => {
       providerConfig: { name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', wire_api: 'responses', auth },
       keySource: 'keychain',
     })
+    expect(saved.hasKey()).toBe(true)
+    await saved.removeKey()
+    expect(saved.hasKey()).toBe(false)
     const shell = createOpenRouter({ keychain: memoryKeychain().keychain, env: { OPENROUTER_API_KEY: SHELL_KEY }, fetch: fakeFetch().fetch, onChange: () => {} })
     const shellRoute = await shell.codexRoute('openrouter/auto')
     expect(shellRoute).toMatchObject({ keySource: 'shell', providerConfig: { auth } })

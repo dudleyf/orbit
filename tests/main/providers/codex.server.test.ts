@@ -7,7 +7,7 @@ import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { CodexAdapter, SHELL_KEY_STALE, TERMINAL_ROOTS } from '../../../src/main/providers/codex/adapter'
 import { KEEPER_ANSWER_MS } from '../../../src/main/keeper/trust'
@@ -15,6 +15,8 @@ import { CODEX_DISPOSE_MS, QUIT_LET_GO_MS } from '../../../src/main/providers/ty
 import { codexOrbitsDir, orbitRunning } from '../../../src/main/keeper/codexWatch'
 import {
   type CodexServerRecord,
+  binIdentity,
+  checkConnection,
   codexServerBusyThreads,
   codexServerLogPath,
   connectCodexServer,
@@ -102,7 +104,219 @@ describe('ensureCodexServer', () => {
     const first = await ensure()
     const again = await ensure()
     expect(again).toEqual(first)
+    expect(first).not.toHaveProperty('binIdentity')
     expect(alive(first.pid)).toBe(true)
+  })
+
+  describe('native executable identity', () => {
+    const bin = () => join(home, 'codex')
+    let fixtureDir: string
+
+    beforeAll(async () => {
+      fixtureDir = shortOrbitHome()
+      const source = join(fixtureDir, 'codex.c')
+      // Build a native launcher once so each test can replace a real executable at the same path.
+      writeFileSync(source, `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        puts("codex-cli 1.0.0");
+        return 0;
+    }
+    const char *fake = getenv("ORBIT_TEST_FAKE_CODEX");
+    if (fake) execv(fake, argv);
+    return 1;
+}
+`)
+      await promisify(execFile)('/usr/bin/clang', [source, '-o', join(fixtureDir, 'codex')])
+    })
+
+    afterAll(() => rmSync(fixtureDir, { recursive: true, force: true }))
+
+    beforeEach(() => copyFileSync(join(fixtureDir, 'codex'), bin()))
+
+    async function ensureNative(env: Record<string, string> = {}): Promise<CodexServerRecord> {
+      const record = await ensureCodexServer({ bin: bin(), args: ARGS, env: { ORBIT_TEST_FAKE_CODEX: FAKE, ...env } })
+      started.add(record.pid)
+      return record
+    }
+
+    function replaceBinary(): void {
+      const replacement = join(home, 'replacement')
+      copyFileSync(bin(), replacement)
+      renameSync(replacement, bin())
+    }
+
+    it('reuses the server when the executable identity is unchanged', async () => {
+      const first = await ensureNative()
+      expect(first.binIdentity).toBe(binIdentity(bin()))
+      expect(first.binIdentity).toBeTruthy()
+      expect(readCodexServerRecord()).toEqual(first)
+      await expect(ensureNative()).resolves.toEqual(first)
+    })
+
+    it('restarts an idle server whose executable was replaced at the same path and version', async () => {
+      const first = await ensureNative({ FAKE_CODEX_LOADED: 't-idle' })
+      const oldInode = statSync(bin()).ino
+      replaceBinary()
+      expect(statSync(bin()).ino).not.toBe(oldInode)
+
+      const replaced = await ensureNative()
+      expect(replaced.version).toBe(first.version)
+      expect(replaced.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(replaced.binIdentity).toBe(binIdentity(bin()))
+      expect(replaced.binIdentity).not.toBe(first.binIdentity)
+      expect(readCodexServerRecord()).toEqual(replaced)
+    })
+
+    it('keeps the old executable while a turn is active and replaces it on the next idle ensure', async () => {
+      const first = await ensureNative({ FAKE_CODEX_LOADED: 't-busy', FAKE_CODEX_ACTIVE: 't-busy' })
+      replaceBinary()
+
+      await expect(ensureNative()).resolves.toEqual(first)
+      expect(readCodexServerRecord()).toEqual(first)
+      expect(alive(first.pid)).toBe(true)
+
+      const check = (await checkConnection(first.sock))!
+      try {
+        await check.rpc.request('fake/thread', { thread: { id: 't-busy', status: { type: 'idle' }, turns: [] } })
+      } finally {
+        check.close()
+      }
+      const replaced = await ensureNative()
+      expect(replaced.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(replaced.binIdentity).toBe(binIdentity(bin()))
+    })
+
+    it('refreshes a live adapter before the next idle resume, preserving another launch in progress', async () => {
+      let pending = true
+      const adapter = new CodexAdapter({
+        injectSkills: noSkills, binPath: bin(), env: { ORBIT_TEST_FAKE_CODEX: FAKE },
+        launchPending: (id) => pending && id === 'a',
+      })
+      const cfg = (id: string) => ({ runId: id, nativeRef: 'thread-' + id, folder: home, model: 'test', permissionProfile: 'auto' as const })
+      const first = await ensureNative()
+      try {
+        await adapter.resume(cfg('a'))
+        expect(await adapter.sharedResumeCommand('thread-a')).toContain(' resume thread-a --remote ')
+        await adapter.call('fake/log', {})
+        replaceBinary()
+        await adapter.resume(cfg('b'))
+        await adapter.call('fake/log', {})
+        expect(adapter.connectionGen).toBe(1)
+        expect(alive(first.pid)).toBe(true)
+        pending = false
+        await adapter.resume(cfg('b'))
+        const next = readCodexServerRecord()!
+        started.add(next.pid)
+        expect(adapter.connectionGen).toBe(2)
+        expect(next.pid).not.toBe(first.pid)
+        expect(next.binIdentity).toBe(binIdentity(bin()))
+        expect(alive(first.pid)).toBe(false)
+      } finally {
+        await adapter.dispose()
+      }
+    })
+
+    it.each(['completed', 'missing', 'compact', 'early compact', 'overlap', 'two replies'])('protects a terminal turn across disconnect until safe to refresh (%s)', async (notification) => {
+      const adapter = new CodexAdapter({
+        injectSkills: noSkills, binPath: bin(), env: { ORBIT_TEST_FAKE_CODEX: FAKE },
+        ...(notification === 'missing' ? { landingTimeoutMs: 0 } : {}),
+      })
+      const cfg = { runId: 'r', nativeRef: 'thread-r', folder: home, model: 'test', permissionProfile: 'auto' as const }
+      const first = await ensureNative()
+      const threadId = cfg.nativeRef
+      const notify = (id: string, status: 'inProgress' | 'completed') => {
+        const turn = { id, status, items: [], error: null }
+        const method = status === 'inProgress' ? 'turn/started' : 'turn/completed'
+        return adapter.call('fake/emit', { threadId, message: { method, params: { threadId, turn } } })
+      }
+      const ended = vi.spyOn(adapter, 'terminalEnded')
+      const joinThread = async (socket: string, run?: (rpc: JsonRpcClient) => Promise<void>) => {
+        const lines = await connectWsLines(socket)
+        const rpc = new JsonRpcClient(lines.stdout, lines.stdin, 'shared terminal')
+        try {
+          await expect(rpc.request('thread/resume', { threadId })).resolves.toMatchObject({ thread: { id: threadId } })
+          await run?.(rpc)
+        } finally {
+          rpc.close(new Error('done'))
+          lines.close()
+        }
+      }
+      const socketOf = (command: string | null) => command!.split('unix://')[1]!.slice(0, -1)
+      try {
+        await adapter.call('fake/thread', { thread: { id: threadId, cwd: home, status: { type: 'idle' }, turns: [] } })
+        await adapter.resume({ ...cfg, endsWithOrbit: true })
+        const command = await adapter.sharedResumeCommand(threadId)
+        const socket = socketOf(command)
+        let turnId = 'compact'
+        await joinThread(socket, async (rpc) => {
+          await adapter.call('fake/log', {})
+          replaceBinary()
+          await adapter.resume(cfg)
+          expect(adapter.connectionGen).toBe(1)
+          expect(alive(first.pid)).toBe(true)
+          if (notification === 'early compact') {
+            const method = 'thread/compact/start'
+            await adapter.call('fake/hold', { method })
+            const answer = rpc.request(method, { threadId })
+            await waitUntil(async () => expect(await adapter.call('fake/log', {})).toContainEqual(expect.objectContaining({ method })))
+            await notify(turnId, 'inProgress')
+            await adapter.call('fake/release', { method })
+            await answer
+          } else if (notification === 'compact') {
+            await rpc.request('thread/compact/start', { threadId })
+          } else {
+            if (notification === 'overlap') await notify('previous', 'inProgress')
+            const { turn } = (await rpc.request('turn/start', { threadId, input: [] })) as { turn: { id: string } }
+            turnId = turn.id
+            if (notification === 'two replies') {
+              const second = (await rpc.request('turn/start', { threadId, input: [] })) as { turn: { id: string } }
+              await notify(second.turn.id, 'completed')
+            }
+            if (notification === 'overlap') await notify('previous', 'completed')
+          }
+        })
+        await waitUntil(() => expect(ended).toHaveBeenCalledWith(threadId))
+        expect(await adapter.sharedResumeCommand(threadId)).toBe(command)
+        if (notification !== 'missing') {
+          // The terminal has its answer, but Orbit has not received turn/started yet.
+          await adapter.resume(cfg)
+          expect(adapter.connectionGen).toBe(1)
+          if (notification === 'compact') await notify(turnId, 'inProgress')
+          await notify(turnId, 'completed')
+        }
+        await adapter.resume(cfg)
+        const next = readCodexServerRecord()!
+        started.add(next.pid)
+        expect(next.pid).not.toBe(first.pid)
+        expect(alive(first.pid)).toBe(false)
+        expect(existsSync(socket)).toBe(false)
+        expect(next.binIdentity).toBe(binIdentity(bin()))
+        await joinThread(socketOf(await adapter.sharedResumeCommand(threadId)))
+      } finally {
+        await adapter.dispose()
+      }
+    })
+
+    it('restarts an idle native server from a legacy record once', async () => {
+      const first = await ensureNative({ FAKE_CODEX_LOADED: 't-idle' })
+      const { binIdentity: _identity, ...legacy } = first
+      writeFileSync(codexServerRecordPath(), JSON.stringify(legacy))
+
+      const replaced = await ensureNative()
+      expect(replaced.version).toBe(first.version)
+      expect(replaced.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(replaced.binIdentity).toBe(first.binIdentity)
+      await expect(ensureNative()).resolves.toEqual(replaced)
+    })
   })
 
   it('restarts on a version mismatch when no loaded thread has an active turn', async () => {
@@ -648,6 +862,31 @@ describe("the Codex terminal's relay", () => {
     (await adapter.call<{ method: string; params: Record<string, unknown> }[]>('fake/log', {}))
       .filter((m) => m.method === 'skills/extraRoots/set' || shown.includes(m.method))
       .map((m) => (m.method === 'skills/extraRoots/set' ? `set ${(m.params['extraRoots'] as string[]).join(',') || '[]'}` : m.method))
+
+  it('shares a live thread through one external relay across opens and removes it on quit', async () => {
+    const adapter = adapterWith()
+    const cfg = runCfg()
+    expect(await adapter.sharedResumeCommand(cfg.nativeRef)).toBeNull()
+    await thread(adapter, cfg.nativeRef, cfg.folder)
+    started.add(readCodexServerRecord()!.pid)
+    await adapter.resume(cfg)
+    const [command, again] = await Promise.all([adapter.sharedResumeCommand(cfg.nativeRef), adapter.sharedResumeCommand(cfg.nativeRef)])
+    expect(command).toContain(" resume thr-a --remote 'unix://")
+    expect(again).toBe(command)
+    const socket = command!.split('unix://')[1]!.slice(0, -1)
+    expect(socket).not.toBe(codexServerSocket())
+    const lines = await connectWsLines(socket)
+    const rpc = new JsonRpcClient(lines.stdout, lines.stdin, 'external tui')
+    await expect(rpc.request('thread/resume', { threadId: 'thr-b' })).rejects.toThrow(/only for the Codex thread/)
+    await ask(rpc, 'turn/start', { threadId: cfg.nativeRef, input: [] })
+    expect(await trail(adapter, ['turn/start'])).toContain('turn/start')
+    rpc.close(new Error('done'))
+    lines.close()
+    await lines.closed
+    expect(await adapter.sharedResumeCommand(cfg.nativeRef)).toBe(command)
+    await adapter.dispose()
+    expect(existsSync(socket)).toBe(false)
+  })
 
   it("runs the terminal's turn under its own folder's skills, whichever folder's roots the server had", async () => {
     const adapter = adapterWith()

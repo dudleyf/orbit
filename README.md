@@ -11,8 +11,9 @@
 
 <p align="center">
   <a href="https://jinkxed.github.io/orbit/"><strong>Website</strong></a> ·
-  <a href="https://github.com/Jinkxed/orbit/releases/latest"><strong>Download for Mac</strong></a> ·
+  <a href="https://github.com/Jinkxed/orbit/releases/latest/download/Orbit.dmg"><strong>Download for Mac</strong></a> ·
   <a href="https://jinkxed.github.io/orbit/features.html">Features</a> ·
+  <a href="docs/using-orbit.md">User guide</a> ·
   <a href="https://jinkxed.github.io/orbit/themes.html">Themes</a> ·
   <a href="https://jinkxed.github.io/orbit/#privacy">Privacy and security</a>
 </p>
@@ -45,9 +46,10 @@ first, and that branch stays until its work is merged.
 As an experiment, your ChatGPT dot can join the board as one ongoing session. It works through ChatGPT's unpublished
 interface on your Codex sign-in, so it may stop working.
 
-The [website](https://jinkxed.github.io/orbit/) shows it in action: [every feature](https://jinkxed.github.io/orbit/features.html),
-including what it supports per agent and where your data lives, and the [themes](https://jinkxed.github.io/orbit/themes.html),
-including how to add your own.
+The [website](https://jinkxed.github.io/orbit/) shows Orbit in action and lists [what each agent supports](https://jinkxed.github.io/orbit/features.html#supported).
+The [user guide](docs/using-orbit.md) walks through board approvals, side sessions, delegation, Shifts and usage.
+Browse [themes](https://jinkxed.github.io/orbit/themes.html) to customize the app, or see the
+[release notes](https://github.com/Jinkxed/orbit/releases) for individual changes.
 
 ## Requirements
 
@@ -61,7 +63,8 @@ including how to add your own.
   | Gemini | Google's Antigravity CLI, `agy` | the first `agy` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_GEMINI_BIN` |
 
   On first launch Orbit shows which ones it found and can install any that are missing: Claude Code and `agy` from
-  their own installers, the ChatGPT app from OpenAI.
+  their own installers, the ChatGPT app from OpenAI. Choose the agents to use and a default for new sessions.
+  Setup also lets you review defaults for navigation, sessions, housekeeping and Tasks.
 
   Optionally, an OpenRouter key runs Codex sessions on OpenRouter's Auto and Auto Code models: paste it in
   Settings › Providers (Orbit keeps it in the macOS Keychain) or set `OPENROUTER_API_KEY` in your shell. Codex still
@@ -69,10 +72,12 @@ including how to add your own.
 
 ## Install
 
-Download the `.dmg` from the [latest release](https://github.com/Jinkxed/orbit/releases/latest), open it, and drag
-Orbit to Applications. Orbit updates itself from this repository's releases: it downloads an update in the background
-and shows a green up arrow beside the Settings gear to restart into it. Orbit asks for no permissions up front; macOS
-asks the first time a session needs a protected folder or you dictate.
+[Download Orbit for Mac](https://github.com/Jinkxed/orbit/releases/latest/download/Orbit.dmg), open the disk image,
+and drag Orbit to Applications. When the copy finishes, open Orbit from Applications.
+
+Orbit updates itself from this repository's releases. It downloads an update in the background and shows a green
+up arrow beside the Settings gear to restart into it. Orbit asks for no permissions up front. macOS asks the first
+time a session needs a protected folder or you dictate.
 
 ### Verify your download
 
@@ -102,12 +107,17 @@ goes through each agent's own tool, under your plan. The website lists
 [every connection Orbit makes and every file it changes](https://jinkxed.github.io/orbit/#privacy). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 
+### Orbit Mobile preview
+
+A development-signed [iPhone companion](tests/main/mobile/README.md) can browse eligible Claude, Codex and Gemini cards, reply and start Auto sessions from a project or Scratch. You can also limit access to a single Claude session. Choose **Orbit Mobile** from Orbit’s Mac menu bar icon. Pairing is optional. The Mac uses [Tailcat](https://github.com/tailscale/tailcat) for encrypted connections, including its public relay when a direct connection is unavailable. You can revoke the phone in the same menu.
+
 ## Build from source
 
-You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper.
+You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper. Packaging and the optional mobile helpers also need Go 1.27.5.
 
 ```sh
 pnpm install
+pnpm build:mobile    # optional for development, included in packaging
 pnpm dev             # run Orbit from source
 pnpm typecheck && node --run test
 pnpm package:local   # build dist/mac-arm64/Orbit.app, ad hoc signed, no certificate needed

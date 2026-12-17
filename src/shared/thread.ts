@@ -203,6 +203,8 @@ export interface Thread {
 
 /** What a provider's parser reads from a record's lines: the thread's items and the calls that change its task list, in order. */
 export interface ParsedThread {
+  /** Whether the last visible assistant message is a completed answer, when the record says. */
+  answerComplete?: boolean
   items: ThreadItem[]
   taskCalls: TaskCall[]
   /** Ids of tool calls whose result was an error: those of them that are task-list calls change nothing. */
@@ -240,7 +242,7 @@ export type ReplyMode = { mode: 'blocked' | 'hold'; message: string } | { mode: 
 export type Reply = UserMessage & { shells?: ShellRun[] }
 
 /** A reply Orbit holds until the session's turn ends: its message (images saved under Orbit's attachments folder) and commands, and why sending it failed (`error`). */
-export type HeldReply = UserMessage & { shells: ShellRun[]; error: string | null }
+export type HeldReply = UserMessage & { shells: ShellRun[]; error: string | null; failedId?: number }
 
 /**
  * A reply held for a session, with another sent while it waits joined on: one reply, both texts as paragraphs, both
@@ -294,6 +296,8 @@ export interface SessionThread {
   git?: GitProgress
   /** What it is doing, in a few words, and whether that reads as a failure. */
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
+  /** The session's last assistant message is final. Absent when only Orbit's run status is known. */
+  answerComplete?: boolean
   /** Working right now: the composer shows Stop (for a run Orbit drives). */
   working: boolean
   /**
@@ -329,6 +333,10 @@ export interface SessionThread {
   /** The app the out-arrow opens it in, or null. */
   opensIn: Provider | null
   resumeCommand: string | null
+  /** A foreground terminal receives relayed text. A background session lets Orbit attach to the native prompt. */
+  claudeTerminal?: 'relay' | 'shared'
+  /** An external Codex terminal on its daemon, or an Orbit thread with a live terminal link. */
+  codexTerminal?: 'external' | 'waiting' | 'orbit'
   reply: ReplyMode
   /**
    * What waits for this session, shown under its thread in the order it goes, each entry its own (a failed one with
@@ -370,6 +378,10 @@ export const isScratchName = (name: string): boolean => /^scratch-\d{4}-\d{2}-\d
 
 /** A new session from the board's composer. */
 export interface NewSession extends AgentChoice {
+  /** Open a conversation to design a local agent, without performing the described work. */
+  agentInterview?: true
+  /** Absent follows the configured strategy. */
+  delegation?: import('./delegation').DelegationStrategy
   /** An absolute folder that exists, or SCRATCH. */
   folder: string
   permissionProfile: PermissionProfile

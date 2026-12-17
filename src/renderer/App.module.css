@@ -18,6 +18,12 @@
   min-height: 0;
 }
 
+.voiceNotice {
+  padding: var(--padding-sm) var(--padding-2xl);
+  text-align: center;
+  background: var(--bg-elevation-1);
+}
+
 /* The content area: the view's scroller, and Settings over it in its own. */
 .area {
   position: relative;
@@ -34,6 +40,24 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+
+.setupLayer {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-base);
+  display: flex;
+  flex-direction: column;
+  padding-top: 32px;
+}
+
+/* Keep the window draggable above setup, including when its navigation is on the left. */
+.setupLayer::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 32px;
+  -webkit-app-region: drag;
 }
 
 .settingsLayer {
@@ -78,6 +102,18 @@
   max-width: 800px;
   margin: 0 auto;
   padding: 0 var(--padding-2xl);
+}
+
+.interview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-md);
+  margin-bottom: var(--gap-md);
+}
+
+.interview h2 {
+  margin: 0;
 }
 
 .error,

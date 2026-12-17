@@ -7,10 +7,10 @@ import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
 import { isRecord, trimmedText } from '../../../shared/guards'
 import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
 import { isMissing } from '../../fsErrors'
-import type { BackgroundSpan, ProviderHistory, ProviderHistoryTurn } from '../types'
+import type { BackgroundSpan, ProviderHistory, ProviderHistoryTurn, WorkPause } from '../types'
 import { writesOwnRecords } from '../../../shared/jobs'
 import { LEADING_COMMAND_TAG } from '../../../shared/outside'
-import { liveBackgroundJobs } from '../../../shared/status'
+import { liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../../../shared/status'
 import { latestHeadline, textLine } from '../../../shared/text'
 import { thoughtStep, type NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
@@ -182,6 +182,11 @@ const FILE_BLOCK_START = /(?:^|\n)Attached (?:file|PDF) "/
  * before the block are what was typed.
  */
 function lastPromptText(text: string): string {
+  // Claude collapses whitespace in this preview and can cut the policy before its closing tag.
+  if (text.endsWith('…')) {
+    const policy = text.search(/<orbit_context>\s+Orbit delegation for this request\b/)
+    if (policy !== -1) return orFilePrompt(typedParts(text.slice(0, policy).trimEnd()))
+  }
   const parts = typedParts(text)
   if (parts.files.length > 0 || !text.endsWith('…')) return orFilePrompt(parts)
   const cut = text.search(FILE_BLOCK_START)
@@ -640,7 +645,7 @@ function parseTranscript(
   /** The assistant message being assembled: the CLI writes one line per content block, all with one id. */
   let message: { id: unknown; text: string[] } | null = null
   /** Questions Claude asked the person that have no answer yet, by tool-use id. */
-  const asked = new Set<string>()
+  const asked = new Map<string, WorkPause>()
   /**
    * A new turn from here, started at the time of the line that starts it: the message being assembled and any
    * unanswered question belong to the one before.
@@ -688,7 +693,11 @@ function parseTranscript(
     // The line belongs to the turn open once it is read (a prompt to the turn it starts), whose last line it is so far.
     try {
       if (e.type === 'user') {
-        for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') asked.delete(b.tool_use_id)
+        for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+          const wait = asked.get(b.tool_use_id)
+          if (wait && at) wait.end = Date.parse(at)
+          asked.delete(b.tool_use_id)
+        }
         const text = promptText(e)
         // A local command's output: it ran in the CLI and Claude never answers it, so the turn that command started
         // ends here. A turn a typed prompt started, or a command Claude is answering (a skill), is Claude's to end.
@@ -702,7 +711,11 @@ function parseTranscript(
         }
         if (text.startsWith(INTERRUPTED_PREFIX)) {
           const t = current(at, uuid)
-          if (t.status === 'in_progress') Object.assign(t, { status: 'interrupted', endedAt: at })
+          if (t.status === 'in_progress') {
+            // The interrupt line itself advances lastAt, even when it follows a night of silence.
+            if (at && t.lastAt && Date.parse(at) - Date.parse(t.lastAt) >= OUTSIDE_STALE_AFTER_MS) t.abandonedAt = t.lastAt
+            Object.assign(t, { status: 'interrupted', endedAt: at })
+          }
           asked.clear()
           continue
         }
@@ -724,7 +737,11 @@ function parseTranscript(
         if (!message || message.id !== id) message = { id, text: [] }
         const text = textOf(e.message?.content)
         if (text) message.text.push(text)
-        for (const b of blocks(e.message?.content)) if (b.type === 'tool_use' && b.name === ASK_TOOL && typeof b.id === 'string') asked.add(b.id)
+        for (const b of blocks(e.message?.content)) if (b.type === 'tool_use' && b.name === ASK_TOOL && typeof b.id === 'string') {
+          const wait = { start: at ? Date.parse(at) : 0, end: null }
+          asked.set(b.id, wait)
+          if (at) (t.pauses ??= []).push(wait)
+        }
         if (e.isApiErrorMessage) {
           Object.assign(t, { status: 'failed', assistantFinal: null, endedAt: at })
         } else if (e.message?.stop_reason === 'end_turn') {

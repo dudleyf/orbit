@@ -2,7 +2,8 @@
    (--strip-start). The strip drags the window. */
 .strip {
   --strip-start: calc(var(--padding-6xl) + var(--padding-2xl));
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
   align-items: center;
   gap: var(--padding-lg);
   min-height: var(--size-height-standard-md);
@@ -75,16 +76,24 @@
   text-overflow: ellipsis;
 }
 
-.spacer {
-  flex: 1;
-}
-
 /* The notice (the update badge), then the controls. */
 .end {
   -webkit-app-region: no-drag;
   display: flex;
   align-items: center;
   gap: var(--padding-lg);
+}
+
+/* Untitled windows give the tabs and controls separate rows when they cannot share one. */
+@media (max-width: 680px) {
+  .strip:not([data-titled]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .strip:not([data-titled]) .stripRight {
+    margin: 0 0 var(--padding-sm) calc(var(--padding-2xl) - var(--strip-start));
+  }
 }
 
 /* While a session's thread shows, its title sits in the window's center: equal columns either side keep it centered
@@ -102,29 +111,50 @@
   margin-left: var(--strip-start);
 }
 
-.strip[data-titled] .end {
-  justify-self: end;
-  margin-right: var(--padding-2xl);
-}
-
-/* The title, still centered on its own: what sits beside it hangs off its right edge, over the column beside it, so
-   the title never moves as that comes and goes. */
+/* The title, centered on its own in the middle column. */
 .stripCenter {
-  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
 }
 
-/* Centered by stretching, not a transform: a transform would make a stacking context and trap a raised panel opened
-   from it (the side-session list) under the thread. */
-.stripAside {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(100% + var(--padding-lg));
+/* The column right of the title: what sits beside the title (the "+N side sessions"), then the end. Both take room in
+   it, so they never overlap; when it runs short, search narrows. Equal columns keep the title centered as either comes
+   and goes. No transform here: one would make a stacking context and trap a raised panel opened from the aside (the
+   side-session list) under the thread. */
+.stripRight {
   display: flex;
   align-items: center;
+  gap: var(--padding-lg);
+  min-width: 0;
+}
+
+.strip[data-titled] .stripRight {
+  margin-right: var(--padding-2xl);
+}
+
+.stripRight .end {
+  min-width: 0;
+  margin-left: auto;
+}
+
+.stripAside {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+/* Search gives up width first when the strip runs short, down to its icon; the controls after it keep theirs. */
+.search {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: var(--size-height-standard-sm);
+}
+
+.search.search > * {
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .stripTitle {

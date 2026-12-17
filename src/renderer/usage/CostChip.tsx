@@ -11,7 +11,7 @@ export interface CostChipProps {
 
 /**
  * What the open session's work has cost at API list prices, its side sessions' included, as quiet words in a reply
- * composer's picker row just before the week's ratio, in its type and tone: "$4.12", or "Cost n/a" when no model it
+ * composer's picker row with the send controls: "$4.12", or "Cost n/a" when no model it
  * used has a price; work a host bills itself with nothing else unpriced says so instead ("Billed by OpenRouter"). Hovering
  * it gives the card's cost lines (costLines), "so far" and the unpriced models included. Nothing while there is nothing
  * to say (no cost read yet, or nothing spent).

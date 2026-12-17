@@ -5,10 +5,9 @@ import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { AgentsProvider } from '../../src/renderer/state/useAgents'
 import { CostChip } from '../../src/renderer/usage/CostChip'
-import { WeekHoursProvider } from '../../src/renderer/usage/useWeekHours'
 import { everyAgent } from '../../src/shared/agents'
 import type { SessionCost } from '../../src/shared/cost'
-import { pollUntil, tooltipOf } from './tooltip'
+import { tooltipOf } from './tooltip'
 
 /** A session's cost, read through and with every model priced unless `over` says otherwise. */
 const cost = (usd: number, over: Partial<SessionCost> = {}): SessionCost => ({ usd, unpriced: [], partial: false, ...over })
@@ -46,18 +45,12 @@ describe('CostChip', () => {
     noChip()
   })
 
-  /** Both composers beside a week's hours, so the ratio chip shows too. */
   function renderComposers(ui: ReactNode) {
-    const bridge = createFixtureBridge({ agents: everyAgent('installed'), hours: { weekStart: Date.now() - 3_600_000, agentMs: 1, humanMs: 1, ratio: 1, previousRatio: null } })
-    render(
-      <AgentsProvider bridge={bridge}>
-        <WeekHoursProvider bridge={bridge}>{ui}</WeekHoursProvider>
-      </AgentsProvider>,
-    )
-    return bridge
+    const bridge = createFixtureBridge({ agents: everyAgent('installed') })
+    render(<AgentsProvider bridge={bridge}>{ui}</AgentsProvider>)
   }
 
-  it("sits just before the week's ratio in a reply's row, and never in a new session's", async () => {
+  it("sits with Send in a reply's row, and never in a new session's", () => {
     const settings = createFixtureBridge().settings
     renderComposers(
       <>
@@ -65,15 +58,13 @@ describe('CostChip', () => {
         <SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: '/w', onReply: async () => {}, cost: { own: cost(4.12), sides: [] } }} />
       </>,
     )
-    await pollUntil(() => expect(screen.getAllByRole('group', { name: /hours/ })).toHaveLength(2))
-    const [, replyRatio] = screen.getAllByRole('group', { name: /hours/ })
-    expect(screen.getAllByRole('group', { name: /^Session cost/ })).toHaveLength(1)
-    expect(chip().nextElementSibling).toBe(replyRatio)
+    const sends = screen.getAllByRole('button', { name: 'Send' })
+    expect(chip().parentElement).toContainElement(sends[1]!)
+    expect(chip().parentElement).not.toContainElement(sends[0]!)
   })
 
-  it('shows nothing in a reply with no cost', async () => {
+  it('shows nothing in a reply with no cost', () => {
     renderComposers(<SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: '/w', onReply: async () => {}, cost: { own: undefined, sides: [] } }} />)
-    await pollUntil(() => expect(screen.getByRole('group', { name: /hours/ })).toBeInTheDocument())
     noChip()
   })
 })

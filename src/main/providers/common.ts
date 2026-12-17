@@ -173,6 +173,12 @@ export function findOnPath(command: string, path = process.env['PATH'] ?? ''): s
 /** The PATH a CLI started with `env` over Orbit's own environment runs with: `env`'s, else Orbit's. */
 export const childPath = (env: NodeJS.ProcessEnv): string => env['PATH'] ?? process.env['PATH'] ?? ''
 
+/** Checks explicitly required executables without starting them or invoking a shell. */
+export function assertCommandsOnPath(commands: readonly string[], env: NodeJS.ProcessEnv): void {
+  const missing = commands.filter((command) => !findOnPath(command, childPath(env)))
+  if (missing.length) throw new Error(`Required commands missing from the provider's PATH: ${missing.join(', ')}. Install them or correct the provider's PATH before starting this task.`)
+}
+
 /**
  * A lookup run once and shared (a CLI's binary). A failed lookup runs again on the next get(), so a CLI installed
  * after launch is found; reset() drops a found one too, as after a failed call (a reinstalled CLI may have moved).

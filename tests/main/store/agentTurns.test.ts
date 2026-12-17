@@ -6,9 +6,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import {
-  drivenTurnMs,
+  execution,
+  recordWait,
   markTurnsRead,
-  outsideTurnMs,
   pruneAgentTurns,
   sessionsToScan,
   upsertOutsideTurns,
@@ -18,6 +18,8 @@ import { claudeHeldOnly, setClaudeRunning, upsertExternalSession } from '../../.
 import { createRun } from '../../../src/main/store/runs'
 import { OUTSIDE_STALE_AFTER_MS, turnLive } from '../../../src/shared/status'
 import type { Run, RunStatus } from '../../../src/shared/types'
+
+const executionMs = (...args: Parameters<typeof execution>) => execution(...args).agentMs
 
 let root: string
 let db: DatabaseSync
@@ -91,7 +93,7 @@ describe('upsertOutsideTurns', () => {
       { turn_key: 'turn-1', ended_at: at(9, 10) },
       { turn_key: 'turn-2', ended_at: at(9, 30) },
     ])
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN + 30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN)
   })
 
   it('keeps sessions apart: the same start in two sessions or providers is two turns', () => {
@@ -103,33 +105,33 @@ describe('upsertOutsideTurns', () => {
   })
 })
 
-describe('drivenTurnMs', () => {
+describe('Orbit execution', () => {
   it('ends a turn at the next completion, failure or turn start of its run', () => {
     const run = newRun()
     events(run, ['turn.started', at(10)], ['message', at(10, 10)], ['turn.completed', at(10, 30)], ['turn.started', at(11)], ['run.failed', at(11, 10)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(40 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(40 * MIN)
   })
 
   it('ends a turn the next turn start follows with no completion at its last event before that start', () => {
     const run = newRun()
     events(run, ['turn.started', at(10)], ['tool.started', at(10, 10)], ['turn.started', at(10, 15)], ['turn.completed', at(10, 20)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(15 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(15 * MIN)
   })
 
   it("counts a subagent's file write as its turn's work", () => {
     const run = newRun()
     events(run, ['turn.started', at(10)], ['tool.started', at(10, 5)], ['files.written', at(10, 12)], ['turn.started', at(10, 30)], ['turn.completed', at(10, 40)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(22 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(22 * MIN)
   })
 
   it("counts a thought as its turn's work: a turn stopped while it thought ends at its last thought", () => {
     const run = newRun()
     events(run, ['turn.started', at(10)], ['tool.started', at(10, 5)], ['thought', at(10, 18), { text: 'Checking the layout' }], ['turn.started', at(10, 30)], ['turn.completed', at(10, 40)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(18 * MIN + 10 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(18 * MIN + 10 * MIN)
   })
 
   it('ends an unfinished turn at its last work, not at messages imported later nor at a takeover', () => {
@@ -142,7 +144,7 @@ describe('drivenTurnMs', () => {
       ['external.driven', at(12, 59)], ['message', at(12, 59)], ['turn.started', at(13)], ['turn.completed', at(13, 10)],
     )
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(50 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(50 * MIN)
   })
 
   it('ends an unfinished turn at its last live answer or request, never at an answer imported from its record', () => {
@@ -156,55 +158,55 @@ describe('drivenTurnMs', () => {
     const asked = newRun({ status: 'interrupted' })
     events(asked, ['turn.started', at(10)], ['request.opened', at(10, 30)], ['request.closed', at(10, 35)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(25 * MIN + 35 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(25 * MIN + 30 * MIN)
   })
 
   it('counts an unfinished turn with no event of its own as nothing', () => {
     const run = newRun()
     events(run, ['turn.started', at(10)], ['message', at(10, 30)], ['turn.started', at(11)], ['turn.completed', at(11, 10)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN)
   })
 
   it('counts an open turn on an active run to now', () => {
     const run = newRun({ status: 'running' })
     events(run, ['turn.started', at(10)], ['tool.started', at(10, 5)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(10, 45))).toBe(45 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(10, 25))).toBe(25 * MIN)
   })
 
   it('ends an open turn on a run that is no longer active at its last event that is not a message', () => {
     const run = newRun({ status: 'interrupted' })
     events(run, ['turn.started', at(10)], ['tool.started', at(10, 5)], ['message', at(10, 12)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(5 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(5 * MIN)
   })
 
   it('counts an open turn with no event of its own on a run no longer active as nothing', () => {
     const run = newRun({ status: 'failed' })
     events(run, ['turn.started', at(10)], ['message', at(10, 12)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(0)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(0)
   })
 
   it('clips a turn spanning the start or the end of the range', () => {
     const run = newRun()
     events(run, ['turn.started', at(-1)], ['turn.completed', at(1)], ['turn.started', at(23)], ['turn.completed', at(25)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(26))).toBe(2 * HOUR)
+    expect(executionMs(db, DAY.from, DAY.to, at(26))).toBe(2 * HOUR)
   })
 
   it('leaves out turns wholly outside the range', () => {
     const run = newRun()
     events(run, ['turn.started', at(-3)], ['turn.completed', at(-2)], ['turn.started', at(25)], ['turn.completed', at(26)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(27))).toBe(0)
+    expect(executionMs(db, DAY.from, DAY.to, at(27))).toBe(0)
   })
 
   it('adds parallel runs up', () => {
     for (const run of [newRun(), newRun({ provider: 'codex' })]) events(run, ['turn.started', at(10)], ['turn.completed', at(11)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(2 * HOUR)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(2 * HOUR)
   })
 
   it("ends a turn whose end a reattach replayed at the provider's completion time, not when Orbit stored it", () => {
@@ -214,7 +216,7 @@ describe('drivenTurnMs', () => {
     const failed = newRun({ provider: 'codex' })
     events(failed, ['turn.started', at(11)], ['run.failed', at(18), { message: 'boom', completedAt: new Date(at(11, 5)).toISOString() }])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(25 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(25 * MIN)
   })
 
   it("starts a turn whose start a reattach replayed at the provider's start time, not when Orbit stored it", () => {
@@ -226,11 +228,11 @@ describe('drivenTurnMs', () => {
       ['turn.completed', at(11), { completedAt: new Date(at(10, 40)).toISOString(), replayed: true }],
     )
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(40 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(40 * MIN)
     // The closing read runs after the week ended, once the launch has replayed the start and the end.
-    expect(drivenTurnMs(db, DAY.from, at(10, 30), at(23))).toBe(30 * MIN)
+    expect(executionMs(db, DAY.from, at(10, 30), at(23))).toBe(30 * MIN)
     // Stored after the range starts, it still counts only its part inside the range.
-    expect(drivenTurnMs(db, at(10, 30), DAY.to, at(23))).toBe(10 * MIN)
+    expect(executionMs(db, at(10, 30), DAY.to, at(23))).toBe(10 * MIN)
   })
 
   it('starts a replayed turn with no start time of its own when Orbit stored it', () => {
@@ -238,7 +240,7 @@ describe('drivenTurnMs', () => {
     const run = newRun({ provider: 'codex', status: 'running' })
     events(run, ['turn.started', at(11), { turnId: 't1', replayed: true }], ['tool.started', at(11, 5)])
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(11, 30))).toBe(30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(11, 30))).toBe(30 * MIN)
   })
 
   it('reads a run from its last turn started before the range, as the earlier turns all ended before it', () => {
@@ -251,7 +253,7 @@ describe('drivenTurnMs', () => {
       ['turn.started', at(2)], ['turn.completed', at(2, 30)],
     )
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(HOUR + 30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(HOUR + 30 * MIN)
   })
 
   it('ends a turn whose replayed end carries no completion time at its last work before that end', () => {
@@ -262,7 +264,7 @@ describe('drivenTurnMs', () => {
     const quiet = newRun()
     events(quiet, ['turn.started', at(21)], ['message', at(32)], ['run.failed', at(32), { message: 'boom', replayed: true }])
 
-    expect(drivenTurnMs(db, at(0), at(48), at(40))).toBe(4 * MIN)
+    expect(executionMs(db, at(0), at(48), at(40))).toBe(4 * MIN)
   })
 
   it('ends a turn whose replayed end carries no completion time at its last live work, never at work replayed with it', () => {
@@ -270,7 +272,7 @@ describe('drivenTurnMs', () => {
     const run = newRun()
     events(run, ['turn.started', at(22)], ['tool.started', at(22, 4)], ['tool.started', at(32), { replayed: true }], ['turn.completed', at(32), { replayed: true }])
 
-    expect(drivenTurnMs(db, at(0), at(48), at(40))).toBe(4 * MIN)
+    expect(executionMs(db, at(0), at(48), at(40))).toBe(4 * MIN)
   })
 
   it("never ends a turn at an older keeper generation's work, which a launch stores marked historical", () => {
@@ -278,7 +280,7 @@ describe('drivenTurnMs', () => {
     const run = newRun({ status: 'interrupted' })
     events(run, ['turn.started', at(22)], ['tool.started', at(22, 4)], ['tool.started', at(32), { historical: true, replayed: true }])
 
-    expect(drivenTurnMs(db, at(0), at(48), at(40))).toBe(4 * MIN)
+    expect(executionMs(db, at(0), at(48), at(40))).toBe(4 * MIN)
   })
 
   it("does not take a restart's notes on a run (its record's state, an uncertain delivery) for its turn's work", () => {
@@ -290,15 +292,80 @@ describe('drivenTurnMs', () => {
       ['recovery.record', at(18), { record: 'missing' }], ['delivery.uncertain', at(18), { text: 'Do it' }], ['delivery.resolved', at(18, 30)],
     )
 
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(5 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(5 * MIN)
   })
 
   it('is zero with no runs', () => {
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(0)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(0)
   })
 })
 
-describe('outsideTurnMs', () => {
+describe('combined execution', () => {
+  it('keeps the full turn and its wait across duplicate live starts 1.864 seconds apart', () => {
+    const run = newRun({ provider: 'codex', nativeRef: 's' })
+    const id = { turnId: 'same' }
+    events(run, ['turn.started', at(9), id], ['request.opened', at(9) + 1000, { providerRequestId: 'q' }],
+      ['turn.started', at(9) + 1864, id], ['request.closed', at(9, 20), { providerRequestId: 'q' }],
+      ['turn.completed', at(10)])
+    expect(execution(db, at(8), at(11), at(11))).toEqual({ agentMs: 40 * MIN + 1000, partial: false })
+    // A reporting boundary after the duplicate must still see the earlier request.
+    expect(executionMs(db, at(9, 10), at(11), at(11))).toBe(40 * MIN)
+  })
+
+  it('counts a provider start 1.864 seconds later and its fork once without restoring concurrent waits', () => {
+    const run = newRun({ nativeRef: 'parent' })
+    events(run, ['turn.started', at(9)], ['request.opened', at(9, 10), { providerRequestId: 'a', kind: 'approval' }],
+      ['request.opened', at(9, 15), { providerRequestId: 'q', kind: 'question' }],
+      ['request.closed', at(9, 20), { providerRequestId: 'a' }], ['request.closed', at(9, 40), { providerRequestId: 'q' }],
+      ['turn.completed', at(10)])
+    for (const ref of ['fork', 'parent']) {
+      upsertOutsideTurns(db, 'claude', ref, [{ startedAt: at(9) + 1864, endedAt: at(10), turnKey: 'same' }])
+    }
+    expect(executionMs(db, at(9), at(10), at(11))).toBe(30 * MIN)
+    const child = newRun({ nativeRef: 'child', provider: 'gemini' })
+    db.prepare("UPDATE runs SET parent_ref='claude:parent' WHERE id=?").run(child)
+    events(child, ['turn.started', at(9, 5)], ['request.opened', at(9, 25)], ['turn.completed', at(10)])
+    outside('grandchild', null, 'gemini')
+    db.prepare("UPDATE external_sessions SET parent_ref='child' WHERE native_ref='grandchild'").run()
+    // Independent sessions on the same provider with identical timestamps still add.
+    for (const ref of ['grandchild', 'other']) {
+      upsertOutsideTurns(db, 'gemini', ref, [{ startedAt: at(9, 20), endedAt: at(9, 30) }])
+    }
+    expect(executionMs(db, at(9), at(10), at(11))).toBe(60 * MIN)
+  })
+
+  it('keeps an original approval when a fork was read first, with independent work after the fork', () => {
+    for (const ref of ['copy', 'original']) {
+      upsertOutsideTurns(db, 'claude', ref, [
+        { startedAt: at(9), endedAt: at(10), turnKey: 'prior' },
+        { startedAt: at(11), endedAt: at(12), turnKey: ref },
+      ])
+    }
+    recordWait(db, 'claude:original', 'approval', true, at(9, 20))
+    recordWait(db, 'claude:original', 'approval', false, at(9, 50))
+    expect(executionMs(db, at(8), at(13), at(13))).toBe(150 * MIN)
+  })
+
+  it('clips a hook wait at the boundary and keeps it after the provider closes its turn', () => {
+    upsertOutsideTurns(db, 'codex', 's', [{ startedAt: at(-1), endedAt: at(1) }])
+    recordWait(db, 'codex:s', 'approval', true, at(-1, 30))
+    pruneAgentTurns(db, at(0))
+    recordWait(db, 'codex:s', 'approval', true, at(0, 5))
+    expect(executionMs(db, at(0), at(0, 15), at(0, 15))).toBe(0)
+    recordWait(db, 'codex:s', 'approval', false, at(0, 20))
+    expect(executionMs(db, at(0), at(2), at(2))).toBe(40 * MIN)
+  })
+
+  it('cuts off an abandoned run at its last work when stopped overnight or left open', () => {
+    for (const status of ['running', 'interrupted', 'failed'] as const) {
+      const id = newRun({ status })
+      events(id, ['turn.started', at(22)], ['thought', at(22, 5)])
+      if (status === 'failed') events(id, ['run.failed', at(32)])
+    }
+    expect(execution(db, at(0), at(33), at(33))).toEqual({ agentMs: 15 * MIN, partial: true })
+  })
+
+
   it('leaves out only the outside turns Orbit drove, so turns run elsewhere after Orbit handed the session back count again', () => {
     const run = newRun({ origin: 'external', nativeRef: 's1' })
     outside('s1', run)
@@ -311,8 +378,7 @@ describe('outsideTurnMs', () => {
     ])
     events(run, ['external.driven', at(11)], ['turn.started', at(12)], ['turn.completed', at(12, 30)])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(50 * MIN)
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(80 * MIN)
   })
 
   it('leaves out an outside turn starting exactly at a takeover, and one whose end crosses the first turn Orbit drove', () => {
@@ -324,8 +390,7 @@ describe('outsideTurnMs', () => {
     ])
     events(run, ['external.driven', at(11)], ['turn.started', at(11)], ['turn.completed', at(11, 10)], ['turn.started', at(12)], ['turn.completed', at(12, 20)])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(0)
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN)
   })
 
   it('counts a turn replayed after the reporting period only from its Orbit run', () => {
@@ -336,8 +401,7 @@ describe('outsideTurnMs', () => {
       ['turn.started', at(25), { startedAt: new Date(at(10)).toISOString(), replayed: true }],
       ['turn.completed', at(25), { completedAt: new Date(at(11)).toISOString(), replayed: true }],
     )
-    expect(drivenTurnMs(db, DAY.from, DAY.to, at(25))).toBe(HOUR)
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(25))).toBe(0)
+    expect(executionMs(db, DAY.from, DAY.to, at(25))).toBe(HOUR)
   })
 
   it("leaves out a Codex turn its record starts in the whole second before Orbit's turn start", () => {
@@ -346,7 +410,7 @@ describe('outsideTurnMs', () => {
     upsertOutsideTurns(db, 'codex', 'x1', [{ startedAt: at(12), endedAt: at(12, 10) }])
     events(run, ['external.driven', at(12) + 650], ['turn.started', at(12) + 700], ['turn.completed', at(12, 10)])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(0)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN - 700)
   })
 
   it('counts the turns of a run Orbit started only where Orbit did not drive them', () => {
@@ -355,7 +419,7 @@ describe('outsideTurnMs', () => {
     upsertOutsideTurns(db, 'claude', 's1', [{ startedAt: at(9), endedAt: at(10) }, { startedAt: at(11), endedAt: at(11, 30) }])
     events(run, ['turn.started', at(9)], ['turn.completed', at(10)])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(90 * MIN)
   })
 
   it('leaves out the turns Orbit drove of an unfiled row that names a run Orbit started', () => {
@@ -364,7 +428,7 @@ describe('outsideTurnMs', () => {
     upsertOutsideTurns(db, 'codex', 's1', [{ startedAt: at(9), endedAt: at(10) }])
     events(run, ['turn.started', at(9)], ['turn.completed', at(10)])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(0)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(HOUR)
   })
 
   it("counts once the turns a fork copied from its parent, by the provider's turn identity the copies share", () => {
@@ -376,7 +440,7 @@ describe('outsideTurnMs', () => {
       { startedAt: at(11), endedAt: at(11, 20), turnKey: 't3' },
     ])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(80 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(80 * MIN)
   })
 
   it('counts turns of unrelated sessions with identical times each on their own, keyed or not', () => {
@@ -390,7 +454,7 @@ describe('outsideTurnMs', () => {
     markTurnsRead(db, 'codex', 'e', at(22, 50))
     markTurnsRead(db, 'codex', 'f', at(22, 50))
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(60 * MIN + 20 * MIN + 2 * HOUR)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(60 * MIN + 20 * MIN + 2 * HOUR)
   })
 
   it('drops every copy of a turn Orbit drove, and only those: an unrelated turn with the same times still counts', () => {
@@ -402,7 +466,7 @@ describe('outsideTurnMs', () => {
     // A keyless turn with the same times, in a session Orbit never drove.
     upsertOutsideTurns(db, 'codex', 'plain', [{ startedAt: at(9), endedAt: at(9, 30) }])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(60 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(90 * MIN)
   })
 
   it('counts a session not filed, and one no longer listed', () => {
@@ -410,7 +474,7 @@ describe('outsideTurnMs', () => {
     upsertOutsideTurns(db, 'codex', 's1', [{ startedAt: at(9), endedAt: at(9, 30) }])
     upsertOutsideTurns(db, 'claude', 'gone', [{ startedAt: at(10), endedAt: at(10, 15) }])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(45 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(45 * MIN)
   })
 
   it('counts an open turn to now while its session is fresh, and clips turns to the range', () => {
@@ -421,9 +485,9 @@ describe('outsideTurnMs', () => {
     ])
     markTurnsRead(db, 'claude', 's1', at(22, 50))
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN + HOUR)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN + HOUR)
     markTurnsRead(db, 'claude', 's1', at(25, 50))
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(26))).toBe(30 * MIN + 2 * HOUR)
+    expect(executionMs(db, DAY.from, DAY.to, at(26))).toBe(30 * MIN + 2 * HOUR)
   })
 
   it('ends an open turn no later than the start of the next turn of its session', () => {
@@ -437,7 +501,7 @@ describe('outsideTurnMs', () => {
     markTurnsRead(db, 'claude', 's2', at(9, 20))
     upsertOutsideTurns(db, 'claude', 's3', [{ startedAt: at(9, 5), endedAt: at(9, 6) }])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(HOUR + 30 * MIN + HOUR + 20 * MIN + MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(HOUR + 30 * MIN + HOUR + 20 * MIN + MIN)
   })
 
   it('ends an open turn at its session\'s last known activity once that is OUTSIDE_STALE_AFTER_MS old', () => {
@@ -450,23 +514,23 @@ describe('outsideTurnMs', () => {
     // Neither: it ends where it started.
     upsertOutsideTurns(db, 'claude', 'unknown', [{ startedAt: at(11), endedAt: null }])
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN + 10 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN + 10 * MIN)
     // The newer of the read mark and the listing counts.
     markTurnsRead(db, 'claude', 'listed', at(10, 5))
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN + 10 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN + 10 * MIN)
     // Fresh until OUTSIDE_STALE_AFTER_MS after that activity, then ended at it.
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(9, 30) + OUTSIDE_STALE_AFTER_MS - 1)).toBe(
+    expect(executionMs(db, DAY.from, DAY.to, at(9, 30) + OUTSIDE_STALE_AFTER_MS - 1)).toBe(
       at(9, 30) + OUTSIDE_STALE_AFTER_MS - 1 - at(9),
     )
   })
 
-  it('counts an open Claude turn to now while a live process holds its session, however long its record is silent', () => {
+  it('stops at the last activity even when a process holds the session overnight', () => {
     // One long command: the record last written at 9:10, the process still holding the session at 23:00.
     outside('long', null, 'claude', at(9, 10))
     upsertOutsideTurns(db, 'claude', 'long', [{ startedAt: at(9), endedAt: null }])
     setClaudeRunning(db, ['long'], true)
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(14 * HOUR)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN)
   })
 
   it('ends an open Claude turn at its last activity once its process is known gone, however fresh that activity is', () => {
@@ -474,23 +538,23 @@ describe('outsideTurnMs', () => {
     upsertOutsideTurns(db, 'claude', 'died', [{ startedAt: at(9), endedAt: null }])
     setClaudeRunning(db, ['died'], false)
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(9, 15))).toBe(10 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(9, 15))).toBe(10 * MIN)
   })
 
   it('keeps the freshness rule for an open turn whose process is unknown, and bounds a held one by its next turn', () => {
     outside('unknown', null, 'claude', at(9, 10))
     upsertOutsideTurns(db, 'claude', 'unknown', [{ startedAt: at(9), endedAt: null }])
     setClaudeRunning(db, ['unknown'], null)
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(9, 15))).toBe(15 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(9, 15))).toBe(15 * MIN)
 
     // Held, read open, then a later turn: the first still ends where the next starts.
     outside('held', null, 'claude', at(12, 30))
     upsertOutsideTurns(db, 'claude', 'held', [{ startedAt: at(11), endedAt: null }, { startedAt: at(12), endedAt: at(12, 30) }])
     setClaudeRunning(db, ['held'], true)
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN + HOUR + 30 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN + HOUR + 30 * MIN)
   })
 
-  it("counts an open turn to now exactly when turnLive calls it live, for every process signal, fresh or stale", () => {
+  it("requires both freshness and liveness for an open turn", () => {
     for (const [i, running] of ([true, false, null] as const).entries()) {
       for (const [j, quiet] of [MIN, OUTSIDE_STALE_AFTER_MS].entries()) {
         db.prepare('DELETE FROM agent_turns').run()
@@ -499,8 +563,8 @@ describe('outsideTurnMs', () => {
         upsertOutsideTurns(db, 'claude', ref, [{ startedAt: at(9), endedAt: null }])
         setClaudeRunning(db, [ref], running)
         const now = at(9, 10) + quiet
-        const live = turnLive(running, new Date(at(9, 10)).toISOString(), now)
-        expect(outsideTurnMs(db, DAY.from, DAY.to, now), `${String(running)}, quiet ${quiet}`).toBe((live ? now : at(9, 10)) - at(9))
+        const live = quiet < OUTSIDE_STALE_AFTER_MS && turnLive(running, new Date(at(9, 10)).toISOString(), now)
+        expect(executionMs(db, DAY.from, DAY.to, now), `${String(running)}, quiet ${quiet}`).toBe((live ? now : at(9, 10)) - at(9))
       }
     }
   })
@@ -512,7 +576,7 @@ describe('outsideTurnMs', () => {
     setClaudeRunning(db, ['s1'], true)
     claudeHeldOnly(db, new Set())
 
-    expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN)
+    expect(executionMs(db, DAY.from, DAY.to, at(23))).toBe(10 * MIN)
   })
 })
 
@@ -577,20 +641,20 @@ describe('sessionsToScan', () => {
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(12), run)
     markTurnsRead(db, 'codex', 's1', at(10))
 
-    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(12), mark: at(12), processGone: false }])
+    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(12), mark: at(12) }])
     markTurnsRead(db, 'codex', 's1', at(12))
     expect(sessionsToScan(db, at(2))).toEqual([])
-    // Not before the horizon, not while it runs, and once for a session listed too, at its newer activity.
+    // Not before the horizon, even while it runs, and once for a session listed too, at its newer activity.
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(13), run)
     expect(sessionsToScan(db, at(14))).toEqual([])
     db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(run)
-    expect(sessionsToScan(db, at(2))).toEqual([])
+    expect(sessionsToScan(db, at(2))).toHaveLength(1)
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run)
     outside('s1', null, 'codex', at(14))
-    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(14), mark: at(14), processGone: false }])
+    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(14), mark: at(14) }])
   })
 
-  it('skips a session whose run is active, leaving its read mark, and lists it once the run goes idle', () => {
+  it('includes active runs to observe child work during waits', () => {
     const filed = newRun({ status: 'running', origin: 'external', nativeRef: 'filed' })
     outside('filed', filed, 'claude', at(10))
     // An unfiled listing of a session a running Orbit run started.
@@ -599,7 +663,7 @@ describe('sessionsToScan', () => {
     markTurnsRead(db, 'codex', 'started', at(9))
     outside('idle', null, 'claude', at(10))
 
-    expect(sessionsToScan(db, at(2)).map((s) => s.nativeRef)).toEqual(['idle'])
+    expect(sessionsToScan(db, at(2)).map((s) => s.nativeRef).sort()).toEqual(['filed', 'idle', 'started'])
     expect(db.prepare("SELECT activity FROM agent_turn_reads WHERE native_ref = 'started'").get()).toEqual({ activity: at(9) })
 
     db.prepare("UPDATE runs SET status = 'idle' WHERE id IN (?, ?)").run(filed, started)

@@ -233,6 +233,13 @@ describe('claudeSource', () => {
     expect(registered.get(alive)?.hostRunning).toBe(false)
   })
 
+  it.each(['interactive', 'bg'])('records a %s terminal already running when its transcript first appears', async (kind) => {
+    const sessionId = '1b000000-0000-4000-8000-000000000003'
+    const holder = { pid: 101, sessionId, hostSessionId: null, socketPath: null, peerProtocol: 1, kind, procStart: null, verified: true }
+    const source = claudeSource({ env, readHistory: async () => null, live: async () => new LiveSnapshot(new Map([[sessionId, holder]])) })
+    expect((await source.appState!()).get(sessionId)).toMatchObject({ hostRunning: true, desktopSessionId: null })
+  })
+
   it('lists an SDK entry point as excluded, and a cli entry point as started in a terminal', async () => {
     const write = (ref: string, entrypoint: string) => {
       const path = join(projects, '-tmp-orbit-fixture-project', `${ref}.jsonl`)

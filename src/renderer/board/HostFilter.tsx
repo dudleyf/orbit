@@ -45,11 +45,10 @@ export function useHostFilter(): HostFilterState {
  * chosen, which stays so the filter can be cleared. The marks are the agent CLIs'; the dot's work shows under OpenAI's
  * (matchesHost).
  */
-export function HostFilter({ host, onChange, shown = true }: { host: Provider | null; onChange(host: Provider | null): void; shown?: boolean }) {
+export function HostFilter({ host, onChange, className }: { host: Provider | null; onChange(host: Provider | null): void; className?: string }) {
   const { hidden } = useAgents()
   return (
-    // Not shown, it keeps its place (out of sight, reach and the accessibility tree), so what sits beside it holds still.
-    <div role="group" aria-label="Filter by host" className={styles.hostFilter} style={shown ? undefined : { visibility: 'hidden' }}>
+    <div role="group" aria-label="Filter by host" className={[styles.hostFilter, className ?? ''].filter(Boolean).join(' ')}>
       {CLI_PROVIDERS.filter((h) => h === host || !hidden.includes(h)).map((h) => {
         const on = host === h
         return (

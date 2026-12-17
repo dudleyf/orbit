@@ -2,25 +2,29 @@
 // Agent-to-agent handoffs (TOOL-376): start_side_session and send_to_session with wait, wait_for_session and
 // read_session, through the real supervisor on fake adapters. A wait ends on the run (its turn ending, it needing the
 // user, the caller's own turn ending), never on a clock.
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { macOSBlocks } from '../../../src/main/folderGrant'
-import { dbPath } from '../../../src/main/paths'
+import { retireScratch } from '../../../src/main/sessionTools/scratch'
+import { dbPath, scratchRoot } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { type SessionsDeps, sessionThread, startSession } from '../../../src/main/sessions'
-import { MAX_LIVE_SIDE_SESSIONS, outcomeText, sessionToolHandlers } from '../../../src/main/sessionTools/tools'
+import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, outcomeText, sessionToolHandlers } from '../../../src/main/sessionTools/tools'
 import { waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { TRANSCRIPT_CHARS, transcriptPage } from '../../../src/main/sessionTools/read'
 import { TurnWaits } from '../../../src/main/sessionTools/waits'
 import type { SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { openDb } from '../../../src/main/store/db'
 import { markContinuedElsewhere, setTrackedRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { appendEvent, deliverySince, finalAnswerSince, getRun, lastMessageSeq } from '../../../src/main/store/runs'
+import { appendEvent, deliverySince, finalAnswerSince, getRun, lastMessageSeq, openDelivery } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { WriterHeldError } from '../../../src/main/providers/types'
+import { delegationRunKey, DELEGATION_KEY, parseDelegation } from '../../../src/shared/delegation'
+import { withoutDelegation } from '../../../src/shared/orbitContext'
+import { setSetting } from '../../../src/main/store/settings'
 import { DEFAULT_MODEL } from '../../../src/shared/models'
 import { runTurnLive } from '../../../src/shared/runs'
 import { sessionLink } from '../../../src/shared/orbitLinks'
@@ -734,5 +738,387 @@ describe('transcriptPage', () => {
   it('says when there is nothing before the given message', () => {
     expect(transcriptPage([item(1, 1)], 1)).toBe('Its transcript has 1 message; there are none before message 1.')
     expect(transcriptPage([])).toBe('Its transcript is empty.')
+  })
+})
+
+describe('automatic model delegation', () => {
+  const sol = { model: 'gpt-6.2-sol', provider: 'codex', role: 'execute', prompt: 'Check this change' }
+  const configure = (over: object = {}) => setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced', ...over }))
+
+  it('gives the selected lead a plan only on the wire, starts standard-speed workers and limits a worker to one correction', async () => {
+    const lead = await session({ delegation: 'economy', fast: true })
+    const prompt = adapters.claude.callsOf('start')[0]!.firstMessage
+    expect(prompt).toContain('economy automatic delegation')
+    expect(prompt).toContain(sol.model)
+    expect(prompt).not.toContain('fable')
+    expect(withoutDelegation(prompt)).toBe('Placeholder parent ask')
+    expect(withoutDelegation(prompt.slice(prompt.indexOf('<orbit_context>')))).toBe('')
+    expect(lead.title).toBe('Placeholder parent ask')
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    expect(child).toMatchObject({ fast: false, effort: 'high', model: sol.model, permissionProfile: lead.permissionProfile })
+    expect(adapters.codex.callsOf('start')[0]!.firstMessage).toContain('Never delegate')
+    await expect(tools.start(child.id, sol)).rejects.toThrow('delegated worker')
+    finish(child, 'ready')
+    const repair = { session: linkOf(child), prompt: 'Fix the failing check.' }
+    await tools.send(lead.id, repair)
+    finish(child, 'corrected')
+    await expect(tools.send(lead.id, repair)).rejects.toThrow('one follow-up')
+    finish(lead, 'done')
+    await sup.continueRun(lead.id, { text: 'Next', images: [] })
+    await expect(tools.send(lead.id, repair)).rejects.toThrow('from this request')
+  })
+
+  it('gives the Balanced lead implementation and review instructions without expanding a read-only assignment', async () => {
+    configure({ roles: { 'gpt-6.2-astra': ['lead'], [sol.model]: ['execute', 'review'] } })
+    const lead = await session({ provider: 'codex', model: 'gpt-6.2-astra' })
+    const plan = adapters.codex.callsOf('start')[0]!.firstMessage
+    expect(plan).toContain('first assignment implementation, tests and fixes')
+    expect(plan).toContain('separate eligible reviewer')
+    expect(plan).toContain('Batch failed checks and confirmed findings into one send_to_session')
+    expect(plan).toContain('Avoid repeating the investigation')
+    await tools.start(lead.id, { ...sol, prompt: 'Read only. Identify the cause.' })
+    const assignment = adapters.codex.callsOf('start').at(-1)!.firstMessage
+    expect(withoutDelegation(assignment)).toBe('Read only. Identify the cause.')
+    expect(assignment).not.toContain('first assignment implementation')
+  })
+
+  it('checks eligibility again at start and follow-up, including route and role', async () => {
+    configure()
+    const lead = await session()
+    deps.providerShown = (provider) => provider !== 'codex'
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('not enabled')
+    delete deps.providerShown
+    await expect(tools.start(lead.id, { ...sol, role: 'review' })).rejects.toThrow('not enabled for review')
+    await expect(tools.start(lead.id, { ...sol, model: 'gpt-6.1-terra' })).rejects.toThrow('not enabled')
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    finish(child, 'ready')
+    configure({ crossProvider: false })
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('not enabled')
+    await expect(tools.send(lead.id, { session: linkOf(child), prompt: 'Again' })).rejects.toThrow('not enabled')
+    await tools.start(lead.id, { model: 'claude-opus-5-5', role: 'review', prompt: 'Review the result' })
+    expect(adapters.claude.callsOf('start').at(-1)!.firstMessage).toContain('independent reviewer')
+    const reviewer = newestRun()
+    finish(reviewer, 'done')
+    await sup.continueRun(reviewer.id, { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+    expect(adapters.claude.callsOf('send').at(-1)!.text).toBe('/compact')
+    configure({ strategy: 'off' })
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('not enabled')
+  })
+
+  it('never lets simultaneous starts bypass the two live and four total limits, resetting on a new request', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    const children = () => db.prepare('SELECT run_id FROM delegation_workers').all().map(row => getRun(db, String(row.run_id))!)
+    const results = await Promise.allSettled([1, 2, 3].map(() => tools.start(lead.id, sol)))
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(2)
+    expect(children()).toHaveLength(2)
+    for (const child of children()) finish(child, 'ready')
+    for (let i = 0; i < 2; i++) {
+      await tools.start(lead.id, sol)
+      finish(newestRun(), 'ready')
+    }
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('Four workers')
+    finish(lead, 'complete')
+    expect(db.prepare('SELECT seq FROM delegation_turns WHERE run_id = ?').get(lead.id)?.seq).toBe(-1)
+    await sup.continueRun(lead.id, { text: 'Next', images: [] })
+    await tools.start(lead.id, sol)
+    expect(children()).toHaveLength(5)
+  })
+
+  it('respects a session override, returning to the default and disabling it on a live session', async () => {
+    configure()
+    const lead = await session({ delegation: 'off' })
+    expect(adapters.claude.callsOf('start')[0]!.firstMessage).toBe('Placeholder parent ask')
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('off')
+    finish(lead, 'done')
+    setSetting(db, delegationRunKey(lead.id), '')
+    await sup.continueRun(lead.id, { text: 'Do more', images: [] })
+    expect(adapters.claude.callsOf('send').at(-1)!.text).toContain('balanced automatic delegation')
+    finish(lead, 'done')
+    setSetting(db, delegationRunKey(lead.id), 'off')
+    await sup.continueRun(lead.id, { text: 'Done', images: [] })
+    expect(adapters.claude.callsOf('send').at(-1)!.text).toContain('delegation is off')
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('off')
+  })
+
+  it('refuses a worker cancelled or stopped before its run is committed', async () => {
+    const lead = await session({ delegation: 'economy' })
+    const controller = new AbortController()
+    adapters.codex.checkModel = async () => controller.abort()
+    await expect(tools.start(lead.id, sol, controller.signal)).rejects.toThrow('no longer working')
+    adapters.codex.checkModel = async () => finish(lead, 'cancelled')
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('no longer working')
+    expect(newestRun().id).toBe(lead.id)
+    expect(adapters.codex.callsOf('start')).toHaveLength(0)
+  })
+
+  it('checks permission again when a failed Claude worker needs a fresh start', async () => {
+    configure()
+    const lead = await session()
+    await tools.start(lead.id, { model: 'claude-sonnet-5-5', role: 'execute', prompt: 'Investigate' })
+    const worker = newestRun()
+    adapters.claude.emit(worker.id, { type: 'run.failed', message: 'no transcript' })
+    adapters.claude.hasRecord = async () => {
+      configure({ strategy: 'off' })
+      return false
+    }
+    await expect(tools.send(lead.id, { session: linkOf(worker), prompt: 'Try again' })).rejects.toThrow('not enabled')
+    expect(adapters.claude.callsOf('start')).toHaveLength(2)
+  })
+
+  it('checks the current provider policy after resuming a worker for correction', async () => {
+    configure()
+    const lead = await session()
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    finish(child, 'done')
+    adapters.codex.beforeResume = () => configure({ crossProvider: false })
+    await expect(tools.send(lead.id, { session: linkOf(child), prompt: 'Private correction' })).rejects.toThrow('not enabled')
+    expect(adapters.codex.callsOf('send')).toHaveLength(0)
+    expect(getRun(db, child.id)?.status).toBe('idle')
+    expect(deliverySince(db, child.id, 0)).toBe('unsent')
+  })
+
+  it('preserves the correction when a fresh launch fails before writing', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    await tools.start(lead.id, { model: 'claude-sonnet-5-5', role: 'execute', prompt: 'Inspect' })
+    const child = newestRun()
+    adapters.claude.emit(child.id, { type: 'run.failed', message: 'no transcript' })
+    adapters.claude.hasRecord = async () => false
+    adapters.claude.startError = new Error('spawn failed')
+    await expect(tools.send(lead.id, { session: linkOf(child), prompt: 'Again' })).rejects.toThrow('spawn failed')
+    adapters.claude.startError = undefined
+    await tools.send(lead.id, { session: linkOf(child), prompt: 'Retry' })
+    expect(withoutDelegation(adapters.claude.callsOf('start').at(-1)!.firstMessage)).toBe('Inspect\n\nRetry')
+    expect(db.prepare('SELECT corrected FROM delegation_workers WHERE run_id = ?').get(child.id)?.corrected).toBe(1)
+  })
+
+  it('checks again inside the provider just before writing a correction', async () => {
+    configure()
+    const lead = await session()
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    finish(child, 'done')
+    const send = adapters.codex.send.bind(adapters.codex)
+    adapters.codex.send = async (...args) => {
+      configure({ crossProvider: false })
+      await send(...args)
+    }
+    await expect(tools.send(lead.id, { session: linkOf(child), prompt: 'Again' })).rejects.toThrow('not enabled')
+    expect(adapters.codex.callsOf('send')).toHaveLength(0)
+    expect(getRun(db, child.id)?.status).toBe('idle')
+    expect(deliverySince(db, child.id, 0)).toBe('unsent')
+    expect(db.prepare('SELECT corrected FROM delegation_workers WHERE run_id = ?').get(child.id)?.corrected).toBe(0)
+  })
+
+  it('reserves a correction before writing, even when the response times out', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    finish(child, 'done')
+    adapters.codex.sendError = new Error('timeout')
+    const args = { session: linkOf(child), prompt: 'Again' }
+    await expect(tools.send(lead.id, args)).rejects.toThrow('timeout')
+    await expect(tools.send(lead.id, args)).rejects.toThrow('one follow-up')
+  })
+
+  it('keeps separate Claude follow-ups in order with one budget per request', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    const seq = () => Number(db.prepare('SELECT seq FROM delegation_turns WHERE run_id = ?').get(lead.id)?.seq)
+    let previous = seq()
+    for (const text of ['One', 'Two']) await sup.continueRun(lead.id, { text, images: [] })
+    expect(seq()).toBe(previous)
+    expect(adapters.claude.callsOf('send')).toHaveLength(0)
+    for (const text of ['One', 'Two']) {
+      finish(lead, 'done')
+      await vi.waitFor(() => expect(adapters.claude.callsOf('send').at(-1)?.text).toContain(text))
+      expect(seq()).toBeGreaterThan(previous)
+      previous = seq()
+    }
+  })
+
+  it('keeps Codex skill input eligible for delegation', async () => {
+    const lead = await session({ provider: 'codex', model: 'gpt-6.2-astra', delegation: 'balanced' })
+    finish(lead, 'ready')
+    await sup.continueRun(lead.id, { text: '/feature task', images: [], command: { name: 'feature', args: 'task' } })
+    expect(adapters.codex.callsOf('send').at(-1)?.text).toContain('balanced automatic delegation')
+  })
+
+  it('keeps delegation out of outside sessions and refuses a disconnected router', async () => {
+    configure({ roles: { 'claude-opus-5-5': ['lead'], 'openrouter/auto': ['execute'] } })
+    const lead = await session()
+    expect(adapters.claude.callsOf('start')[0]!.firstMessage).not.toContain('openrouter/auto')
+    await expect(tools.start(lead.id, { ...sol, model: 'openrouter/auto' })).rejects.toThrow('not enabled')
+    finish(lead, 'done')
+    db.prepare("UPDATE runs SET origin='external' WHERE id=?").run(lead.id)
+    await sup.continueRun(lead.id, { text: 'Continue', images: [] })
+    expect(adapters.claude.callsOf('send').at(-1)!.text).not.toContain('enabled balanced')
+  })
+})
+
+describe('Scratch file handoffs', () => {
+  const scratch = { workspace: 'scratch', prompt: 'Make a site' }
+  const returned = (text: string) => {
+    const line = text.split('\n').find((line) => line.endsWith('/output/index.html'))
+    expect(line).toBeDefined()
+    return line!
+  }
+
+  it.each([
+    ['claude', 'codex'], ['codex', 'claude'], ['gemini', 'codex'], ['codex', 'gemini'],
+    ['claude', 'gemini'], ['gemini', 'claude'],
+  ] as const)('%s to %s and back, with a revision and a resumed wait', async (from, provider) => {
+    const parent = await session({ provider: from, model: DEFAULT_MODEL[from].model })
+    writeFileSync(join(folder, 'guide.md'), 'first')
+    const call = tools.start(parent.id, { ...scratch, provider, inputs: ['guide.md'], wait: true })
+    await blocked()
+    const child = newestRun()
+    expect(child.folder).toMatch(/^\//)
+    expect(child.folder.startsWith(realpathSync(scratchRoot()) + '/scratch-')).toBe(true)
+    expect(child.permissionProfile).toBe('auto')
+    expect(child.extraFolders).toEqual([])
+    writeFileSync(join(folder, 'guide.md'), 'second')
+    expect(readFileSync(join(child.folder, 'inputs/guide.md'), 'utf8')).toBe('first')
+    expect(readdirSync(folder)).toEqual(['guide.md'])
+    const site = join(child.folder, 'output/index.html')
+    writeFileSync(site, 'version 1')
+    mkdirSync(join(child.folder, 'output/css'))
+    writeFileSync(join(child.folder, 'output/css/site.css'), 'styles')
+    finish(child, 'See my site')
+    const first = returned(await call)
+    expect(first.startsWith(child.folder)).toBe(false)
+    expect(readFileSync(join(first, '../css/site.css'), 'utf8')).toBe('styles')
+    const target = { session: linkOf(child) }
+    const again = sessionToolHandlers(deps, async () => {}, waits)
+    expect(returned(await again.wait(parent.id, target))).toBe(first)
+    await again.send(parent.id, { ...target, prompt: 'Revise', inputs: ['guide.md'] })
+    const batch = readdirSync(child.folder).find((name) => name.startsWith('inputs-'))!
+    expect(readFileSync(join(child.folder, batch, 'guide.md'), 'utf8')).toBe('second')
+    writeFileSync(site, 'version 2')
+    finish(child, 'Revised')
+    const second = returned(await again.list(parent.id))
+    expect(readFileSync(second, 'utf8')).toBe('version 2')
+    expect(readFileSync(first, 'utf8')).toBe('version 1')
+    expect(returned(await again.wait(parent.id, target))).toBe(second)
+  })
+
+  it('isolates concurrent starts, refuses an upward send and detects replacement before a revision', async () => {
+    const parent = await session()
+    await Promise.all([1, 2].map(() => tools.start(parent.id, { ...scratch, provider: 'codex' })))
+    const child = newestRun()
+    expect(new Set(db.prepare('SELECT folder FROM side_workspaces').all().map((w) => w.folder)).size).toBe(2)
+    await expect(tools.send(child.id, { session: linkOf(parent), prompt: 'Go' })).rejects.toThrow(/further than/)
+    finish(child, 'Ok')
+    renameSync(child.folder, child.folder + '-old')
+    symlinkSync(folder, child.folder)
+    await expect(tools.send(parent.id, { session: linkOf(child), prompt: 'Again' })).rejects.toThrow(/replaced/)
+    expect(await tools.wait(parent.id, { session: linkOf(child) })).toContain('could not collect')
+  })
+
+  it('never lets an agent select an arbitrary path or leave a failed input batch behind', async () => {
+    const parent = await session()
+    for (const args of [{ folder }, { workspace: 'other' }, { workspace: 'project', inputs: [] }, { inputs: ['../escape'] }]) {
+      await expect(tools.start(parent.id, { ...scratch, ...args })).rejects.toThrow()
+    }
+    expect(newestRun().id).toBe(parent.id)
+    expect(readdirSync(scratchRoot())).toEqual([])
+  })
+
+  it('keeps revision files out of a held session, including a refusal at dispatch', async () => {
+    const parent = await session()
+    await tools.start(parent.id, { ...scratch, provider: 'codex' })
+    const child = newestRun()
+    finish(child, 'Draft')
+    writeFileSync(join(folder, 'changes'), 'new')
+    const args = { session: linkOf(child), prompt: 'Revise', inputs: ['changes'] }
+    const held = handlersWith({ appHolds: (ref) => ref === child.nativeRef })
+    await expect(held.send(parent.id, args)).rejects.toThrow(/cannot take a message/)
+    expect(readdirSync(child.folder)).toEqual(['output'])
+    vi.spyOn(adapters.codex, 'send').mockImplementationOnce(async (_run, message) => {
+      message.beforeWrite?.()
+      expect(readdirSync(child.folder)).toEqual(['output'])
+      throw new WriterHeldError('held')
+    })
+    await expect(tools.send(parent.id, args)).rejects.toThrow(/cannot take a message/)
+    expect(openDelivery(db, child.id)?.event.resend).toBe('none')
+    expect(readdirSync(child.folder)).toEqual(['output'])
+    expect(readdirSync(scratchRoot())).toHaveLength(1)
+  })
+
+  it('omits an older set of files when a newer reply arrived during collection', async () => {
+    const parent = await session()
+    await tools.start(parent.id, scratch)
+    const child = newestRun()
+    finish(child, 'Draft')
+    const earlier = new Map([[child.id, { seq: lastMessageSeq(db, child.id)!, text: 'old results' }]])
+    await tools.send(parent.id, { session: linkOf(child), prompt: 'Revise' })
+    finish(child, 'New answer')
+    const list = listSideSessions(db, parent.id, undefined, earlier)
+    expect(list).toContain('New answer')
+    expect(list).not.toContain('old results')
+  })
+
+  it('never pairs new files with an older answer on a file-only turn', async () => {
+    const parent = await session()
+    await tools.start(parent.id, scratch)
+    const child = newestRun()
+    finish(child, 'Draft from before')
+    await tools.send(parent.id, { session: linkOf(child), prompt: 'Revise' })
+    writeFileSync(join(child.folder, 'output/index.html'), 'current')
+    adapterOf(child).emit(child.id, { type: 'turn.completed' })
+    const list = await tools.list(parent.id)
+    expect(list).not.toContain('Draft from before')
+    expect(readFileSync(returned(list), 'utf8')).toBe('current')
+  })
+
+  it('preserves a workspace reused through a project symlink', async () => {
+    const parent = await session()
+    await tools.start(parent.id, scratch)
+    const child = newestRun()
+    finish(child, 'Done')
+    await tools.list(parent.id)
+    const alias = join(folder, 'alias')
+    symlinkSync(join(child.folder, 'output'), alias)
+    await session({ folder: alias })
+    db.prepare('UPDATE runs SET done_at = 1 WHERE id = ?').run(child.id)
+    await retireScratch(db, Date.now() + 1000, () => false)
+    expect(existsSync(alias)).toBe(true)
+  })
+
+  it('retires a failed launch with no provider session after it is marked done', async () => {
+    const parent = await session()
+    adapters.codex.startError = new Error('CLI unavailable')
+    await expect(tools.start(parent.id, { ...scratch, provider: 'codex' })).rejects.toThrow(/CLI unavailable/)
+    const child = newestRun()
+    expect(child.nativeRef).toBeNull()
+    db.prepare('UPDATE runs SET done_at = 1 WHERE id = ?').run(child.id)
+    await retireScratch(db, Date.now() + 1000, () => false)
+    expect(existsSync(child.folder)).toBe(false)
+  })
+
+  it('keeps active, uncollected and ordinary work, then retires collected work without breaking its returned files', async () => {
+    const parent = await session()
+    await tools.start(parent.id, scratch)
+    const child = newestRun()
+    const sweep = () => retireScratch(db, Date.now() + 1000, () => false)
+    writeFileSync(join(child.folder, 'output/index.html'), 'kept')
+    finish(child, 'Finished')
+    await sweep()
+    expect(existsSync(child.folder)).toBe(true)
+    db.prepare('UPDATE runs SET done_at = 1 WHERE id = ?').run(child.id)
+    await sweep()
+    expect(existsSync(child.folder)).toBe(true)
+    const file = returned(await tools.list(parent.id))
+    const extras = db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?')
+    extras.run(JSON.stringify([join(child.folder, 'output')]), parent.id)
+    await sweep()
+    expect(existsSync(child.folder)).toBe(true)
+    extras.run('[]', parent.id)
+    await sweep()
+    expect(existsSync(child.folder)).toBe(false)
+    expect(existsSync(folder)).toBe(true)
+    expect(readFileSync(file, 'utf8')).toBe('kept')
+    expect(returned(await tools.list(parent.id))).toBe(file)
   })
 })

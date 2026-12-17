@@ -84,12 +84,12 @@ export function commitOf(name, cwd) {
 
 /**
  * Every release up to `end` (a commit), oldest first: { tag, version, date, notes, previousTag }. The releases before it
- * are the version tags in `end`'s history that are in `released` (a Map of tag name to the day GitHub published it,
+ * are the version tags in `end`'s history that are in `released` (a Map of tag name to the time GitHub published it,
  * publishedReleases; any version tag when null) and, when `tag` is a version, below it; the last entry is `tag` itself
  * (`version` at `end`, which may have no tag yet). Each release's commits are git's `previous..tag`: those in its
  * history and not in an earlier release's, so a tag with no release has its changes in the next. A published release is
- * dated by the day GitHub published it, the date its GitHub Release shows, fixed once published; the one being built by
- * `date` (its build day); either is null when not known. Notes follow `rewrites`. One git log reads the whole history;
+ * dated by the time GitHub published it, the date its GitHub Release shows, fixed once published; the one being built by
+ * `date` (its build time); either is null when not known. Notes follow `rewrites`. One git log reads the whole history;
  * `notes` may be empty, which each output says as NO_NOTES.
  */
 export function releaseEntries({ end, tag, version, released, date = null, rewrites = loadRewrites(), cwd }) {

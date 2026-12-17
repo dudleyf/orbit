@@ -10,7 +10,7 @@
  * Fresh temp folders, the temp data root (tests/live/setup.ts), the cheapest models. Only approvals of Orbit's own
  * tools are allowed; any other request is declined and fails the test.
  */
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -70,7 +70,10 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       fakes[provider].emit(runId, { type: 'turn.completed' })
     }
     /** The parent CLI is blocked in one of Orbit's waits. */
-    const blocked = () => vi.waitFor(() => expect(waits.size).toBe(1), { timeout: 200_000, interval: 250 })
+    const blocked = async (caller: string, previous = 0) => {
+      await vi.waitFor(() => expect(waits.size === 1 || seen.turnsEnded(caller) > previous).toBe(true), { timeout: 200_000, interval: 250 })
+      expect(waits.size, seen.failures(caller).at(-1) ?? seen.finals(caller).at(-1)).toBe(1)
+    }
     return { db, waits, deps, fakes, seen, child, finish, blocked, close: () => (waits.close(), db.close()) }
   }
 
@@ -98,8 +101,23 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     return { turnsEnded, finals, tools, failures, unexpected }
   }
 
+  const project = () => {
+    const folder = temp()
+    writeFileSync(join(folder, 'guide.txt'), 'sample')
+    return folder
+  }
+  function deliver(db: ReturnType<typeof openDb>, childId: string) {
+    const folder = getRun(db, childId)!.folder
+    expect(readFileSync(join(folder, 'inputs/guide.txt'), 'utf8')).toBe('sample')
+    writeFileSync(join(folder, 'output/site.html'), 'sample result')
+  }
+  function verifyResult(db: ReturnType<typeof openDb>, childId: string) {
+    const result = db.prepare('SELECT folder FROM side_results WHERE run_id = ?').get(childId)
+    expect(readFileSync(join(String(result?.folder), 'output/site.html'), 'utf8')).toBe('sample result')
+  }
+
   const startWaiting = (provider: CliProvider, mark: string) =>
-    `Call the start_side_session tool from the orbit MCP server exactly once, with provider "${provider}", wait set to true, ` +
+    `Call the start_side_session tool from the orbit MCP server exactly once, with provider "${provider}", workspace "scratch", inputs ["guide.txt"], wait set to true, ` +
     `and the prompt "${mark}". It returns the side session's reply. Then reply with that reply's last line, word for word, and nothing else.`
 
   it('claude waits on a side session it starts, then sends it a follow-up and waits again (the loop)', { timeout: 480_000 }, async () => {
@@ -108,26 +126,31 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     const runs: string[] = []
     try {
       const parent = await startSession(o.deps, {
-        provider: 'claude', model: 'claude-haiku-5-5', effort: null, fast: false, folder: temp(), permissionProfile: 'auto', images: [],
+        provider: 'claude', model: 'claude-haiku-5-5', effort: null, fast: false, folder: project(), permissionProfile: 'auto', images: [],
         text: startWaiting('codex', 'Write the proposal'),
       })
       runs.push(parent.id)
       // The real CLI is blocked in the call: Orbit holds its wait, and the parent still reads as working.
-      await o.blocked()
+      await o.blocked(parent.id)
       const child = o.child(parent.id)!
       expect(getRun(o.db, parent.id)!.status).toBe('running')
       expect(getRun(o.db, child.id)!.provider).toBe('codex')
+      deliver(o.db, child.id)
       o.finish('codex', child.id, 'PROPOSAL-4412')
       await vi.waitFor(() => expect(o.seen.turnsEnded(parent.id)).toBe(1), { timeout: 200_000, interval: 500 })
+      verifyResult(o.db, child.id)
       console.log('live claude start+wait:', o.seen.tools(parent.id).join(', '), '->', o.seen.finals(parent.id).at(-1))
       expect(o.seen.finals(parent.id).at(-1)).toContain('PROPOSAL-4412')
 
       const link = `orbit://session/codex/${getRun(o.db, child.id)!.nativeRef}`
       await o.deps.supervisor.continueRun(parent.id, {
-        text: `Call the send_to_session tool from the orbit MCP server exactly once, with session "${link}", prompt "Revise it", and wait set to true. Then reply with its reply's last line, word for word, and nothing else.`,
+        text: `Call the send_to_session tool from the orbit MCP server exactly once, with session "${link}", prompt "Revise it", inputs ["guide.txt"], and wait set to true. Then reply with its reply's last line, word for word, and nothing else.`,
         images: [],
       })
-      await o.blocked()
+      await o.blocked(parent.id, 1)
+      const workspace = getRun(o.db, child.id)!.folder
+      const inputs = readdirSync(workspace).find((name) => name.startsWith('inputs-'))
+      expect(readFileSync(join(workspace, inputs!, 'guide.txt'), 'utf8')).toBe('sample')
       o.finish('codex', child.id, 'REVISION-9031')
       await vi.waitFor(() => expect(o.seen.turnsEnded(parent.id)).toBe(2), { timeout: 200_000, interval: 500 })
       console.log('live claude send+wait:', o.seen.tools(parent.id).join(', '), '->', o.seen.finals(parent.id).at(-1))
@@ -164,7 +187,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
           '"Which color?", and wait set to true. Then reply with its reply\'s last line, word for word, and nothing else.',
       })
       runs.push(child.id)
-      await o.blocked()
+      await o.blocked(child.id)
       const sent = o.fakes.codex.callsOf('send').at(-1) as { runId: string; text: string } | undefined
       expect(sent?.runId).toBe(parent.id)
       expect(sent?.text).toMatch(/^From your side session ".+" \(orbit:\/\/session\/claude\/.+\), not from the user:\n\nWhich color\?$/)
@@ -191,13 +214,16 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       // The cheapest model Orbit's catalog also knows (startSession takes only those).
       const model = models.data.find((m) => !m.hidden && /affordable/i.test(m.description) && findModel(m.id)?.provider === 'codex')?.id ?? DEFAULT_MODEL.codex.model
       const parent = await startSession(o.deps, {
-        provider: 'codex', model, effort: null, fast: false, folder: temp(), permissionProfile: 'auto', images: [],
+        provider: 'codex', model, effort: null, fast: false, folder: project(), permissionProfile: 'auto', images: [],
         text: startWaiting('claude', 'Review the site'),
       })
       thread = getRun(o.db, parent.id)!.nativeRef
-      await o.blocked()
-      o.finish('claude', o.child(parent.id)!.id, 'REVIEW-2207')
+      await o.blocked(parent.id)
+      const child = o.child(parent.id)!
+      deliver(o.db, child.id)
+      o.finish('claude', child.id, 'REVIEW-2207')
       await vi.waitFor(() => expect(o.seen.turnsEnded(parent.id)).toBe(1), { timeout: 200_000, interval: 500 })
+      verifyResult(o.db, child.id)
       console.log('live codex start+wait:', o.seen.tools(parent.id).join(', '), '->', o.seen.finals(parent.id).at(-1))
       expect(o.seen.finals(parent.id).at(-1)).toContain('REVIEW-2207')
       expect(o.seen.failures(parent.id)).toEqual([])
@@ -219,20 +245,22 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     const runs: string[] = []
     try {
       const parent = await startSession(o.deps, {
-        provider: 'gemini', model: DEFAULT_MODEL.gemini.model, effort: null, fast: false, folder: temp(), permissionProfile: 'auto', images: [],
+        provider: 'gemini', model: DEFAULT_MODEL.gemini.model, effort: null, fast: false, folder: project(), permissionProfile: 'auto', images: [],
         text:
-          'Call the start_side_session tool from the orbit MCP server with provider "claude", wait set to true, and the prompt "Build it". ' +
+          'Call the start_side_session tool from the orbit MCP server with provider "claude", workspace "scratch", inputs ["guide.txt"], wait set to true, and the prompt "Build it". ' +
           'If its answer says the side session is still working, call the wait_for_session tool with the link it gave, as many times as it takes, ' +
           'until an answer has the side session\'s reply. Then reply with that reply\'s last line, word for word, and nothing else.',
       })
       runs.push(parent.id)
-      await o.blocked()
+      await o.blocked(parent.id)
       const child = o.child(parent.id)!
       // The side session stays at work past the first call's budget: the parent's next call is a wait_for_session.
       await vi.waitFor(() => expect(o.seen.tools(parent.id).filter((t) => t === 'mcp_orbit_wait_for_session')).toHaveLength(1), { timeout: 300_000, interval: 1000 })
-      await o.blocked()
+      await o.blocked(parent.id)
+      deliver(o.db, child.id)
       o.finish('claude', child.id, 'SITE-5530')
       await vi.waitFor(() => expect(o.seen.turnsEnded(parent.id)).toBe(1), { timeout: 200_000, interval: 500 })
+      verifyResult(o.db, child.id)
       console.log('live agy budget:', o.seen.tools(parent.id).join(', '), '->', o.seen.finals(parent.id).at(-1))
       expect(o.seen.finals(parent.id).at(-1)).toContain('SITE-5530')
       // No call was cut off by agy: the first ended with Orbit's "still working", never agy's timeout.

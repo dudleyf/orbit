@@ -196,6 +196,8 @@ const answer = (method, params, ws) => {
       if (!scripted) return undefined
       if (scripted.turnError) return new RpcError(scripted.turnError)
       return { turn: { id: `turn-${log.length}`, items: [], status: 'inProgress', error: null } }
+    case 'thread/compact/start':
+      return scripted ? {} : undefined
     case 'thread/goal/set':
       // A goal Codex takes but starts no turn for (its budget is spent), as a real one can answer.
       if (!scripted) return undefined

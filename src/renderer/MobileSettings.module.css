@@ -1,0 +1,71 @@
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--padding-lg);
+  padding: var(--padding-xl);
+  background: color-mix(in srgb, var(--fg-accent-blue) 6%, var(--bg-base));
+  border: var(--border-width-thin) solid color-mix(in srgb, var(--fg-accent-blue) 25%, var(--border-primary));
+  border-radius: var(--border-radius-sm);
+}
+
+.devices,
+.note,
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+}
+
+.devices {
+  gap: 3px;
+  color: var(--fg-accent-blue);
+}
+
+.devices[data-paired] {
+  color: var(--fg-system-success);
+}
+
+.devices span {
+  width: 18px;
+  border-top: 2px dotted currentColor;
+}
+
+.status {
+  display: grid;
+  gap: var(--gap-xs);
+  flex: 1 1 220px;
+}
+
+.steps {
+  display: grid;
+  gap: var(--padding-lg);
+  margin: 0;
+  padding: var(--padding-sm) 0;
+  counter-reset: step;
+}
+
+.steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: 50%;
+  color: var(--fg-primary);
+  font-size: var(--type-body-sm-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.note {
+  padding-top: var(--padding-lg);
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  color: var(--fg-secondary);
+}
+
+.note svg {
+  flex: none;
+}

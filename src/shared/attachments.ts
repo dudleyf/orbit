@@ -66,6 +66,8 @@ export class AttachmentContentError extends Error {}
 
 /** A message to an agent once main has saved its attachments: what every send path carries. */
 export interface UserMessage {
+  /** Set only by the shift runner for its one check repair. Never inferred from prompt text. */
+  shiftRepair?: true
   text: string
   /** The attached files, images and other files alike (the field keeps the name recorded messages already use). */
   images: StoredAttachment[]

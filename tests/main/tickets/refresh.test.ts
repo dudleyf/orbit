@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { ConnectorsUnavailableError, type Housekeeper, type HousekeepingResult } from '../../../src/main/housekeeping/types'
 import { TICKETS_PER_REFRESH, TICKET_REFRESH_MS, TicketRefresher, type TicketRefresherDeps } from '../../../src/main/tickets/refresh'
 
+const lookups = (ids: string[]) => ids.map((id) => ({ id, uuid: null }))
+
 type Tickets = { id: string; status: string; statusType: string }[]
 
 function fakeHousekeeper(reply: () => Promise<Tickets>) {
@@ -19,7 +21,7 @@ function setup(opts: { ids?: string[]; reply?: () => Promise<Tickets>; off?: boo
   const apply = vi.fn((_asked: string[], _states: unknown, _at: number) => opts.changed ?? true)
   const onChange = vi.fn()
   const log = vi.fn()
-  const deps: TicketRefresherDeps = { openIds, apply, log, now: () => 1_000 }
+  const deps: TicketRefresherDeps = { openTickets: (limit) => lookups(openIds(limit)), apply, log, now: () => 1_000 }
   const refresher = new TicketRefresher(() => (opts.off ? null : hk), onChange, deps)
   return { refresher, run, dispose, openIds, apply, onChange, log }
 }
@@ -104,7 +106,7 @@ describe('TicketRefresher', () => {
     let release!: (t: Tickets) => void
     const { hk } = fakeHousekeeper(() => new Promise<Tickets>((r) => (release = r)))
     const apply = vi.fn((_asked: string[], _states: unknown, _at: number) => true)
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openIds: () => ['INT-1'], apply, now: () => clock })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['INT-1']), apply, now: () => clock })
     const pending = refresher.refreshNow()
     await vi.waitFor(() => expect(release).toBeTypeOf('function'))
     clock = 9_000
@@ -120,7 +122,7 @@ describe('TicketRefresher', () => {
     const limit = async <T,>(fn: () => Promise<T>): Promise<T> => (await slot, fn())
     const { hk, run } = fakeHousekeeper(async () => [])
     const apply = vi.fn(() => true)
-    const refresher = new TicketRefresher(() => (on ? hk : null), vi.fn(), { openIds: () => ['INT-1'], apply, limit })
+    const refresher = new TicketRefresher(() => (on ? hk : null), vi.fn(), { openTickets: () => lookups(['INT-1']), apply, limit })
     const pending = refresher.refreshNow()
     on = false
     openSlot()
@@ -134,7 +136,7 @@ describe('TicketRefresher', () => {
     const slot = new Promise<void>((r) => (openSlot = r))
     const limit = async <T,>(fn: () => Promise<T>): Promise<T> => (await slot, fn())
     const { hk, run } = fakeHousekeeper(async () => [])
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openIds: () => ['INT-1'], apply: vi.fn(() => true), limit })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['INT-1']), apply: vi.fn(() => true), limit })
     const pending = refresher.refreshNow()
     refresher.dispose()
     openSlot()
@@ -188,7 +190,7 @@ describe('TicketRefresher', () => {
       for (const id of ids) stamped.set(id, at)
       return false
     }
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openIds: (l) => openIds(Math.min(l, 2)), apply, log: vi.fn(), now: () => clock })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: (l) => lookups(openIds(Math.min(l, 2))), apply, log: vi.fn(), now: () => clock })
     await refresher.refreshNow()
     clock = 2_000
     await refresher.refreshNow()
@@ -219,7 +221,7 @@ describe('TicketRefresher', () => {
     let slots = 0
     const limit = <T,>(fn: () => Promise<T>): Promise<T> => (slots++, fn())
     const { hk, run } = fakeHousekeeper(async () => [])
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openIds: () => ['INT-1'], apply: vi.fn(() => false), limit })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['INT-1']), apply: vi.fn(() => false), limit })
     await refresher.refreshNow()
     expect(slots).toBe(1)
     expect(run).toHaveBeenCalledTimes(1)
@@ -236,7 +238,7 @@ describe('TicketRefresher', () => {
     const clearIntervalFn = vi.fn()
     const { hk, run } = fakeHousekeeper(async () => [])
     const refresher = new TicketRefresher(() => hk, vi.fn(), {
-      openIds: () => ['INT-1'],
+      openTickets: () => lookups(['INT-1']),
       apply: vi.fn(() => false),
       setInterval: setIntervalFn,
       clearInterval: clearIntervalFn,
@@ -257,7 +259,7 @@ describe('TicketRefresher', () => {
     const log = vi.fn()
     const { hk } = fakeHousekeeper(async () => [{ id: 'INT-1', status: 'Done', statusType: 'completed' }])
     const refresher = new TicketRefresher(() => hk, vi.fn(), {
-      openIds: () => ['INT-1'],
+      openTickets: () => lookups(['INT-1']),
       apply: () => {
         throw new Error('database is locked')
       },

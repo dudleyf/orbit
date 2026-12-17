@@ -15,7 +15,6 @@ import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { AgentsProvider } from '../../src/renderer/state/useAgents'
 import { DotProvider } from '../../src/renderer/state/useDot'
-import { WeekHoursProvider } from '../../src/renderer/usage/useWeekHours'
 import { DOT_PREVIEWS } from '../../src/renderer/fixtures/orbit.fixture'
 import { dotDisplayName } from '../../src/shared/dot'
 import { everyAgent } from '../../src/shared/agents'
@@ -73,6 +72,34 @@ describe('SessionComposer', () => {
       }),
     )
     await waitFor(() => expect(box()).toHaveValue(''))
+  })
+
+  it('keeps the latest edit on Home and sends it immediately from the button', async () => {
+    const draft = newDraft()
+    const mode = startMode()
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    type('First')
+    type('First draft')
+    type('First revised draft')
+    expect(draft.text).toBe('First revised draft')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: 'First revised draft' })))
+  })
+
+  it('keeps edits made while a shell command is starting', async () => {
+    let finish!: () => void
+    const onShell = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    render(<SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: null, onReply: vi.fn(), onShell }} />)
+    type('!git')
+    type('!git status')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onShell).toHaveBeenCalledWith('git status')
+    type('next message')
+    await act(async () => finish())
+    expect(box()).toHaveValue('next message')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(onShell).toHaveBeenCalledTimes(1)
   })
 
   it('IME composition never sends', () => {
@@ -178,9 +205,19 @@ describe('SessionComposer', () => {
     expect(await screen.findByRole('button', { name: 'Folder: picked' })).toBeInTheDocument()
     expect(mode.chooseFolder).toHaveBeenCalled()
     // Full access.
-    fireEvent.click(screen.getByRole('button', { name: 'Permissions: Auto' }))
-    fireEvent.click(within(screen.getByRole('menu', { name: 'Permissions' })).getByRole('menuitem', { name: 'Full access' }))
-    expect(screen.getByRole('button', { name: 'Permissions: Full access' })).toBeInTheDocument()
+    const auto = screen.getByRole('button', { name: 'Permissions: Auto' })
+    expect(auto).toHaveTextContent(/^$/)
+    const shield = auto.querySelector('svg')?.outerHTML
+    expect(shield).toBeDefined()
+    fireEvent.click(auto)
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Permissions' })).getByRole('menuitemradio', { name: 'Full access' }))
+    const full = screen.getByRole('button', { name: 'Permissions: Full access' })
+    expect(full).toHaveTextContent(/^$/)
+    expect(full.querySelector('svg')).toBeInTheDocument()
+    expect(full.querySelector('svg')?.outerHTML).not.toBe(shield)
+    fireEvent.click(full)
+    expect(screen.getByRole('menuitemradio', { name: 'Full access' })).toBeChecked()
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Permissions' }), { key: 'Escape' })
 
     type('Ship it')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -227,7 +264,7 @@ describe('SessionComposer', () => {
     render(<SessionComposer mode={startMode({ settings })} />)
     await screen.findByRole('button', { name: 'Folder: vale' })
     fireEvent.click(screen.getByRole('button', { name: 'Permissions: Auto' }))
-    fireEvent.click(within(screen.getByRole('menu', { name: 'Permissions' })).getByRole('menuitem', { name: 'Full access' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Permissions' })).getByRole('menuitemradio', { name: 'Full access' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: Disk full')
     expect(screen.getByRole('button', { name: 'Permissions: Auto' })).toBeInTheDocument()
   })
@@ -948,6 +985,14 @@ describe("/goal is the agent's own command, never Orbit's", () => {
 })
 
 describe("SessionComposer's extra folders", () => {
+  function expectFileMenu() {
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.getByRole('menuitem', { name: 'Attach files' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Paste last screenshot' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Add folder' })).not.toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Add' }), { key: 'Escape' })
+  }
+
   /** The `+` menu's folder rows: open the menu, then Add folder. */
   const openFolderRows = async () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }))
@@ -989,7 +1034,7 @@ describe("SessionComposer's extra folders", () => {
     render(<SessionComposer mode={startMode()} />)
     await screen.findByRole('button', { name: 'Folder: vale' })
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-    expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder'])
+    expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder', 'Paste last screenshot'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     const rows = screen.getByRole('menu', { name: 'Add folder' })
     // The main folder is not offered: it is already the session's.
@@ -1146,8 +1191,7 @@ describe("SessionComposer's extra folders", () => {
     const dot = dotDisplayName(DOT_PREVIEWS.ready!)
     await pick(dot)
     expect(chips()).toEqual([])
-    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
+    expectFileMenu()
     await pick('Opus 5.5')
     expect(chips().map((c) => c.textContent)).toEqual(['notes'])
     await pick(dot)
@@ -1271,7 +1315,7 @@ describe("SessionComposer's extra folders", () => {
     })
     const editFolders = edit({ recent: folders })
     const { rerender } = render(<SessionComposer mode={reply({ editFolders: undefined })} />)
-    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+    expectFileMenu()
     rerender(<SessionComposer mode={reply({ editFolders })} />)
     // Nothing is read until Chad looks for a folder.
     await act(async () => undefined)
@@ -1397,12 +1441,10 @@ describe("SessionComposer's extra folders", () => {
 
   it('the dot, and a session Orbit cannot set folders on, offer no Add folder: + attaches files', () => {
     const { unmount } = render(<SessionComposer mode={reply({ provider: 'dot', model: null, folder: null })} />)
-    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+    expectFileMenu()
     unmount()
     render(<SessionComposer mode={reply({ editFolders: undefined })} />)
-    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+    expectFileMenu()
   })
 })
 
@@ -1523,7 +1565,7 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     const { rerender } = render(<SessionComposer mode={mode} />)
     expect(chips()).toEqual(['site'])
     fireEvent.click(screen.getByRole('button', { name: 'Add (Tell Tasks)' }))
-    expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder'])
+    expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder', 'Paste last screenshot'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     // Tasks has no main folder: every recent one not added yet is offered.
     await waitFor(() =>
@@ -1559,7 +1601,7 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     expect(onSetExtraFolders).not.toHaveBeenCalled()
     // Read: the row turns on where it is (the menu stays open on it).
     rerender(<SessionComposer mode={tell({ extraFolders: ['/Users/me/site'], onSetExtraFolders })} />)
-    expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder'])
+    expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder', 'Paste last screenshot'])
     // The recent folders, read when the menu opened, are in by now.
     await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Add folder' })).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
@@ -1576,23 +1618,6 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Choose folder…' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Extra folder ~/.ssh is a protected folder')
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-  })
-
-  it("shows no week's ratio, which a reply's box beside it does", async () => {
-    const bridge = createFixtureBridge({ hours: { weekStart: Date.now() - 3_600_000, agentMs: 1, humanMs: 1, ratio: 1, previousRatio: null } })
-    render(
-      <WeekHoursProvider bridge={bridge}>
-        <div aria-label="Reply box" role="region">
-          <SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: '/w', onReply: async () => {} }} />
-        </div>
-        <div aria-label="Tell box" role="region">
-          <SessionComposer mode={tell()} />
-        </div>
-      </WeekHoursProvider>,
-    )
-    // The reply's ratio shows once the week's hours are in, so the tell box has had them too.
-    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Reply box' })).getByRole('group', { name: /hours/ })).toBeInTheDocument())
-    expect(within(screen.getByRole('region', { name: 'Tell box' })).queryByRole('group', { name: /hours/ })).not.toBeInTheDocument()
   })
 })
 

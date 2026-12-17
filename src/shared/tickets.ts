@@ -50,6 +50,8 @@ export const ticketDone = (t: Pick<LinearTicket, 'statusType'>): boolean => t.st
 /** A ticket as one result line showed it. */
 export interface Found {
   ticket: LinearTicket
+  /** Linear's stable issue id, when the result included one. */
+  uuid?: string
   /** The result line's time (epoch ms); null when the line had none. A state without Linear's updatedAt holds from it. */
   at: number | null
   /** When Linear created the issue (epoch ms), else the result line's time; null when neither is known. */
@@ -65,6 +67,15 @@ export interface TicketFinds {
 /** A ticket's state as the refresh lookup reads it. */
 export interface TicketState {
   id: string
-  status: string
-  statusType: TicketStateType
+  status: string | null
+  statusType: TicketStateType | null
+  /** Lookup key confirmed by the connector when the issue now has a different key. */
+  previousId?: string
+  uuid?: string
+  url?: string
+}
+
+export interface TicketLookup {
+  id: string
+  uuid: string | null
 }

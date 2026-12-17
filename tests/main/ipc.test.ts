@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ThreadUpdate } from '../../src/shared/threadUpdates'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import { SITE_GROUP_MAX, SITE_KEY_MAX } from '../../src/shared/siteGroups'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
@@ -29,11 +30,11 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, fn: Handler) => handlers.set(channel, fn) },
   BrowserWindow: { getAllWindows: vi.fn(() => []), fromWebContents: vi.fn(() => null) },
   shell: { openExternal: vi.fn(), showItemInFolder: vi.fn() },
-  dialog: { showOpenDialog: vi.fn() },
+  dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
+const { broadcast, forgetThreadUpdates, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
@@ -491,6 +492,45 @@ describe('registerIpc before the launch check finishes', () => {
     expect(reader.catalog).toHaveBeenCalledTimes(1)
   })
 
+  it('saves from a known session and exports only the reviewed definition, even with housekeeping off', async () => {
+    const { dialog } = await import('electron')
+    const { createRun } = await import('../../src/main/store/runs')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const { REVIEWER } = await import('../../src/shared/portableAgents')
+    const { name, instructions, examples } = REVIEWER
+    const session = createRun(db, { instruction: 'private chat', provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: '' })
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, supervisor(), NO_JOBS, {
+      agents: AGENTS, ready: Promise.resolve(),
+      sessionTools: { server: { bind: (tools) => { bound = tools } }, waits: new TurnWaits(db, () => false) },
+    })
+    await expect(bound.draft!('unknown', {})).rejects.toThrow(/Unknown session/)
+    await expect(bound.draft!(session.id, { name, instructions, examples })).resolves.toContain('Agents → Orbit Managed. No deployment')
+    const { drafts, model } = await call('orbit:portable:list') as import('../../src/shared/portableAgents').DraftList
+    expect(model).toBeNull()
+    expect(drafts).toHaveLength(1)
+    await expect(call('orbit:portable:preview', REVIEWER, 'another model')).rejects.toThrow(/unavailable/)
+    const filePath = join(root, 'review.json')
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath })
+    await expect(call('orbit:portable:export', drafts[0].definition)).resolves.toBe(true)
+    expect(JSON.parse(readFileSync(filePath, 'utf8'))).toEqual(REVIEWER)
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [filePath] })
+    const imported = await call('orbit:portable:import')
+    vi.mocked(dialog.showOpenDialog).mockClear()
+    vi.mocked(dialog.showSaveDialog).mockClear()
+    const copy = await call('orbit:portable:save', imported) as import('../../src/shared/portableAgents').AgentDraft
+    expect(copy.id).not.toBe(drafts[0].id)
+    await call('orbit:portable:remove', copy)
+    await expect(call('orbit:portable:list')).resolves.toMatchObject({ drafts })
+    const plan = { name: 'Escalations', instructions: 'When support tags an escalation, draft a private summary.' }
+    await expect(bound.draft!(session.id, plan, 'plan')).resolves.toContain('No deployment')
+    await expect(call('orbit:portable:list')).resolves.toMatchObject({
+      drafts: expect.arrayContaining([expect.objectContaining({ definition: { schemaVersion: 2, ...plan } })]),
+    })
+    await expect(bound.draft!(session.id, { ...plan, token: 'private' }, 'plan')).rejects.toThrow()
+    await expect(bound.draft!(session.id, { ...plan, instructions: 'Bearer ' + 'x'.repeat(20) }, 'plan')).rejects.toThrow()
+  })
+
   it('registers every channel at once and holds a call that acts until ready resolves', async () => {
     const claude = new FakeAdapter('claude')
     const ready = deferred()
@@ -633,7 +673,7 @@ describe('hours channel', () => {
   it("holds a call until the launch's start is done, so the scan reads records with the shell's environment in", async () => {
     let release!: () => void
     const ready = new Promise<void>((r) => (release = r))
-    const hours = { get: vi.fn(async () => ({ weekStart: 0, agentMs: 0, humanMs: 0, ratio: null, previousRatio: null })) }
+    const hours = { get: vi.fn(async () => ({ agentMs: 0, previousAgentMs: 0 })) }
     // Only the hours channel is exercised here: the usage side is a stand-in.
     registerUsageIpc({ snapshot: () => ({}) } as never, hours, ready)
 
@@ -1038,6 +1078,46 @@ describe('outside session channels', () => {
       recordChange = undefined
     }
   })
+  it('visiting or marking done clears only that session’s notices, including read ones, and never mutes later ones', async () => {
+    const { Notifications } = await import('../../src/main/notifications')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { setNativeRef } = await import('../../src/main/store/runs')
+    const { boardRun } = await import('./outside/builders')
+    const store = new Notifications(db, '0.1.0', () => ({ releases: null, error: null }))
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(renderer.event, ...args)
+    const run = boardRun(db)
+    setNativeRef(db, run.id, 'abc')
+    const outside = upsertExternalSession(db, { provider: 'codex', nativeRef: 'abc', folder: null, title: null, firstMessage: 'Test', lastActivityAt: 1 })
+    const message = { session: 'Same title', link: 'orbit://session/claude/abc', title: 'Report', body: '' }
+    const other = { ...message, link: 'orbit://session/codex/abc', title: 'Other' }
+    store.addSessionNotice(message)
+    store.addSessionNotice(other)
+    store.markAllRead()
+    store.addSessionNotice({ ...message, title: 'Needs you', needsYou: true })
+    const changed = vi.fn()
+    const off = onBroadcast((event) => { if (event.kind === 'notifications') changed() })
+    try {
+      await call('orbit:sessions:clearNotices', { type: 'run', id: run.id })
+      await call('orbit:sessions:clearNotices', { type: 'run', id: run.id })
+      expect(changed).toHaveBeenCalledTimes(1)
+      expect(store.list().map((n) => n.title)).toEqual(['Other'])
+      store.addSessionNotice(message)
+      await call('orbit:sessions:setDone', run.id, true)
+      await call('orbit:sessions:setDone', run.id, false)
+      expect(store.list().map((n) => n.title)).toEqual(['Other'])
+      await call('orbit:sessions:clearNotices', { type: 'outside', id: outside.id })
+      expect(store.list()).toEqual([])
+      store.addSessionNotice(other)
+      await call('orbit:outside:setDone', outside.id, true)
+      expect(store.list()).toEqual([])
+      expect(changed).toHaveBeenCalledTimes(4)
+    } finally {
+      off()
+    }
+  })
+
   it("marking a session done closes its own checks (why: session marked done), not its side session's or a yours task, and tells the windows; un-marking reopens them", async () => {
     const { upsertExternalSession } = await import('../../src/main/store/external')
     const { createTodo } = await import('../../src/main/store/todos')
@@ -1931,6 +2011,31 @@ describe('session channels', () => {
     expect(claude.callsOf('send').map((c) => c.text)).toEqual(['More'])
   })
 
+  it('keeps live thread revisions per window, resets on unwatch and leaves standalone reads intact', async () => {
+    const { call } = setup()
+    const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
+    const ref = { type: 'run', id: run.id }
+    const read = (base: number | null, window = renderer) =>
+      handlers.get('orbit:sessions:thread')!(window.event, ref, undefined, base) as Promise<ThreadUpdate>
+    const first = await read(null)
+    expect(first.data).toMatchObject({ thread: { items: [] } })
+    expect(await call('orbit:sessions:thread', ref)).toMatchObject({ thread: { items: [] } })
+    const second = rendererFixture()
+    try {
+      expect(await read(first.revision, second)).not.toHaveProperty('base')
+    } finally {
+      second.destroy()
+    }
+    const next = await read(first.revision)
+    expect(next).toMatchObject({ base: first.revision, changes: { prefix: 0, suffix: 0, items: [] } })
+    expect(next.data).not.toHaveProperty('thread')
+    await handlers.get('orbit:sessions:unwatch')!(renderer.event, ref)
+    const reopened = await read(next.revision)
+    expect(reopened).not.toHaveProperty('base')
+    forgetThreadUpdates(renderer.sender as unknown as Electron.WebContents)
+    expect(await read(reopened.revision)).not.toHaveProperty('base')
+  })
+
   it("runs `!` commands in the session's folder without a turn; the next reply carries them, once", async () => {
     const claude = new FakeAdapter('claude')
     const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
@@ -2195,6 +2300,39 @@ describe('board channels', () => {
       recordChange = undefined
     }
   }
+
+  it('marks a large mixed family and its checks atomically, refreshing each list and probing terminals once', async () => {
+    const { boardRun } = await import('./outside/builders')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createTodo } = await import('../../src/main/store/todos')
+    const parent = { type: 'run', id: boardRun(db).id }
+    const sides = Array.from({ length: 264 }, (_, i) => ({
+      type: 'outside',
+      id: upsertExternalSession(db, { provider: 'codex', nativeRef: `side-${i}`, folder: null, title: null, firstMessage: 'Side', lastActivityAt: 1 }).id,
+    }))
+    const refs = [parent, ...sides]
+    const check = createTodo(db, { text: 'Verify', by: 'for_you', origin: 'session', kind: 'check', source: { provider: 'codex', nativeRef: 'side-0' } })
+    const closeIdle = vi.fn(async () => {})
+    const counts = () => db.prepare(`
+      SELECT (SELECT count(*) FROM runs WHERE done_at IS NOT NULL) AS runs,
+             (SELECT count(*) FROM external_sessions WHERE marked_done_at IS NOT NULL) AS sides,
+             (SELECT state FROM todos WHERE id = ?) AS state`).get(check.id)
+    await withBoard(async (call, sent) => {
+      await expect(call('orbit:board:markDone', [parent, null])).rejects.toThrow('Invalid session')
+      await expect(call('orbit:board:markDone', [...refs, { type: 'outside', id: 'gone' }])).rejects.toThrow('no longer on the board')
+      expect(counts()).toEqual({ runs: 0, sides: 0, state: 'open' })
+      expect(sent).toEqual([])
+      expect(closeIdle).not.toHaveBeenCalled()
+
+      await call('orbit:board:markDone', refs)
+      expect(sent).toEqual([{ kind: 'todos' }, { kind: 'outside' }, { kind: 'sessions' }])
+      expect(closeIdle).toHaveBeenCalledTimes(1)
+      expect(closeIdle).toHaveBeenCalledWith(new Set(refs.map((ref) => `${ref.type}:${ref.id}`)))
+    }, { terminals: { closeIdle, closeInside: async () => 0 } })
+    db.close()
+    db = openDb(dbPath())
+    expect(counts()).toEqual({ runs: 1, sides: 264, state: 'done' })
+  })
 
   it('groups, joins, leaves, renames, ungroups and pins, telling the windows after each write', async () => {
     await withBoard(async (call, sent) => {
@@ -3146,6 +3284,25 @@ describe('remote control channels', () => {
   const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
 
+  it('accepts only Orbit’s top frame and known actions for Mobile', async () => {
+    const { event } = renderer
+    const mainFrame = event.senderFrame
+    const { url } = mainFrame
+    const act = vi.fn(async () => {})
+    const controller = () => ({ status: () => ({ state: 'off' as const, revision: 3 }), act })
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, mobile: { url, controller } })
+    const status = handlers.get('orbit:mobile:status')!
+    const action = handlers.get('orbit:mobile:act')!
+    expect(await status(event)).toEqual({ state: 'off', revision: 3 })
+    expect(() => action({ ...event, senderFrame: { url } }, 'pair', 3)).toThrow('Untrusted Orbit renderer')
+    await expect(action(event, 'approve', 3)).rejects.toThrow('Invalid mobile action')
+    await expect(action(event, 'revoke', '3')).rejects.toThrow('Invalid mobile action')
+    await action(event, 'pair', 3)
+    mainFrame.url = 'https://example.com/'
+    expect(() => status(event)).toThrow('Untrusted Orbit renderer')
+    expect(act.mock.calls).toEqual([['pair', 3]])
+  })
+
   it('answers each provider from the service, and refuses a provider without a phone connection', async () => {
     const status = vi.fn((p: string) => (p === 'claude' ? { state: 'on' as const } : { state: 'in-use' as const }))
     const devices = vi.fn(async () => ({ paired: 1 }))
@@ -3276,6 +3433,7 @@ describe('shifts channels', () => {
       [{ ...item, groupId: 7 }, 'Invalid group'],
       [{ ...item, sourceRunId: 'no-such-run' }, 'The session it was added from is gone'],
       [{ ...item, groupId: 'no-such-group' }, 'That group is gone'],
+      [{ ...item, delegation: 'bogus' }, 'Invalid delegation strategy'],
       [null, 'Invalid shift item'],
     ]
     for (const [bad, why] of refused) await expect(call('orbit:shifts:add', bad)).rejects.toThrow(why)

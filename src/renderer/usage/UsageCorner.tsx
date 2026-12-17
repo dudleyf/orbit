@@ -5,6 +5,8 @@ import { HOST_COLOR, HostMark } from '../board/brands'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { useNow } from '../state/useNow'
 import { checkedLine, failedLine, SEVERITY_TONE, windowLine } from './format'
+import { RatioChip } from './RatioChip'
+import { useWeekHours } from './useWeekHours'
 import { useUsage } from './useUsage'
 import styles from './UsageCorner.module.css'
 
@@ -20,25 +22,26 @@ const OF: Record<UsageKind, string> = {
 const CHECKED_TICK_MS = 60_000
 
 /**
- * Every shown provider's usage in the content area's bottom-right corner, where the view leaves the space empty: each
+ * The rolling seven-day ratio followed by every shown provider's usage in the content area's bottom-right corner: each
  * provider's mark and the percent of its headline window used, tinted from 75% (warning) and 90% (critical), or ∞ for a
  * sign-in that reports no limits (pay as you go), or "!" when the read failed. Hovering or focusing one lists every
  * window with its reset, or why there is no figure, and why the last check failed when the figure is kept from an
  * earlier one. Main's snapshot holds only installed providers Chad has not hidden; one with no usage read yet has no
- * item, and with none there is no corner. Narrow areas stack the items, and an area too narrow to keep them clear of
- * the composer leaves them out (UsageCorner.module.css). `hidden` while something covers the view (Settings, setup),
- * keeping what it read.
- * `footer` on a view with no composer (Tasks, Agents, Sites): there is no empty corner beside a composer to sit in, so
+ * item. Narrow areas wrap the items, then give them their own row below the composer (UsageCorner.module.css).
+ * `hidden` while something covers the view (Settings, setup), keeping what it read.
+ * `footer` on a view with no composer (Agents, Sites): there is no empty corner beside a composer to sit in, so
  * the items take a row of their own under the view, and the view's last rows scroll clear of them, not under them.
  */
 export function UsageCorner({ hidden = false, footer = false }: { hidden?: boolean; footer?: boolean }) {
   const usage = useUsage()
+  const hours = useWeekHours()
   const now = useNow(CHECKED_TICK_MS)
   const shown = usage ? PROVIDERS.flatMap((p) => usage[p] ?? []) : []
-  if (shown.length === 0) return null
+  if (!hours && shown.length === 0) return null
   return (
     <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
       <div role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
+        {hours && <RatioChip hours={hours} />}
         {shown.map((u) => (
           <UsageItem key={u.provider} usage={u} now={now} />
         ))}

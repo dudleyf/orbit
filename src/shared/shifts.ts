@@ -4,6 +4,7 @@
  * Night shift, or custom ones) or in no group (Queued); starting a group turns it into a run. The types every surface
  * reads (the Shifts page, the brief, Home cards, Agents, the thread), the settings, and the words they share.
  */
+import type { DelegationStrategy } from './delegation'
 import { isRecord } from './guards'
 import { modelLabel, storedChoice } from './models'
 import { DAY_SHORT, isDays, isTime, nextWorkdayStart, type WorkSchedule } from './schedule'
@@ -113,6 +114,8 @@ export interface ShiftsState {
 
 /** What adding an item takes. `groupId` null adds it to Queued; 'night' to Night shift. */
 export interface NewShiftItem {
+  /** Explicit composer choice. Otherwise use the default at launch. */
+  delegation?: DelegationStrategy
   task: string
   folder: string
   model: string | null
@@ -128,6 +131,8 @@ export type ShiftItemPatch = Partial<Pick<ShiftItem, 'task' | 'folder' | 'model'
 
 /** The compact shift fact a Home card, an Agents row or a thread shows for one session. */
 export interface ShiftLink {
+  /** When a finished shift stops linking this card, in epoch milliseconds. */
+  expiresAt?: number
   shiftRunId: string
   /** 'worker' on the item's own session, 'source' on the thread it was added from. */
   role: 'worker' | 'source'
@@ -204,11 +209,11 @@ export function changesWords(c: ShiftChanges): string {
 
 /** Settings > Shifts, stored as JSON under SHIFT_SETTINGS_KEY. */
 export interface ShiftSettings {
-  /** When Night shift starts, "HH:MM", in the work schedule's timezone (Settings > Schedule). */
+  /** When Night shift starts, "HH:MM", in the work schedule's timezone (Settings > Shifts & schedule). */
   nightTime: string
   /** The days it starts on (0 = Sunday to 6 = Saturday); none turns Night shift off. */
   nightDays: number[]
-  /** The model shifts use; null for the default model (Settings > General). */
+  /** The model shifts use; null for the default model (Settings > Providers). */
   model: string | null
   effort: string | null
   /** Hold the Mac awake while a shift has work running. */

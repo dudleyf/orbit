@@ -7,6 +7,7 @@ import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sit
 import { SITE_SOURCES } from '../../shared/sites'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
+import { HostFilter } from '../board/HostFilter'
 import { ColumnHead } from '../board/status'
 import { OpenExternal } from '../openExternal'
 import { useAction } from '../state/useAction'
@@ -24,8 +25,10 @@ export interface SitesProps {
   sites: SiteList | null
   /** Why the last read failed and why the latest refresh failed, each a line; empty when neither did. */
   errors: string[]
-  /** The host filter beside search: only that provider's sites (and its sources' problems) show; null shows all. */
+  /** The host filter, at the head's right: only that provider's sites (and its sources' problems) show; null shows all. */
   host: Provider | null
+  /** Sets the host filter (the board's too). */
+  onHost(host: Provider | null): void
   now: number
   /** A fetch of the network sources runs (arriving, or Refresh): the button spins, and the page claims no emptiness. */
   fetching: boolean
@@ -110,6 +113,7 @@ export function Sites({
   sites: read,
   errors,
   host,
+  onHost,
   now,
   fetching,
   onRefresh,
@@ -189,6 +193,7 @@ export function Sites({
             onClick={() => void onRefresh()}
           />
         </HoverTooltip>
+        <HostFilter host={host} onChange={onHost} className={styles.hostFilter} />
       </div>
       {errors.map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">

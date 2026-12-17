@@ -14,7 +14,7 @@ export const SEVERITY_TONE: Record<UsageSeverity, TextTone> = {
 
 /**
  * A moment within the week either side of `now` by its weekday and time ("Tue 4:00 PM"); one further off by its date
- * and time ("Dec 31, 4:00 PM"). For usage resets and the start of the hours week.
+ * and time ("Dec 31, 4:00 PM"). For usage resets.
  */
 export function formatMoment(at: number, now: number): string {
   const d = new Date(at)
@@ -53,8 +53,30 @@ export function checkedLine(checkedAt: string, now: number): string {
   return `Checked ${ago === 'Just now' || ago === 'Yesterday' ? ago.toLowerCase() : ago}`
 }
 
-/** The week's agents-to-you ratio to one decimal ("2.5x"), or "n/a" before any scheduled time has passed. */
-export const formatRatio = (ratio: number | null): string => (ratio === null ? 'n/a' : `${ratio.toFixed(1)}x`)
+const BASELINE_MS = 40 * 3_600_000
 
-/** The week's agent and human hours: "Agents 61h · You 24h". */
-export const hoursSummary = (h: WeekHours): string => `Agents ${formatHours(h.agentMs)} · You ${formatHours(h.humanMs)}`
+function formatRatio(agentMs: number, partial?: boolean) {
+  if (partial && !agentMs) return 'n/a*'
+  return `${(agentMs / BASELINE_MS).toFixed(2)}×${partial ? '*' : ''}`
+}
+
+function comparison({ agentMs, previousAgentMs, partial, previousPartial }: WeekHours) {
+  if (partial || previousPartial) return '* Some execution records are incomplete.'
+  if (!previousAgentMs) return null
+  const percent = Math.round((agentMs - previousAgentMs) * 1000 / previousAgentMs) / 10
+  return `${percent > 0 ? '+' : ''}${percent.toFixed(1)}% vs previous 7 days`
+}
+
+/** The same comparison in the usage tooltip, its accessible name and Schedule. */
+export function hoursSummary(h: WeekHours) {
+  const current = formatRatio(h.agentMs, h.partial)
+  const previous = formatRatio(h.previousAgentMs, h.previousPartial)
+  return {
+    current,
+    periods: `Last 7 days ${current} · Previous 7 days ${previous}`,
+    totals: `Agents ${formatHours(h.agentMs)} · Human baseline ${formatHours(BASELINE_MS)}`,
+    detail: comparison(h),
+  }
+}
+
+export const coverage = 'Outside Orbit, only recorded Claude and Codex work is included. Some waits may be missing.'

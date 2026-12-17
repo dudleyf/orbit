@@ -5,6 +5,7 @@ import { DOT_PARENT_REF } from '../../shared/dot'
 import type { SessionCost } from '../../shared/cost'
 import { errorMessage } from '../../shared/errors'
 import { isObserved, LAST_TURN, outsideLine, UNKNOWN_MODEL } from '../../shared/outside'
+import { allowShown, type OutsideApproval } from '../../shared/outsideApproval'
 import { runDisplayTitle } from '../../shared/runs'
 import { isActive, needsYouReason } from '../../shared/status'
 import type { GitProgress } from '../../shared/git'
@@ -15,7 +16,6 @@ import type { ShiftLink } from '../../shared/shifts'
 import { modelRoute } from '../../shared/models'
 import type { ModelRoute } from '../../shared/openrouter'
 import type { BackgroundJob, CheckRef, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
-import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
 import { dropCard } from '../store/board'
@@ -23,13 +23,13 @@ import { costsBySession, rowCost, runCost } from '../store/costs'
 import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
-import { gitProgressByFolder } from '../store/gitProgress'
+import { gitProgressByFolder, gitProgressOf } from '../store/gitProgress'
 import { linksByCard } from '../store/linearSessions'
 import { shiftLinks } from '../store/shifts'
 import { createRun, getRun, listBoardRuns, type TurnStep } from '../store/runs'
-import { ticketsBySession } from '../store/tickets'
+import { ticketsBySession, ticketsForSession } from '../store/tickets'
 import { openChecks } from '../store/todos'
-import { workFolderIn, workFoldersByRef } from '../store/workFolders'
+import { workFolderIn, workFolderOf, workFoldersByRef } from '../store/workFolders'
 import { applyRecord } from './observe'
 import { folderFields } from './worktree'
 import type { OpenWays, SessionLinks } from './sources/types'
@@ -45,8 +45,7 @@ export const FIRST_LINE_READ = FIRST_MESSAGE_MAX * 4
 
 /** The session's first message as one plain line, at most FIRST_MESSAGE_MAX code points (cut with an ellipsis). */
 export function firstLine(text: string): string {
-  const line = outsideLine(text)
-  return Array.from(line).length <= FIRST_MESSAGE_MAX ? line : cap(line, FIRST_MESSAGE_MAX - 1)
+  return outsideLine(text, FIRST_MESSAGE_MAX)
 }
 
 export interface FileDeps {
@@ -86,15 +85,21 @@ export interface DotBoard {
   taskIds: ReadonlySet<string>
 }
 
+type HeldApproval = Pick<OutsideApproval, 'id' | 'cut' | 'expandable'>
+
 /**
  * How board rows are built: the rows by provider session and the open checks by session (each built once per board
  * read), open approvals, and the dot's tasks while the dot is connected.
  */
 export interface BoardRowOptions {
+  /** Omit desktop-only details when projecting mobile Home. */
+  placementOnly?: boolean
+  /** Limit run rows to these ids, keeping the whole board's parent and task relationships. */
+  runIds?: string[]
   rowByRef?: Map<string, string>
   checks?: Map<string, CheckRef[]>
-  /** Whether a tool approval of this session is open in Orbit (it needs Chad too); absent, none is. */
-  waiting?: (provider: Provider, nativeRef: string) => boolean
+  /** The oldest tool approval Orbit holds for this session, when there is one. */
+  approvalFor?: (provider: Provider, nativeRef: string) => HeldApproval | undefined
   dot?: DotBoard | null
   /**
    * Every task id the dot named this launch, whatever its connection: a row of one is the dot's own work (dotTask) even
@@ -156,9 +161,17 @@ const dotJobs = (dot: DotBoard | null | undefined, run: Pick<Run, 'provider' | '
  * when one is held or its record says so (`waits`, by default whenever the record names a reason), and a held approval
  * outranks the record's reason.
  */
-function waitingFields(approval: boolean, reason: NeedsYouReason | undefined, waits = reason !== undefined): Pick<OutsideRow, 'needsYou' | 'waitingReason'> {
-  const waitingReason = needsYouReason(approval && 'approval', reason)
-  return { needsYou: approval || waits, ...(waitingReason ? { waitingReason } : {}) }
+function waitingFields(
+  held: HeldApproval | undefined,
+  reason: NeedsYouReason | undefined,
+  waits = reason !== undefined,
+): Pick<OutsideRow, 'needsYou' | 'waitingReason' | 'approval'> {
+  const waitingReason = needsYouReason(held && 'approval', reason)
+  return {
+    needsYou: !!held || waits,
+    ...(waitingReason ? { waitingReason } : {}),
+    ...(held && allowShown(held, false) ? { approval: { source: 'outside', id: held.id } } : {}),
+  }
 }
 
 /**
@@ -172,7 +185,7 @@ export function outsideRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), checks = openChecks(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
+  { rowByRef = boardRowsByRef(db), checks = openChecks(db), approvalFor, dot, dotTaskIds }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const costs = costsBySession(db)
@@ -198,7 +211,7 @@ export function outsideRows(
       processRunning: s.processRunning,
       opensIn: url ? s.provider : null,
       resumeCommand: resume,
-      ...waitingFields(waiting?.(s.provider, s.nativeRef) ?? false, outsideWaitingReason(s), outsideWaitsOnChad(s)),
+      ...waitingFields(approvalFor?.(s.provider, s.nativeRef), outsideWaitingReason(s), outsideWaitsOnChad(s)),
       ...(s.jobs.length ? { jobs: s.jobs } : {}),
       ...(s.step ? { step: s.step } : {}),
       seenAt: iso(s.seenAt),
@@ -229,23 +242,32 @@ export function runRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), checks = openChecks(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
+  { rowByRef: sharedRefs, checks: sharedChecks, approvalFor, dot, dotTaskIds, runIds, placementOnly }: BoardRowOptions = {},
+  runs = listBoardRuns(db, runIds),
 ): OutsideRow[] {
-  const tickets = ticketsBySession(db)
-  const costs = costsBySession(db)
-  const git = gitProgressByFolder(db)
-  const work = workFoldersByRef(db)
+  if (!runs.length) return []
+  // Keep point lookups bounded even when many sessions stream together. Full snapshots use one read per table.
+  const smallBatch = placementOnly || (runIds && runs.length <= 8)
+  const tickets = smallBatch ? null : ticketsBySession(db)
+  const git = smallBatch ? null : gitProgressByFolder(db)
+  const work = smallBatch ? null : workFoldersByRef(db)
+  const costs = placementOnly ? null : costsBySession(db)
+  const checks = placementOnly ? null : sharedChecks ?? openChecks(db)
+  const needsParent = runs.some(({ run, parentRef }) => parentRef || (run.provider === 'codex' && run.nativeRef && dot?.taskIds.has(run.nativeRef)))
+  const rowByRef = sharedRefs ?? (needsParent ? boardRowsByRef(db) : new Map<string, string>())
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
-  const shifts = shiftLinks(db)
-  const links = linksByCard(db)
-  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, outsideParentRef, ...turn }) => {
-    const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
+  const shifts = placementOnly ? null : shiftLinks(db)
+  const links = placementOnly ? null : linksByCard(db)
+  return runs.map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, outsideParentRef, ...turn }) => {
+    const at = placementOnly ? null : work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
+    const linked = !placementOnly && run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
     const parentKey = parentRef ?? (outsideParentRef && parentKeyOf(run.provider, outsideParentRef))
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentKey)
     const cardKey = sessionCardKey(run.provider, run.nativeRef, run.id)
-    const linear = links.get(cardKey)
+    const linear = links?.get(cardKey)
     const step = runStep(run, turn)
-    const { url, resume } = runOpenWays(sources, run)
+    const firstMessage = firstLine(instruction)
+    const { url, resume } = placementOnly ? { url: null, resume: null } : runOpenWays(sources, run)
     const activity = runActivity(run)
     const { lastActivityAt } = activity
     // The dot's running tasks count from their last read, so its card works in background while they run however long
@@ -260,11 +282,11 @@ export function runRows(
       kind: 'run',
       provider: run.provider,
       ...routeField(run),
-      title: boardRunTitle(run, instruction),
+      title: boardRunTitle(run, firstMessage),
       ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
-      firstMessage: firstLine(instruction),
-      ...folderFields(run.folder, home, 'background', at, run.extraFolders),
+      firstMessage,
+      ...(placementOnly ? { folder: null, extraFolders: [] } : folderFields(run.folder, home, 'background', at, run.extraFolders)),
       lastActivityAt,
       lastTurn: LAST_TURN[run.status],
       recordActivityAt,
@@ -272,7 +294,8 @@ export function runRows(
       processRunning: isObserved(run) ? run.outside.processRunning : isActive(run.status),
       opensIn: url ? run.provider : null,
       resumeCommand: resume,
-      ...waitingFields(run.nativeRef !== null && (waiting?.(run.provider, run.nativeRef) ?? false), waitingReason),
+      ...waitingFields(run.nativeRef ? approvalFor?.(run.provider, run.nativeRef) : undefined, waitingReason),
+      ...(approvalId ? { approval: { source: 'pending' as const, id: approvalId } } : {}),
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,
       markedDoneAt: doneAt,
       parentId,
@@ -282,11 +305,11 @@ export function runRows(
       ...(linear ? { linear } : {}),
       ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
-      ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
-      ...checksField(run.nativeRef ? checks.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
-      ...costField(runCost(costs, run)),
-      ...gitField(at ? git.get(at) : undefined),
-      ...shiftField(shifts.get(run.id)),
+      ...ticketsField(linked),
+      ...checksField(run.nativeRef ? checks?.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
+      ...(costs ? costField(runCost(costs, run)) : {}),
+      ...gitField(at ? (git ? git.get(at) : gitProgressOf(db, at)) : undefined),
+      ...shiftField(shifts?.get(run.id)),
     }
   })
 }
@@ -298,8 +321,8 @@ export function routeField(run: Pick<Run, 'provider'> & { model: string | null }
 }
 
 /** A run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
-export const boardRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
-  runDisplayTitle(run, firstLine(instruction) || run.title)
+export const boardRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, firstMessage: string): string =>
+  runDisplayTitle(run, firstMessage || run.title)
 
 /** Whether boardRunTitle falls back to the instruction: the run has neither a session title nor a generated one. */
 export const boardRunUntitled = (run: Pick<Run, 'sessionTitle' | 'generatedTitle'>): boolean => (run.sessionTitle ?? run.generatedTitle ?? null) === null
@@ -313,8 +336,10 @@ export function boardRows(
   sources: SessionLinks[],
   { home = homedir(), only, ...opts }: BoardRowOptions & { home?: string; only?: 'outside' | 'runs' } = {},
 ): OutsideRow[] {
+  if (only === 'runs') return runRows(db, home, sources, opts)
+  if (only === 'outside') return outsideRows(db, home, sources, opts)
   const options = { ...opts, rowByRef: opts.rowByRef ?? boardRowsByRef(db), checks: opts.checks ?? openChecks(db) }
-  return [...(only === 'runs' ? [] : outsideRows(db, home, sources, options)), ...(only === 'outside' ? [] : runRows(db, home, sources, options))]
+  return [...outsideRows(db, home, sources, options), ...runRows(db, home, sources, options)]
 }
 
 /**

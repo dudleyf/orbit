@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
-import { RunSettings, runAgent, type RunAgent, type RunSettingChanges } from '../../src/renderer/composer/RunSettings'
+import { EffortPicker, RunSettings, runAgent, type RunAgent, type RunSettingChanges } from '../../src/renderer/composer/RunSettings'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { setDiscovered, switchableModels } from '../../src/shared/models'
 import { run } from './helpers'
 import { renderWithAgents } from './renderWithAgents'
+import { tooltipOf } from './tooltip'
 
 function fakeChanges(): RunSettingChanges & { [K in keyof RunSettingChanges]: ReturnType<typeof vi.fn> } {
   return {
@@ -103,6 +104,40 @@ describe('RunSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Model: Haiku 4.5' }))
     expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toContain('Opus 5.5')
     expect(screen.queryByRole('button', { name: /^Effort:/ })).toBeNull()
+  })
+
+  it('uses the selected effort icon and gives every level a distinct mark in the menu', () => {
+    running({ effort: 'high' }, 'codex')
+    const trigger = effortMenu()
+    expect(trigger).toHaveTextContent(/^$/)
+    expect(tooltipOf(trigger)).toBe('Effort: High')
+    act(() => trigger.focus())
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Effort: High')
+    fireEvent.click(trigger)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    const options = screen.getAllByRole('menuitemradio')
+    const icons = options.map((item) => item.querySelector('svg')?.outerHTML)
+    expect(icons).not.toContain(undefined)
+    expect(new Set(icons).size).toBe(options.length)
+    expect(trigger.querySelector('svg')).toEqual(screen.getByRole('menuitemradio', { name: 'High' }).querySelector('svg'))
+  })
+
+  it('distinguishes discovered efforts from the default even on a model with just two levels', () => {
+    setDiscovered({ codex: [{ id: 'gpt-6.2-sol', provider: 'codex', label: 'Sol', efforts: ['minimal', 'low'], current: true }] })
+    running({ effort: null }, 'codex')
+    const defaultIcon = effortMenu().querySelector('svg')?.outerHTML
+    fireEvent.click(effortMenu())
+    const icons = screen.getAllByRole('menuitemradio').map((option) => option.querySelector('svg')?.outerHTML)
+    expect(new Set([defaultIcon, ...icons]).size).toBe(3)
+  })
+
+  it('names a disabled picker on hover and distinguishes a retired level from the default', () => {
+    const picker = (effort: string | null) => <EffortPicker compact disabled model="claude-opus-5-5" effort={effort} onPick={vi.fn()} />
+    const { rerender } = render(picker(null))
+    const gauge = effortMenu().querySelector('svg')?.outerHTML
+    rerender(picker('retired'))
+    expect(tooltipOf(effortMenu().parentElement!)).toBe('Effort: retired')
+    expect(effortMenu().querySelector('svg')?.outerHTML).not.toBe(gauge)
   })
 
   it('shows an effort menu of its levels and a Fast toggle, each changing the run', async () => {

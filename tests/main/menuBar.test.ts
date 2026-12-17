@@ -160,7 +160,7 @@ describe('menuBarTemplate', () => {
 
   it('lists a downloaded update, which restarts into it, and counts it as new while unread', () => {
     const actions = fakeActions()
-    const update = { id: 'update:0.2.0', kind: 'update' as const, title: 'Orbit 0.2.0 is ready to install', version: '0.2.0', read: false }
+    const update = updateNotification('0.2.0', false)
     const t = menuBarTemplate({ needsYou: [], notifications: [update, release({ read: true })] }, actions)
     expect(labels(t)).toContain('Notifications (1 new)')
     expect(item(t, 'Orbit 0.2.0 is ready to install').sublabel).toBe('Restart to update')
@@ -387,7 +387,7 @@ describe('MenuBar', () => {
   })
 
   it('marks the update it listed read by its version', () => {
-    const update = { id: 'update:0.2.0', kind: 'update' as const, title: 'Orbit 0.2.0 is ready to install', version: '0.2.0', read: false }
+    const update = updateNotification('0.2.0', false)
     const { fire, actions } = setup({ needsYou: [], notifications: [update, session(3)] })
     fire()
     expect(actions.markRead).toHaveBeenCalledWith({ sessions: 3, update: '0.2.0' })

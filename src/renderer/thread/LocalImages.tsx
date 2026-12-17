@@ -17,7 +17,13 @@ import styles from './LocalImages.module.css'
 type OpenFile = (href: string, folder: string | null) => void
 
 /** Opens the viewer on the thumbnail clicked; the app's ImageViewer provides it around every page. */
-const ShowImage = createContext<(thumb: HTMLElement) => void>(() => {})
+const ShowImage = createContext<(thumb: HTMLElement, showAllHistory?: () => void) => void>(() => {})
+
+/** A long thread can reveal its earlier thumbnails on request from the viewer. */
+export const ShowAllImageHistory = createContext<(() => void) | undefined>(undefined)
+
+/** A thread has filled in earlier rows since the viewer opened. */
+export const RefreshImages = createContext<() => void>(() => {})
 
 /**
  * Marks a page whose thumbnails the viewer steps through (a thread); without one, the clicked row's.
@@ -32,16 +38,14 @@ const thumbImage = (t: HTMLElement): LocalImageRef => ({ href: t.dataset.imageHr
  * The images the viewer steps through for a clicked thumbnail: every image in its scope, in page order, each once (an
  * image the agent read and then linked shows on its step and under its message, but is one image).
  */
-function imagesAround(thumb: HTMLElement): { images: LocalImageRef[]; index: number } {
-  const scope = thumb.closest(`[${IMAGE_SCOPE}]`) ?? thumb.parentElement ?? thumb
+function imagesIn(scope: Element): LocalImageRef[] {
   const unique = new Map(
     [...scope.querySelectorAll<HTMLElement>('[data-image-href]')].map((t) => {
       const image = thumbImage(t)
       return [imageKey(image), image] as const
     }),
   )
-  const images = [...unique.values()]
-  return { images, index: Math.max(0, [...unique.keys()].indexOf(imageKey(thumbImage(thumb)))) }
+  return [...unique.values()]
 }
 
 /**
@@ -50,15 +54,32 @@ function imagesAround(thumb: HTMLElement): { images: LocalImageRef[]; index: num
  * shown in Finder. A failure to open or show says why under the image, until the next image or action.
  */
 export function ImageViewer({ children }: { children: ReactNode }) {
-  const [shown, setShown] = useState<{ images: LocalImageRef[]; index: number } | null>(null)
+  const [shown, setShown] = useState<{ images: LocalImageRef[]; index: number; showAllHistory?: () => void } | null>(null)
   const [error, setError] = useState<string | null>(null)
   // The thumbnail the viewer opened from: focus goes back to it on close, as it would to a dialog's own trigger.
   const opener = useRef<HTMLElement | null>(null)
-  const show = useCallback((thumb: HTMLElement) => {
+  const scope = useRef<Element | null>(null)
+  const show = useCallback((thumb: HTMLElement, showAllHistory?: () => void) => {
     opener.current = thumb
     setError(null)
-    setShown(imagesAround(thumb))
+    scope.current = thumb.closest(`[${IMAGE_SCOPE}]`) ?? thumb.parentElement ?? thumb
+    const images = imagesIn(scope.current)
+    const key = imageKey(thumbImage(thumb))
+    setShown({ images, index: Math.max(0, images.findIndex((image) => imageKey(image) === key)), showAllHistory })
   }, [])
+  const refresh = useCallback(() => {
+    if (!scope.current?.isConnected) return
+    const images = imagesIn(scope.current)
+    setShown((previous) => {
+      if (!previous) return null
+      const key = imageKey(previous.images[previous.index]!)
+      const index = images.findIndex((image) => imageKey(image) === key)
+      // A live edit can remove the open image. Keep it visible while making the newly loaded images reachable.
+      if (index < 0) return { ...previous, images: [...images, previous.images[previous.index]!], index: images.length }
+      return { ...previous, images, index }
+    })
+  }, [])
+  const closeRef = useRef<HTMLButtonElement>(null)
   const current = shown?.images[shown.index]
   const count = shown?.images.length ?? 0
   const step = (by: number) => {
@@ -73,7 +94,7 @@ export function ImageViewer({ children }: { children: ReactNode }) {
   }
   return (
     <ShowImage.Provider value={show}>
-      {children}
+      <RefreshImages.Provider value={refresh}>{children}</RefreshImages.Provider>
       <Dialog.Root open={current !== undefined} onOpenChange={(open) => !open && setShown(null)}>
         <DialogPortal>
           <Dialog.Overlay className={dialog.overlay} />
@@ -83,6 +104,7 @@ export function ImageViewer({ children }: { children: ReactNode }) {
             onCloseAutoFocus={(e) => {
               const thumb = opener.current
               opener.current = null
+              scope.current = null
               if (thumb?.isConnected) {
                 e.preventDefault()
                 thumb.focus()
@@ -124,6 +146,13 @@ export function ImageViewer({ children }: { children: ReactNode }) {
                   </Text>
                 )}
                 <HStack gap="gap-md" justify="end">
+                  {shown?.showAllHistory && (
+                    <Button hierarchy="ghost" size="sm" onClick={() => {
+                      closeRef.current?.focus()
+                      shown.showAllHistory?.()
+                      setShown({ ...shown, showAllHistory: undefined })
+                    }}>Show earlier images</Button>
+                  )}
                   <Button hierarchy="secondary" size="sm" onClick={() => act((h, f) => window.orbit.revealLink(h, f))}>
                     Show in Finder
                   </Button>
@@ -131,7 +160,7 @@ export function ImageViewer({ children }: { children: ReactNode }) {
                     Open
                   </Button>
                   <Dialog.Close asChild>
-                    <Button hierarchy="primary" size="sm" autoFocus>
+                    <Button ref={closeRef} hierarchy="primary" size="sm" autoFocus>
                       Close
                     </Button>
                   </Dialog.Close>
@@ -153,6 +182,7 @@ export function ImageViewer({ children }: { children: ReactNode }) {
 export function LocalImage({ image, small = false, onOpenLink }: { image: LocalImageRef; small?: boolean; onOpenLink?: OpenFile | undefined }) {
   const [broken, setBroken] = useState(false)
   const show = useContext(ShowImage)
+  const showAllHistory = useContext(ShowAllImageHistory)
   const shellOpen = useContext(OpenLink)
   const open = onOpenLink ?? shellOpen
   // An embedded image's words, given up for the thumbnail, come back as a link to the file (LocalImageRef.label).
@@ -183,7 +213,7 @@ export function LocalImage({ image, small = false, onOpenLink }: { image: LocalI
       data-image-folder={image.folder ?? undefined}
       onClick={(e) => {
         e.stopPropagation()
-        show(e.currentTarget)
+        show(e.currentTarget, showAllHistory)
       }}
     >
       <img

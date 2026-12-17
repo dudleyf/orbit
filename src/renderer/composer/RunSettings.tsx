@@ -1,6 +1,6 @@
-import { Button, Dropdown, HoverTooltip, Text, useDropdown, type DropdownHierarchy, type DropdownSize } from '@orbit/design-system'
-import { Zap } from 'lucide-react'
-import { useState } from 'react'
+import { Button, Dropdown, HoverTooltip, HStack, Icon, Text, useDropdown, useHoverTooltip, useRefs, type DropdownHierarchy, type DropdownSize } from '@orbit/design-system'
+import { CircleHelp, Gauge, Zap } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
 import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel, modelShown, supportsFast, switchableModels } from '../../shared/models'
@@ -102,7 +102,7 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
   return (
     <>
       <RunModelPicker model={model} provider={provider} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
-      <EffortPicker model={model} provider={provider} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
+      <EffortPicker compact model={model} provider={provider} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
       {(offersFast || blocked || fast) && (
         <span
           className={styles.slot}
@@ -162,13 +162,14 @@ function RunModelPicker({ model, provider, models, disabled, onPick }: { model: 
 }
 
 /**
- * The effort, a running session's or a new one's (the start box's, beside its ModelPicker): the trigger names it
- * ("Default effort" when Orbit names none), the menu lists the model's levels. Nothing on a model that takes none.
+ * The composer shows effort as bars, Settings and shift rows use its name. The menu lists only the levels
+ * the model offers. A model without levels gets no picker.
  */
 export function EffortPicker({
   model,
   provider,
   effort,
+  compact,
   disabled,
   look,
   onPick,
@@ -176,6 +177,7 @@ export function EffortPicker({
   model: string
   provider?: Provider | undefined
   effort: string | null
+  compact?: boolean
   disabled?: boolean
   /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
   look?: DropdownLook
@@ -183,8 +185,50 @@ export function EffortPicker({
 }) {
   const levels = effortsFor(model, provider)
   if (levels.length === 0) return null
-  const items = levels.map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
-  return <RunMenu name="Effort" shown={effort ? effortLabel(effort) : 'Default effort'} items={items} disabled={disabled} look={look} />
+  const icon = (level: string | null) => compact && <EffortIcon levels={levels} level={level} />
+  const items = levels.map((level) => ({
+    label: effortLabel(level),
+    content: compact ? <SettingLabel icon={icon(level)}>{effortLabel(level)}</SettingLabel> : undefined,
+    selected: level === effort,
+    onSelect: () => onPick(level),
+  }))
+  return (
+    <RunMenu
+      name="Effort"
+      shown={effort ? effortLabel(effort) : 'Default effort'}
+      icon={icon(effort)}
+      items={items}
+      disabled={disabled}
+      look={look}
+    />
+  )
+}
+
+/** One bar per available level, lowest first as reported by the model. A gauge stands for the CLI default. */
+function EffortIcon({ levels, level }: { levels: readonly string[]; level: string | null }) {
+  if (level === null) return <Gauge />
+  const index = levels.indexOf(level)
+  // A saved run can outlive a level that its model used to offer.
+  if (index < 0) return <CircleHelp />
+  const step = 18 / levels.length
+  return (
+    <svg viewBox="0 0 18 18" fill="currentColor">
+      {levels.map((name, i) => {
+        const height = 4 + (10 * i) / Math.max(1, levels.length - 1)
+        return <rect key={name} x={step * (i + 1 / 6)} y={16 - height} width={step * 2 / 3} height={height} rx="1" opacity={i <= index ? 1 : 0.25} />
+      })}
+    </svg>
+  )
+}
+
+/** Pair each compact trigger with the same symbol in its menu. */
+export function SettingLabel({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <HStack as="span" gap="gap-md" align="center">
+      <Icon icon={icon} size="sm" />
+      {children}
+    </HStack>
+  )
 }
 
 /** A trigger's hierarchy and size (Dropdown's); a prompt box's pickers are ghost, small. */
@@ -198,6 +242,10 @@ export const PROMPT_BOX_LOOK: DropdownLook = { hierarchy: 'ghost', size: 'sm' }
 export function RunMenu({
   name,
   shown,
+  icon,
+  description,
+  footer,
+  menuClassName = composer.menu,
   items,
   disabled,
   look = PROMPT_BOX_LOOK,
@@ -205,6 +253,10 @@ export function RunMenu({
 }: {
   name: string
   shown: string
+  icon?: ReactNode
+  description?: string | undefined
+  footer?: ReactNode
+  menuClassName?: string
   items: MenuItem[]
   disabled?: boolean
   look?: DropdownLook
@@ -212,20 +264,44 @@ export function RunMenu({
   className?: string
 }) {
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
+  const label = `${name}: ${shown}`
+  const hint = description ? `${label}. ${description}` : label
+  const tip = useHoverTooltip<HTMLButtonElement>(icon && !open ? hint : null, { describes: false })
+  // The wrapper gets pointer events even while the button is disabled. Keyboard focus belongs to the button.
+  const { onMouseEnter, onMouseLeave, ...focus } = tip.trigger
+  const iconRef = useRefs(triggerRef, focus.ref)
+  const trigger = {
+    hierarchy: look.hierarchy,
+    size: look.size,
+    'aria-label': label,
+    'aria-haspopup': 'menu' as const,
+    'aria-expanded': open,
+    disabled,
+    onClick: () => setOpen(!open),
+  }
   return (
-    <div ref={rootRef} className={className ? `${dialogStyles.menuRoot} ${className}` : dialogStyles.menuRoot}>
-      <Dropdown
-        ref={triggerRef}
-        hierarchy={look.hierarchy}
-        size={look.size}
-        label={shown}
-        aria-label={`${name}: ${shown}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={() => setOpen(!open)}
-      />
-      {open && <MenuList label={name} items={items} onClose={close} className={composer.menu} disabledClassName={pickerStyles.missingOption} />}
+    <div
+      ref={rootRef}
+      className={className ? `${dialogStyles.menuRoot} ${className}` : dialogStyles.menuRoot}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
+      {icon ? (
+        <Button {...trigger} {...focus} ref={iconRef} iconOnly startIcon={icon} aria-description={description} />
+      ) : (
+        <Dropdown {...trigger} ref={triggerRef} label={shown} />
+      )}
+      {tip.tooltip}
+      {open && (
+        <MenuList
+          label={name}
+          items={items}
+          onClose={close}
+          className={menuClassName}
+          disabledClassName={pickerStyles.missingOption}
+          footer={footer}
+        />
+      )}
     </div>
   )
 }

@@ -11,11 +11,11 @@ import styles from './Settings.module.css'
 const ABOUT: Record<StorageKind, { label: string; how: string }> = {
   claude: {
     label: 'Claude Code sessions',
-    how: 'Saved by Claude Code; claude --resume with a session’s id, run in the session’s folder, reopens it in a terminal. The Claude app lists one once you open it there: Open in Claude on its card hands it over, history and all.',
+    how: 'Run claude --resume with the session ID in its folder to reopen it in Terminal. To continue in the Claude app, Open in Claude on its card hands it over with its history.',
   },
   codex: {
     label: 'Codex sessions',
-    how: 'Saved by Codex. They already show in the ChatGPT app’s Codex sidebar, and codex resume lists them.',
+    how: 'Find sessions in the ChatGPT app’s Codex sidebar or list them with codex resume.',
   },
   gemini: {
     label: 'Gemini sessions',
@@ -55,14 +55,13 @@ export function ExportSettings({ storage }: { storage: OrbitBridge['storage'] })
   return (
     <div role="group" aria-label="Export" className={styles.group}>
       <Text variant="body-sm" tone="secondary">
-        Every session is saved by the CLI that ran it, in the same folders the Claude and ChatGPT apps use. If you stop
-        using Orbit, your sessions stay where they are.
+        Each session is saved by the CLI that ran it. Your history stays in these folders if you stop using Orbit.
       </Text>
       {listError && <SettingsError error={listError} />}
       {locations?.map(({ kind, path }) => (
         <Fragment key={kind}>
           <div className={styles.row}>
-            <Text variant="body-sm" tone="secondary">
+            <Text variant="body-emphasis-sm">
               {ABOUT[kind].label}
             </Text>
             <Button hierarchy="secondary" size="xs" onClick={() => reveal(kind)} aria-label={`Show ${ABOUT[kind].label} in Finder`}>
@@ -71,10 +70,8 @@ export function ExportSettings({ storage }: { storage: OrbitBridge['storage'] })
           </div>
           {/* One block under the row, so the group's spacing comes once, after it. */}
           <div aria-label={`Where ${ABOUT[kind].label} are saved`} role="note">
-            <Text variant="body-sm" tone="tertiary">
-              {path}
-            </Text>
-            <Text variant="body-sm" tone="tertiary">
+            <Text variant="body-xs" as="code" className={styles.path}>{path}</Text>
+            <Text variant="body-sm" tone="secondary">
               {ABOUT[kind].how}
             </Text>
             {errors[kind] && <SettingsError error={errors[kind]} />}

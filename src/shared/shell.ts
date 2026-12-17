@@ -15,8 +15,22 @@ export function shellCommand(text: string): string | null {
 /** A shell command as Chad types it to run one: shellCommand's inverse. */
 export const shellText = (command: string): string => `!${command}`
 
-/** A shell command Chad ran from a session's composer, kept by Orbit until his next message carries it. */
+export interface Preview { address: string; pid: number }
+
+export interface Activity {
+  state: 'working' | 'blocked' | 'done' | 'error'
+  text: string
+}
+
+export type Activities = [key: string, entries: Activity[]][]
+
+export function checkState(run: ShellRun) {
+  return run.stopped ? 'Stopped' : run.running ? 'Running' : run.exitCode === 0 && !run.error ? 'Passed' : 'Failed'
+}
+
+/** Watched checks stay local until dismissed. Ordinary commands travel with the next message. */
 export interface ShellRun {
+  watched?: true
   id: string
   command: string
   /** Output so far, each stream bounded (main's ShellRuns keeps its head and tail around a truncation marker). */

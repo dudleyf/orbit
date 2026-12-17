@@ -99,6 +99,11 @@ export function VoiceProvider({
   )
 }
 
+/** The thread bar can show voice is on even before the composer has loaded. */
+export function useSessionVoiceOn(): boolean {
+  return useContext(SessionVoiceContext)?.voice.on ?? false
+}
+
 /** How the reply path tells session voice where a reply went (and what went out); a no-op without voice above. */
 export function useVoiceFollow(): Follow {
   return useContext(VoiceFollowContext)

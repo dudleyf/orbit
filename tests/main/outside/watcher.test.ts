@@ -128,6 +128,19 @@ function watcher(over: Partial<Omit<WatcherDeps, 'sources'>> & ProviderDeps = {}
 }
 
 describe('discoverForHours', () => {
+  it('reports later listing failures and recovery without initiating redundant scans', async () => {
+    const listing = vi.fn(async () => [codex()])
+    const { w } = watcher({ listCodex: listing })
+    const providers = new Set(['codex'] as const)
+    expect(await w.discoverForHours(providers)).toBe(true)
+    listing.mockRejectedValueOnce(new Error('offline'))
+    await w.scan(providers)
+    expect(await w.discoverForHours(providers)).toBe(false)
+    await w.scan(providers)
+    expect(await w.discoverForHours(providers)).toBe(true)
+    expect(listing).toHaveBeenCalledTimes(3)
+  })
+
   it('waits for both hours sources when a narrower pass is running and retries a failed listing', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })

@@ -5,7 +5,7 @@
  * A Claude RemoteTrigger call is paired the same way and its result yields the routines it showed (./routines), and
  * an artifact call the Claude artifacts it published (./claudeArtifacts).
  */
-import { isRecord } from '../../shared/guards'
+import { isRecord, isUuid } from '../../shared/guards'
 import { oneLine } from '../../shared/text'
 import type { Provider } from '../../shared/types'
 import {
@@ -79,9 +79,24 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
  * An https page on linear.app itself (the evidence-link rule, which Linear's host passes without subdomains) for this
  * identifier, `/<workspace>/issue/<id>`, not a longer id sharing its prefix: the URL is opened when Chad clicks it.
  */
-function isIssueUrl(raw: string, id: string): boolean {
+export function isIssueUrl(raw: string, id: string): boolean {
   const url = isEvidenceUrl(raw) ? httpUrl(raw) : null
   return url?.hostname === 'linear.app' && new RegExp(`^/[^/]+/issue/${id}(?:/|$)`).test(url.pathname)
+}
+
+export function issueUuid(issue: Record<string, unknown>): string | undefined {
+  const uuid = isUuid(issue.uuid) ? issue.uuid : isUuid(issue.id) ? issue.id : undefined
+  return uuid?.toLowerCase()
+}
+
+export function issueStatus(issue: Record<string, unknown>): Pick<LinearTicket, 'status' | 'statusType'> {
+  const state = isRecord(issue.state) ? issue.state : isRecord(issue.status) ? issue.status : null
+  const status = str(state?.name) ?? str(issue.status) ?? str(issue.state)
+  const type = state?.type ?? issue.statusType
+  return {
+    status: status ? oneLine(status, TICKET_STATUS_MAX) || null : null,
+    statusType: isTicketStateType(type) ? type : null,
+  }
 }
 
 /** An issue in a result, with the time Linear created it (ms; NaN when the result did not say) and its Linear uuid
@@ -100,18 +115,14 @@ function toFound(v: unknown): FoundIssue | null {
   const title = str(v.title)
   const url = str(v.url)
   if (!id || !title || (url !== null && !isIssueUrl(url, id))) return null
-  const state = isRecord(v.state) ? v.state : null
-  const statusType = v.statusType ?? state?.type
   const description = str(v.description)
-  const status = str(v.status) ?? str(state?.name) ?? str(v.state)
   return {
     ticket: {
       id,
       title: cap(title, TICKET_TITLE_MAX),
       description: description ? cap(description, TICKET_DESCRIPTION_MAX) : null,
       url,
-      status: status ? oneLine(status, TICKET_STATUS_MAX) || null : null,
-      statusType: isTicketStateType(statusType) ? statusType : null,
+      ...issueStatus(v),
       updatedAt: isoAt(v.updatedAt),
     },
     createdAt: typeof v.createdAt === 'string' ? Date.parse(v.createdAt) : NaN,
@@ -126,22 +137,38 @@ function toFound(v: unknown): FoundIssue | null {
  * fulfilled allSettled entry `{status: 'fulfilled', value}`, and each element of an array (a batch printed whole, from
  * Promise.all or Promise.allSettled) are opened first, up to `depth` levels.
  */
+export function isToolResultError(value: unknown): boolean {
+  return isRecord(value) && (value.isError === true || value.is_error === true)
+}
+
 function issueItems(value: unknown, depth: number): unknown[] {
+  if (typeof value === 'string') value = parseJsonObject<unknown>(value)
   if (Array.isArray(value)) return depth > 0 ? value.flatMap((item) => issueItems(item, depth - 1)) : value
-  if (!isRecord(value)) return []
-  if (depth > 0 && Array.isArray(value.content)) {
-    return value.content.flatMap((block) =>
-      isRecord(block) && typeof block.text === 'string' ? issueItems(parseJsonObject<unknown>(block.text), depth - 1) : [],
-    )
+  if (!isRecord(value) || isToolResultError(value) || isToolResultError(value.content)) return []
+  if (depth > 0) {
+    if (typeof value.text === 'string') return issueItems(value.text, depth - 1)
+    const wrapped = value.content ?? value.output ?? value.structuredContent
+    if (Array.isArray(wrapped)) {
+      return wrapped.flatMap((block) => isToolResultError(block) ? [] : issueItems(isRecord(block) ? block.text ?? block : block, depth - 1))
+    }
+    if (wrapped != null) return issueItems(wrapped, depth - 1)
+    if (value.status === 'fulfilled' && 'value' in value) return issueItems(value.value, depth - 1)
   }
-  if (depth > 0 && value.status === 'fulfilled' && 'value' in value) return issueItems(value.value, depth - 1)
   if (Array.isArray(value.issues)) return value.issues
   if (Array.isArray(value.nodes)) return value.nodes
   return [value]
 }
 
-function foundInResult(text: string): FoundIssue[] {
-  return issueItems(parseJsonObject<unknown>(text), UNWRAP_DEPTH)
+export function issueRecords(value: unknown): Record<string, unknown>[] {
+  // The outer CLI transport can deliver several blocks, each with its own encoded tool result.
+  const items = Array.isArray(value)
+    ? value.flatMap((block) => issueItems(block, UNWRAP_DEPTH + 1))
+    : issueItems(value, UNWRAP_DEPTH)
+  return items.filter((item): item is Record<string, unknown> => isRecord(item) && !isToolResultError(item) && !isToolResultError(item.content))
+}
+
+function foundInResult(value: unknown): FoundIssue[] {
+  return issueRecords(value)
     .map(toFound)
     .filter((f): f is FoundIssue => f !== null)
 }
@@ -404,10 +431,16 @@ export class ToolCallLineReader {
       return
     }
     const lineAt = Number.isNaN(at) ? null : at
-    for (const found of resultTexts(content).flatMap(foundInResult)) {
+    if (failed) return
+    for (const found of foundInResult(content)) {
       const creation = callCreated(call, found, at)
       const createdAt = Number.isNaN(found.createdAt) ? null : found.createdAt
-      const item: Found = { ticket: found.ticket, at: lineAt, createdAt: createdAt ?? lineAt }
+      const item: Found = {
+        ticket: found.ticket,
+        at: lineAt,
+        createdAt: createdAt ?? lineAt,
+        ...(isUuid(found.uuid) ? { uuid: found.uuid.toLowerCase() } : {}),
+      }
       if (!creation || foreign) this.seen.push(item)
       // A creation's result always carries the issue's page; one without it is not trusted as a ticket.
       else if (found.ticket.url !== null) this.created.push(item)

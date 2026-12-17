@@ -7,6 +7,12 @@
   composes: head from '../agents/Agents.module.css';
 }
 
+/* The host filter at the head's right. (Not composed from the board's headAction: its inline-flex would fight the
+   filter's own flex.) */
+.hostFilter {
+  margin-left: auto;
+}
+
 .spinning {
   composes: spinning from '../agents/Agents.module.css';
 }

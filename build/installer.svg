@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="384" viewBox="0 0 640 384">
+  <!-- Run node scripts/build-installer.mjs after editing. Finder draws the icons and their labels. -->
+  <defs>
+    <linearGradient id="sky" x2="1" y2="0.6">
+      <stop stop-color="#cdc8ff"/>
+      <stop offset=".38" stop-color="#f2f2ff"/>
+      <stop offset=".7" stop-color="#f5f6ff"/>
+      <stop offset="1" stop-color="#c3deff"/>
+    </linearGradient>
+    <radialGradient id="dawn" cx="0" cy="1" r=".58">
+      <stop stop-color="#ffccde"/>
+      <stop offset="1" stop-color="#fff4ef" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="light" cx=".3" cy=".22" r=".8">
+      <stop stop-color="white"/>
+      <stop offset=".55" stop-color="white" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#211354" stop-opacity=".33"/>
+    </radialGradient>
+    <g id="moon">
+      <circle r="22" fill="currentColor" opacity=".1"/>
+      <circle r="10" fill="currentColor"/>
+      <circle r="10" fill="url(#light)"/>
+    </g>
+    <linearGradient id="arrow">
+      <stop stop-color="#9475eb"/>
+      <stop offset="1" stop-color="#275fcd"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="384" fill="url(#sky)"/>
+  <rect width="640" height="384" fill="url(#dawn)"/>
+  <g transform="translate(320 192) rotate(-18)">
+    <g fill="none" stroke="#7978ce" stroke-opacity=".24">
+      <ellipse rx="396" ry="185"/>
+      <ellipse rx="438" ry="213"/>
+      <ellipse rx="488" ry="242"/>
+    </g>
+    <path d="M0 -185 A396 185 0 0 0 -226 -152 M0 185 A396 185 0 0 0 226 152" fill="none" stroke="white" stroke-width="1.5"/>
+    <use href="#moon" transform="translate(-226 -152)" color="#9864ee"/>
+    <use href="#moon" transform="translate(226 152) scale(.85)" color="#3592ff"/>
+    <use href="#moon" transform="translate(124 204) scale(.55)" color="#ff79a8"/>
+  </g>
+
+  <g text-anchor="middle" font-family="Inter, sans-serif">
+    <text x="320" y="84" font-size="36" letter-spacing="-1.5" font-weight="700" fill="#141934">Install Orbit</text>
+    <text x="320" y="117" font-size="17" letter-spacing="-.35" fill="#434967">Drag Orbit to Applications, then open it from there.</text>
+  </g>
+  <path d="M265 218 Q320 194 375 218 M366 198 L375 218 L354 225"
+        stroke="url(#arrow)" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

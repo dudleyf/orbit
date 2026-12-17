@@ -5,9 +5,9 @@
  * thread view renders as React elements, so no HTML in a message is ever run: every other tag shows as its text.
  * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
  */
-import { basename } from '../../shared/text'
-import { parseOrbitUrl } from '../../shared/orbitLinks'
-import { httpUrl, linkKind } from '../../shared/urls'
+import { basename } from './text'
+import { parseOrbitUrl } from './orbitLinks'
+import { httpUrl, linkKind } from './urls'
 
 export type Inline =
   | { t: 'text'; v: string }
@@ -33,7 +33,14 @@ export type Block =
   | { t: 'details'; open: boolean; summary: Inline[]; c: Block[] }
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/
-const HEADING_RE = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/
+// Strip closing hashes separately. Matching two optional whitespace suffixes can backtrack
+// over every pair of spaces in the middle of a long heading.
+function headingOf(line: string) {
+  const match = /^ {0,3}(#{1,6})(?=\s|$)/.exec(line)
+  if (!match) return null
+  const title = line.slice(match[0].length).trim().replace(/\s#+$/, '').trimEnd()
+  return /[\u2028\u2029]/.test(title) ? null : { level: match[1]!.length, title }
+}
 const RULE_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const QUOTE_RE = /^ {0,3}> ?/
 const ITEM_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/
@@ -57,15 +64,44 @@ const DETAILS_END_RE = /<\/details>\s*$/i
 /** A `<summary>` (on one line or over several), and what follows it on its last line. */
 const SUMMARY_RE = /^\s*<summary>([\s\S]*?)<\/summary>(.*)$/i
 /** Lines that open a block and so end a paragraph (a `<details>` tag, opening or closing, as in CommonMark). */
-const BLOCK_STARTS = [FENCE_RE, HEADING_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
+const BLOCK_STARTS = [FENCE_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
 /** How deep `<details>` blocks nest; an opening tag deeper still reads as text, and so does the closing tag it pairs with. */
 const MAX_DETAILS_DEPTH = 16
 /** How many lines a `<summary>` may run over; GitHub's own form takes three. */
 const MAX_SUMMARY_LINES = 8
 
 /** A message's Markdown as blocks. */
-export function parseMarkdown(source: string): Block[] {
-  return parseBlocks(source.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'))
+export function parseMarkdown(source: string, maxDepth = Infinity): Block[] {
+  return parseBlocks(source.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0, maxDepth)
+}
+
+/** A nearby block boundary for a bounded excerpt, or the current fence when the cut stays inside it. */
+export function markdownTailBoundary(source: string, cutoff: number, limit: number): { start: number; fence?: string } {
+  let fence: string | undefined
+  let continuation: string | undefined
+  let startsBlock = true
+  for (const line of source.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    const index = line.index
+    if (index > limit) break
+    const content = line[0].trimEnd()
+    if (index <= cutoff && index + line[0].length > cutoff) continuation = fence
+    if (fence) {
+      if (isClosingFence(content, fence)) {
+        fence = undefined
+        startsBlock = true
+      }
+      continue
+    }
+    if (BLANK_RE.test(content)) {
+      startsBlock = true
+      continue
+    }
+    const marker = FENCE_RE.exec(content)?.[1]
+    if (index >= cutoff && (startsBlock || marker || headingOf(content))) return { start: index }
+    fence = marker
+    startsBlock = false
+  }
+  return { start: cutoff, fence: continuation }
 }
 
 /** A `<details>` block still open: what it will hold starts at `out[at]`; `written` is its tag as written. */
@@ -83,7 +119,7 @@ interface OpenDetails {
  * streaming, or one that forgot to) reads as text with the blocks after it, rather than hiding the rest of the message.
  * Every caller hands it lines of its own, which a summary's line is rewritten in.
  */
-function parseBlocks(lines: string[], depth = 0): Block[] {
+function parseBlocks(lines: string[], detailsDepth: number, maxDepth: number): Block[] {
   const out: Block[] = []
   const opened: OpenDetails[] = []
   /** Opening tags past the depth cap, read as text: as many closing tags read as text too. */
@@ -96,9 +132,10 @@ function parseBlocks(lines: string[], depth = 0): Block[] {
       continue
     }
 
-    const level = depth + opened.length
+    const level = detailsDepth + opened.length
+    const remainingDepth = maxDepth - opened.length
     let tag = DETAILS_RE.exec(line)
-    if (tag && level >= MAX_DETAILS_DEPTH) {
+    if (tag && (level >= MAX_DETAILS_DEPTH || remainingDepth <= 0)) {
       skipped++
       tag = null
     }
@@ -107,7 +144,7 @@ function parseBlocks(lines: string[], depth = 0): Block[] {
       const oneLine = rest.replace(DETAILS_END_RE, '')
       if (oneLine !== rest) {
         const { summary, tail } = readSummary([oneLine], 0, oneLine)
-        const c = BLANK_RE.test(tail) ? [] : parseBlocks([tail], level + 1)
+        const c = BLANK_RE.test(tail) ? [] : parseBlocks([tail], level + 1, remainingDepth - 1)
         out.push({ t: 'details', open: Boolean(tag[1]), summary, c })
         i++
         continue
@@ -142,9 +179,9 @@ function parseBlocks(lines: string[], depth = 0): Block[] {
       continue
     }
 
-    const heading = HEADING_RE.exec(line)
+    const heading = headingOf(line)
     if (heading) {
-      out.push({ t: 'h', level: heading[1]!.length, c: parseInline(heading[2] ?? '') })
+      out.push({ t: 'h', level: heading.level, c: parseInline(heading.title) })
       i++
       continue
     }
@@ -155,10 +192,10 @@ function parseBlocks(lines: string[], depth = 0): Block[] {
       continue
     }
 
-    if (QUOTE_RE.test(line)) {
+    if (remainingDepth > 0 && QUOTE_RE.test(line)) {
       const body: string[] = []
       while (i < lines.length && QUOTE_RE.test(lines[i]!)) body.push(lines[i++]!.replace(QUOTE_RE, ''))
-      out.push({ t: 'quote', c: parseBlocks(body) })
+      out.push({ t: 'quote', c: parseBlocks(body, 0, remainingDepth - 1) })
       continue
     }
 
@@ -172,8 +209,8 @@ function parseBlocks(lines: string[], depth = 0): Block[] {
       continue
     }
 
-    if (ITEM_RE.test(line)) {
-      i = parseList(lines, i, out)
+    if (remainingDepth > 0 && ITEM_RE.test(line)) {
+      i = parseList(lines, i, out, remainingDepth - 1)
       continue
     }
 
@@ -202,11 +239,11 @@ function isClosingFence(line: string, mark: string): boolean {
 /** Whether line i opens a block that ends a paragraph. */
 function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i]!
-  return BLOCK_STARTS.some((re) => re.test(line))
+  return BLOCK_STARTS.some((re) => re.test(line)) || headingOf(line) !== null
 }
 
 /** One list from line i, its items parsed as blocks; returns the line after it. */
-function parseList(lines: string[], i: number, out: Block[]): number {
+function parseList(lines: string[], i: number, out: Block[], maxDepth: number): number {
   const first = ITEM_RE.exec(lines[i]!)!
   const ordered = /\d/.test(first[2]!)
   const start = ordered ? Number.parseInt(first[2]!, 10) : 1
@@ -233,7 +270,7 @@ function parseList(lines: string[], i: number, out: Block[]): number {
       else break
       i++
     }
-    items.push(parseBlocks(body))
+    items.push(parseBlocks(body, 0, maxDepth))
     // A blank line between items keeps the list going.
     if (i < lines.length && BLANK_RE.test(lines[i]!) && i + 1 < lines.length && ITEM_RE.test(lines[i + 1]!)) i++
   }

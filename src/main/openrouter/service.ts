@@ -10,6 +10,8 @@ import { readSpend } from './spend'
 export interface OpenRouterService {
   /** Where OpenRouter stands as last read; the spend only once refresh, a save or a removal read it. */
   status(): Promise<OpenRouterStatus>
+  /** The last successful key lookup. No Keychain access on a delegation decision. */
+  hasKey(): boolean
   /** Reads the key's spend again, and answers where OpenRouter stands then. */
   refresh(): Promise<OpenRouterStatus>
   /** Checks the key with OpenRouter, then saves it in the Keychain; rejects with why, saving nothing. */
@@ -44,6 +46,7 @@ export interface OpenRouterDeps {
 export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl = fetch, onChange, readsUsage = () => true }: OpenRouterDeps): OpenRouterService {
   /** Whether a key is saved, as last read or set (null: not read yet, or the read failed). */
   let saved: Promise<boolean> | null = null
+  let knownSaved: boolean | null = null
   let usage: OpenRouterUsage | null = null
   let error: string | null = null
   /** Moves on each save and removal, so a spend read begun before one never lands over it. */
@@ -56,7 +59,10 @@ export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl
   const isSaved = (): Promise<boolean> => {
     if (saved) return saved
     const read: Promise<boolean> = keychain.read().then(
-      (key) => key !== null,
+      (key) => {
+        if (saved === read) knownSaved = key !== null
+        return key !== null
+      },
       (err: unknown) => {
         // Forgotten so the next status asks again, unless a save or removal has set it since.
         if (saved === read) saved = null
@@ -99,12 +105,15 @@ export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl
       const fromKeychain = await keychain.read().then(
         (key) => {
           // A save or removal since this read began has set it already, and knows better.
-          if (at === generation) saved = Promise.resolve(key !== null)
+          if (at === generation) {
+            knownSaved = key !== null
+            saved = Promise.resolve(knownSaved)
+          }
           return key
         },
         (err: unknown) => {
           // Forgotten, so status asks the Keychain again and says why it failed.
-          if (at === generation) saved = null
+          if (at === generation) saved = knownSaved = null
           throw err
         },
       )
@@ -116,6 +125,7 @@ export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl
   return {
     // Never reads the spend: the window reads status at launch for the pickers, and the spend is the band's to ask for.
     status: snapshot,
+    hasKey: () => knownSaved === true || (knownSaved === false && !!shellKey()),
     async refresh() {
       if (readsUsage()) await readUsage()
       return snapshot()
@@ -127,6 +137,7 @@ export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl
       const spent = await readSpend(key, fetchImpl)
       await keychain.save(key)
       generation++
+      knownSaved = true
       saved = Promise.resolve(true)
       usage = spent
       error = null
@@ -136,6 +147,7 @@ export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl
     removeKey: () => keyChanges(null, async () => {
       await keychain.remove()
       generation++
+      knownSaved = false
       saved = Promise.resolve(false)
       usage = null
       error = null

@@ -32,3 +32,12 @@ export function sessionContextOf({ title, folder, thread }: { title: string; fol
     '</orbit_context>',
   ].join('\n')
 }
+
+export const DELEGATION_OPENER = '<orbit_context>\nOrbit delegation for this request\n'
+
+/** Recovery compares the original stored text, including when only attachments preceded the policy. */
+export function withoutDelegation(text: string): string {
+  if (!text.endsWith('</orbit_context>')) return text
+  const start = text.lastIndexOf(DELEGATION_OPENER)
+  return start === -1 ? text : text.slice(0, start).trimEnd()
+}

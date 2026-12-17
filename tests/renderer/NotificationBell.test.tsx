@@ -412,6 +412,27 @@ describe('NotificationBell in the navigation', () => {
     expect(panel()!.id).not.toBe('')
   })
 
+  it('clears both alerts for a visited child and leaves other sessions and releases in the bell', async () => {
+    let navigate!: () => void
+    const bridge = await renderBellIn((b) => {
+      b.onNavigate = (cb) => {
+        navigate = cb
+        return () => {}
+      }
+    })
+    fireEvent.click(bell())
+    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications'))
+    expect(within(panel()!).getByText('Needs you')).toBeInTheDocument()
+    fireEvent.click(bell())
+    vi.spyOn(bridge, 'pendingNavigate').mockResolvedValueOnce('outside:o12')
+    await act(async () => navigate())
+    fireEvent.click(bell())
+    expect(within(panel()!).queryByText('Needs you')).toBeNull()
+    expect(within(panel()!).queryByText(/Due date editor fixed/)).toBeNull()
+    expect(within(panel()!).getByText('Pricing table ready')).toBeInTheDocument()
+    expect(within(panel()!).getAllByText(/What's new in Orbit/)).toHaveLength(2)
+  })
+
   it("a session's notification opened over Settings closes Settings, even when that session is the one under it", async () => {
     await renderBellIn((bridge) => vi.spyOn(bridge, 'openLink').mockResolvedValue(undefined))
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))

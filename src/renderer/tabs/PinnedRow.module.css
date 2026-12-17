@@ -1,4 +1,4 @@
-/* The row under the top navigation, ruled off below: the tabs, then search and what sits beside it at the far right.
+/* The row under the top navigation, ruled off below: the tabs, then (in the left layout) search at the far right.
    Tall enough for a tab when there are none, so the row does not change height as pins come and go. */
 .bar {
   display: flex;

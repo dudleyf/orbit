@@ -55,6 +55,7 @@ describe('voice in the thread view', () => {
     const env = fakeDeps()
     const bridge = {
       sessions: {
+        previews: async () => [],
         thread: vi.fn(async () => current),
         watch: vi.fn(async () => {}),
         unwatch: vi.fn(async () => {}),
@@ -121,6 +122,7 @@ function moving(
   const env = fakeDeps()
   const bridge = {
     sessions: {
+      previews: async () => [],
       thread: vi.fn(async (ref: SessionRef) => {
         const key = sessionKey(ref)
         if (!threads.has(key)) await new Promise<void>((resolve) => waiting.set(key, resolve))
@@ -526,7 +528,7 @@ describe('useVoiceFollow', () => {
       return (
         <>
           <button onClick={() => void v.start()}>Voice</button>
-          <p role="status">{v.line?.text}</p>
+          <p role="status">{v.line?.caption ?? v.line?.text}</p>
         </>
       )
     }
@@ -544,7 +546,7 @@ describe('useVoiceFollow', () => {
     await waitFor(() => expect(voice.bridge.sttAudio).toHaveBeenCalled())
     act(() => voice.emit({ kind: 'stt.text', id: 'u1', text: 'ship the' }))
     act(() => voice.emit({ kind: 'stt.text', id: 'u1', text: 'ship the release' }))
-    expect(screen.getByRole('status')).toHaveTextContent('Hearing you: ship the release')
+    expect(screen.getByRole('status')).toHaveTextContent('ship the release')
     expect(renders).toBe(1)
     expect(follows.size).toBe(1)
   })

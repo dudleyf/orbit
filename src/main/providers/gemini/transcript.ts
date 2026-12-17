@@ -1,3 +1,4 @@
+import { withoutDelegation } from '../../../shared/orbitContext'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -106,7 +107,7 @@ export function userRequestText(content: unknown): string | null {
  * What the person typed, out of a USER_INPUT step's content (userRequestText), without the block of file lines Orbit
  * sends ahead of it; and the names of those files.
  */
-export const userRequestParts = (content: unknown): { text: string; files: string[] } => parseFileLines(userRequestText(content) ?? '', 'start')
+export const userRequestParts = (content: unknown): { text: string; files: string[] } => parseFileLines(withoutDelegation(userRequestText(content) ?? ''), 'start')
 
 /** The tool calls a step makes, in order; empty when it makes none. */
 export function toolCallsOf(step: GeminiStep): GeminiToolCall[] {

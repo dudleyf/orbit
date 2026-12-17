@@ -22,7 +22,7 @@ export interface SideSessionsLinkProps {
   onView(row: OutsideRow): void
   /** Opens a session in its app (the row's out-arrow). */
   onOpen(id: string): void
-  /** Marks one listed session done, or not: only that session, as its check on the card does. */
+  /** Uses the same Done action as the board, including the choice offered on a parent. */
   onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
 }
 

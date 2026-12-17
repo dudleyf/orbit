@@ -1,11 +1,11 @@
 import type { PluginSurfaceBridge } from './plugins/surface'
 import type { PluginAccess, PluginSettingsBridge } from './plugins/install'
 import type { ListHits } from './search'
-import type { ShellRun } from './shell'
+import type { ShellRun, Activities, Preview } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
-import type { Catalog, Issue, IssueMatch, Launch, Link, LinkSave, LinkSnapshot, Outcome, Preview, ProjectLaunch, ProjectOutcome, ProjectPreview, Read, Scope, Selection, Target } from './linear'
+import type { Catalog, Issue, IssueMatch, Launch, Link, LinkSave, LinkSnapshot, Outcome, Preview as LinearPreview, ProjectLaunch, ProjectOutcome, ProjectPreview, Read, Scope, Selection, Target } from './linear'
 import type { LinkEdit } from './linearLinks'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
@@ -16,6 +16,7 @@ import type { ModelRoute, OpenRouterStatus } from './openrouter'
 import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftLink, ShiftRun, ShiftsState } from './shifts'
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
+import type { ThreadUpdate } from './threadUpdates'
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
@@ -40,6 +41,12 @@ export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' |
  */
 export type NeedsYouReason = 'approval' | 'question' | 'text'
 
+/** An open request the board can approve once, addressed to the same handler as its thread card. */
+export interface BoardApproval {
+  source: 'pending' | 'outside'
+  id: string
+}
+
 /**
  * Every provider Orbit drives: the three agent CLIs, and `dot`, a ChatGPT dot reached over ChatGPT's own messaging (not
  * a CLI). Housekeeping and Tasks choose among a narrower set (their own types).
@@ -63,6 +70,11 @@ export const isCliProvider = (value: unknown): value is CliProvider => CLI_PROVI
 /** Where a rename went: on to the session's app, or kept in Orbit only, with why (its app takes none, or has no copy). */
 export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string }
 
+// Pairing material stays in the Mac helper. The renderer only sees the grant's state.
+export type MobileState = 'unavailable' | 'off' | 'pairing' | 'restoring' | 'offline' | 'home' | 'session'
+export interface MobileStatus { state: MobileState; revision: number }
+export type MobileAction = 'pair' | 'cancel' | 'reconnect' | 'revoke'
+
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
 
 /**
@@ -70,20 +82,21 @@ export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed'
  * session paused or resumed (foryou.status changed).
  */
 export type ChangeEvent =
+  | { kind: 'mobile' }
   | { kind: 'settings'; key: string }
   | { kind: 'outside' }
   | { kind: 'todos' }
   | { kind: 'foryou' }
-  /** A run Orbit drives changed (started, status, pending, done). */
-  | { kind: 'sessions' }
+  /** Without runIds, refresh every run. Heartbeats only change the board's activity time. */
+  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[] }
   /** The watched record of one session (`sessionKey`) was written. */
   /**
    * A session's record changed. When a reply Orbit held for it went out: `movedTo` is the session it continues in, and
    * `sent` the text delivered (every held message, joined as one reply).
    */
-  | { kind: 'thread'; key: string; movedTo?: SessionRef; sent?: string }
-  /** The shell commands Chad ran in a session's thread view (`!cmd`) changed: `shells` is them all now, by session key. */
-  | { kind: 'shells'; key: string; shells: ShellRun[] }
+  | { kind: 'thread'; key: string; movedTo?: SessionRef; sent?: string; replyError?: string }
+  /** The shell commands Chad ran in a session's thread view (`!cmd`) changed. Output-only updates include just the running commands. */
+  | { kind: 'shells'; key: string; shells: ShellRun[]; outputOnly?: boolean }
   /** A session's terminals changed (one opened or ended, or became busy or idle): `terminals` is them all now, by session key. */
   | { kind: 'terminals'; key: string; terminals: TerminalInfo[] }
   /** A theme file was added, edited or removed. */
@@ -100,6 +113,7 @@ export type ChangeEvent =
   | { kind: 'models' }
   /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
   | { kind: 'standing' }
+  | { kind: 'portable' }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
   /** Chad's groups of sites changed (sites.layout); the list itself did not. */
@@ -112,7 +126,7 @@ export type ChangeEvent =
   | { kind: 'openrouter' }
   /** A shift group, item or run changed (added, moved, started, an item's state, a stop); shifts.state() reads them. */
   | { kind: 'shifts' }
-  /** A notification was added, or they were marked read; notifications.list() reads them. */
+  /** Notifications were added, cleared or marked read; notifications.list() reads them. */
   | { kind: 'notifications' }
 
 /** Where the packaged app's update stands. */
@@ -434,6 +448,8 @@ export interface OutsideRow {
   needsYou: boolean
   /** Why it waits, while needsYou and the reason is known; absent otherwise (Claude desktop's own flag names none). */
   waitingReason?: NeedsYouReason
+  /** The approval this card can answer directly, when one is available. */
+  approval?: BoardApproval
   /** ISO time Chad last looked at it: focused in Claude desktop or opened from Orbit; null when never. */
   seenAt: string | null
   /** ISO time Chad marked it done (finished with it); null when he has not. */
@@ -487,8 +503,8 @@ export interface BoardLayout {
   /** A session card's key to its group's id; a card in no group is absent. */
   groupOf: Record<string, string>
   /**
-   * Keys of pinned cards in their tab order (pin order: a new pin goes last, until Chad reorders): a session's cardKey,
-   * or `group:<id>`. Each pinned card is also a tab, left of every other tab.
+   * Pins in tab order: a session's cardKey, `group:<id>`, or `child:<cardKey>` for a pin to a child thread.
+   * A new pin goes last until Chad reorders it.
    */
   pinned: string[]
 }
@@ -522,6 +538,16 @@ export type PluginReview = PluginAccess & { requestId: string; provider: Provide
 export interface OrbitBridge {
   plugins: PluginSettingsBridge
   pluginSurface: PluginSurfaceBridge
+  portable?: import('./portableAgents').PortableBridge
+  /** A packaged copy running from Applications, not from the disk image. */
+  readonly inApplications: boolean
+  screenshots: {
+    hasClipboardImage(): Promise<boolean>
+    /** The current clipboard image as PNG. */
+    read(): Promise<ArrayBuffer>
+    /** The last screenshot saved to the Desktop, or null if the Desktop chooser was canceled. */
+    last(): Promise<ArrayBuffer | null>
+  }
   commands: {
     list(target: CommandTarget, refreshPlugins?: boolean): Promise<CommandListing>
   }
@@ -609,6 +635,11 @@ export interface OrbitBridge {
      * when that fails). Resolves to the hook as it now is, or null when this launch does not manage it.
      */
     set(provider: HookProvider, on: boolean): Promise<ApprovalHookInfo | null>
+  }
+  /** Orbit Home pairing on this Mac, separate from providers’ own phone connections. */
+  mobile: {
+    status(): Promise<MobileStatus>
+    act(action: MobileAction, revision: number): Promise<void>
   }
   /** Chrome for sessions (Settings > Providers): each provider's setting is CHROME_KEYS in `settings`. */
   chrome: {
@@ -704,6 +735,8 @@ export interface OrbitBridge {
     scan(): Promise<void>
   }
   board: {
+    /** Mark the chosen sessions done together, including their checks. */
+    markDone(refs: SessionRef[]): Promise<void>
     /** Chad's groups (not dissolved) and pinned cards. */
     layout(): Promise<BoardLayout>
     /** Makes a group of these session cards (at least two keys), moving any out of their old groups; resolves to it. */
@@ -735,8 +768,8 @@ export interface OrbitBridge {
     url(path: string): string
   }
   sessions: {
-    /** The runs Orbit drives as board rows (kind 'run'), newest activity first. */
-    list(): Promise<OutsideRow[]>
+    /** All runs, or just the requested ids, as board rows (kind 'run'), newest activity first. */
+    list(runIds?: string[]): Promise<OutsideRow[]>
     /** Starts a run in the given folder; rejects when the folder does not exist. */
     start(input: NewSession): Promise<Run>
     /**
@@ -745,6 +778,10 @@ export interface OrbitBridge {
      * that can show a macOS privacy prompt. The view restored at launch and every reload leave it out.
      */
     thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
+    /** A live view can ask for only the rows changed since its last read. Null starts with a full snapshot. */
+    threadUpdate?(ref: SessionRef, base: number | null, opts?: { opened?: boolean }): Promise<ThreadUpdate>
+    /** An explicit visit clears this session's existing bell entries, including ones already marked read. */
+    clearNotices(ref: SessionRef): Promise<void>
     /** What a new session under this card's top session starts with (provider, model, folder, Fork); rejects when unknown. */
     childDefaults(ref: SessionRef): Promise<ChildDefaults>
     /**
@@ -759,18 +796,23 @@ export interface OrbitBridge {
      * Sends from the thread view: continues the session in place, or into the live process that holds it. Resolves to the
      * ref the view shows next (a run ref once Orbit drives it); rejects with the reason when it may not reply now.
      */
-    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string): Promise<SessionRef>
+    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string, liveCodex?: boolean): Promise<SessionRef>
     /**
      * Runs a shell command (`!cmd`) in the session's folder through Chad's login shell; starts no turn. It shows in the
      * thread as it runs, and his next reply carries it and its output to the agent. Rejects when the folder is unknown.
      */
-    shell(ref: SessionRef, command: string): Promise<void>
+    shell(ref: SessionRef, command: string, watched?: boolean): Promise<void>
+    dismissCheck(ref: SessionRef, id: string): Promise<void>
+    activity(): Promise<Activities>
+    previews(ref: SessionRef): Promise<Preview[]>
+    openPreview(ref: SessionRef, preview: Preview, https: boolean): Promise<void>
     /** Stops the shell commands running in the session, or only the one `runId` names. */
     stopShell(ref: SessionRef, runId?: string): Promise<void>
     /** Starts reading the terminal environment shell commands run with (a `!` was typed), so the first one does not wait. */
     warmShell(): Promise<void>
     /** Send again on the session's failed held reply: it goes once the session may be replied to, then those behind it. */
     retryHeld(ref: SessionRef): Promise<void>
+    dismissHeld(ref: SessionRef, row: number): Promise<void>
     /**
      * Renames the session (trimmed, 1 to 200 characters) and sends the name on to its provider app. `orbitOnly`: the
      * name stays in Orbit, `why` says why (the app takes no renames, or has no copy of it). Rejects an unknown session,
@@ -872,7 +914,7 @@ export interface OrbitBridge {
     lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
     issueProjects(scope: Scope, issueIds: string[]): Promise<Read<string[]>>
     issues(at: Selection): Promise<Read<Issue[]>>
-    preview(at: Target, draft?: PluginReview): Promise<Read<Preview>>
+    preview(at: Target, draft?: PluginReview): Promise<Read<LinearPreview>>
     projectPreview(at: Selection, draft?: PluginReview): Promise<Read<ProjectPreview>>
     start(request: Launch, access?: PluginAccess): Promise<Read<Outcome>>
     startProject(request: ProjectLaunch, access?: PluginAccess): Promise<Read<ProjectOutcome>>
@@ -1003,7 +1045,7 @@ export interface OrbitBridge {
     get(): Promise<DiscoveredModels>
   }
   hours: {
-    /** This week's agent hours, elapsed scheduled human hours and ratio, plus last week's final ratio. */
+    /** Active agent time in the last seven days and the preceding seven. */
     get(): Promise<WeekHours>
   }
   /** A session's terminal panel (shared/terminal.ts). */
@@ -1194,6 +1236,8 @@ export type NormalizedEvent = (
       historical?: true
       /** A user message Orbit sent while a turn ran: steered or queued into it, so it began no turn of its own. */
       steer?: true
+      /** A guarded worker correction must not be included in a later fresh start. */
+      automaticCorrection?: true
       /** The slash command a user message called, as Chad typed it (Send again sends it the same way). */
       command?: SlashCall
       /**

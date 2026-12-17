@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CODEX_ARCHIVED_CHECK, codexSource, codexSubagentSpans, DOT_ROLLOUT_MISS_MS, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
 import { COMPRESSED_SUFFIX, readThread } from '../../../../src/main/outside/thread/tail'
+import { BUNDLED_CODEX_BIN } from '../../../../src/main/providers/codex/binary'
 import { rolloutThreadSource } from '../../../../src/main/providers/codex/rollout'
 import type { Thread } from '../../../../src/main/providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../../../src/main/providers/codex/protocol/v2/ThreadListParams'
@@ -98,6 +99,12 @@ describe('codexSource', () => {
     expect(make().listingVersion).toBe(3)
   })
 
+  it('identifies a daemon-backed terminal even when its source is vscode', async () => {
+    const codex = fakeCodex()
+    codex.threads.push({ ...thread('terminal', 2_000), source: 'vscode' }, { ...thread('app', 1_000), originator: 'Codex Desktop', source: 'vscode' })
+    expect((await make(codex).list(0, {})).map((s) => s.startedIn)).toEqual(['terminal', 'codex_app'])
+  })
+
   it('a thread a ChatGPT dot created names the dot as its parent', async () => {
     const codex = fakeCodex()
     codex.threads.push({ ...thread('made-by-dot', 2_000), threadSource: DOT_THREAD_SOURCE }, { ...thread('typed', 1_000), threadSource: 'user' })
@@ -142,7 +149,15 @@ describe('codexSource', () => {
   it('a ref with path characters has no open target', () => {
     const source = make()
     expect(source.open({ nativeRef: '../etc/passwd', desktopSessionId: null })).toEqual({ url: null, resume: null })
-    expect(source.open({ nativeRef: 'abc-123', desktopSessionId: null })).toEqual({ url: 'codex://threads/abc-123', resume: 'codex resume abc-123' })
+    expect(source.open({ nativeRef: 'abc-123', desktopSessionId: null })).toEqual({ url: 'codex://threads/abc-123', resume: `${BUNDLED_CODEX_BIN} resume abc-123` })
+  })
+
+  it("resumes with the Codex CLI Orbit runs, never whichever codex is first on the PATH", () => {
+    // The PATH's codex can be another build (Homebrew's, which refuses the session's models on a ChatGPT login) or none.
+    const resume = (env: NodeJS.ProcessEnv) => codexSource({ codex: fakeCodex(), readHistory: async () => null, env }).open({ nativeRef: 'abc-123', desktopSessionId: null }).resume
+    expect(resume({ CODEX_HOME: '/tmp/orbit-codex-home' })).toBe('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex resume abc-123')
+    expect(resume({ ORBIT_CODEX_BIN: '/opt/codex/bin/codex' })).toBe('/opt/codex/bin/codex resume abc-123')
+    expect(resume({ ORBIT_CODEX_BIN: "/Users/x/My Tools/codex's" })).toBe("'/Users/x/My Tools/codex'\\''s' resume abc-123")
   })
 
   it('has no app state, watches the sessions folder, and caps a cursor to the whole second', () => {
@@ -541,7 +556,7 @@ describe('codexSubagentSpans', () => {
         },
       }
       const read = () => codexSubagentSpans(codex as never, 'session', since, { CODEX_HOME: home })
-      const subA = { id: 'rollout-2026-12-01T09-00-00-sub-a.jsonl@2026-12-01T09:05:00.000Z', startedAt: '2026-12-01T09:05:00.000Z', endedAt: '2026-12-01T09:40:00.000Z', ownRecord: true }
+      const subA = { worker: 'codex:sub-0', id: 'rollout-2026-12-01T09-00-00-sub-a.jsonl@2026-12-01T09:05:00.000Z', startedAt: '2026-12-01T09:05:00.000Z', endedAt: '2026-12-01T09:40:00.000Z', ownRecord: true }
 
       expect(await read()).toEqual([subA])
       // Once Codex compressed a rollout read before, its turns as read then still count, never streamed again.

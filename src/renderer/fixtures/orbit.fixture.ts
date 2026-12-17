@@ -2,7 +2,8 @@
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
  */
-import { checkGroupLabel, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
+import { delegationRunKey } from '../../shared/delegation'
+import { checkGroupLabel, childPinKey, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isPinnableKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { assertEffort, choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, modelRoute, SPEED_WAITS } from '../../shared/models'
@@ -11,15 +12,17 @@ import { markCurrent } from '../../shared/modelFamilies'
 import { CONTEXT_OPENER, sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
 import { sessionLink } from '../../shared/orbitLinks'
-import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
+import { homeRelative as relativeTo, isObserved, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
+import { ThreadUpdates } from '../../shared/threadUpdates'
 import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, SCRATCH, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { isActive, openKinds, runWaitingReason } from '../../shared/status'
+import { describePending } from '../../shared/pendingPrompt'
 import { joinParagraphs, searchTerms } from '../../shared/text'
 import { addDays, todayLocal } from '../../shared/dates'
 import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber, updateNotification } from '../../shared/notifications'
@@ -60,12 +63,12 @@ import {
 import { APPEARANCE_KEY, SYSTEM_COLOR } from '../../shared/themes'
 import type { AgentActionResult, AgentAuth, UpdatableProvider } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
-import type { OutsideApproval } from '../../shared/outsideApproval'
+import { allowShown, type OutsideApproval } from '../../shared/outsideApproval'
 import { offUnlessOn } from '../../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS } from '../../shared/remoteControl'
 import type { RemoteControlDevices, RemoteControlProvider, RemoteControlStatus } from '../../shared/remoteControl'
 import type { UsageSnapshot } from '../../shared/usage'
-import { weekHours, type WeekHours } from '../../shared/schedule'
+import type { WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
 import { CLOSED_LIST_MS, checkDate, checkKind, checkText, foldText, GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, stateForClose, undoKind, unsentInGroup } from '../../shared/todos'
 import { trimmedText } from '../../shared/guards'
@@ -95,6 +98,7 @@ import type {
   ChangeEvent,
   CliProvider,
   ForYouOp,
+  MobileStatus,
   NormalizedEvent,
   OrbitBridge,
   OutsideRow,
@@ -180,6 +184,7 @@ const itemView = ({ sourceRunId: _, ...item }: FixtureShiftItem): ShiftItem => i
 const runView = ({ kind: _kind, finishedAt: _finished, items, ...run }: FixtureShiftRun): ShiftRun => ({ ...run, items: items.map(({ sourceRunId: _, ...item }) => item) })
 
 export interface FixtureSeed {
+  mobile?: MobileStatus['state']
   runs?: Run[]
   events?: RunEvent[]
   pending?: PendingRequest[]
@@ -266,7 +271,7 @@ export interface FixtureSeed {
   linear?: { catalog: Catalog; issues: Issue[]; details: Detail[]; projectDetails?: Omit<ProjectDetail, 'issues'>[]; projectless?: IssueMatch[] }
   /** Chad's groups of sites, as sites.layout returns them; absent: none. */
   siteLayout?: SiteLayout
-  /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
+  /** Rolling agent hours as main counts them; absent: no agent time yet. */
   hours?: WeekHours
   /** Folders macOS kept a run's tools from, by run id, as main reads them from its record. */
   blockedFolders?: Record<string, string[]>
@@ -304,6 +309,7 @@ const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++cou
  * pending request answered once, a change broadcast after every mutation. With `simulate`, runs reply after a moment.
  */
 export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: boolean } = {}): FixtureBridge {
+  let mobile: MobileStatus = { state: seed.mobile ?? 'off', revision: 0 }
   const runs = clone(seed.runs ?? [])
   const events = clone(seed.events ?? [])
   const pending = clone(seed.pending ?? [])
@@ -340,10 +346,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
   let notifications = clone(seed.notifications ?? [])
-  // Like main: a downloaded update is listed first while it waits, unread until marked read.
+  // A fixture download is the newest event.
+  let readyAt = new Date().toISOString()
   let updateRead: string | null = null
   const listed = (): OrbitNotification[] => [
-    ...(update.ready === null ? [] : [updateNotification(update.ready, updateRead === update.ready)]),
+    ...(update.ready === null ? [] : [updateNotification(update.ready, updateRead === update.ready, readyAt)]),
     ...notifications,
   ]
   let usage: UsageSnapshot = seed.usage ?? {}
@@ -446,7 +453,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
     return clone(Object.fromEntries(visible.flatMap((p) => (byProvider[p] ? [[p, byProvider[p]]] : []))))
   }
-  const hours: WeekHours = seed.hours ?? weekHours(0, 0, Date.now())
   const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
   const threads = new Map(Object.entries(clone(seed.threads ?? {})))
   const taskLists = new Map(Object.entries(clone(seed.taskLists ?? {})))
@@ -454,6 +460,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let outsideApprovals = clone(seed.outsideApprovals ?? [])
   const worktreeCleanup = new Map(Object.entries(clone(seed.worktreeCleanup ?? {})))
   const approvalsOf = (provider: Provider, sessionId: string | null) => clone(outsideApprovals.filter((a) => a.provider === provider && a.sessionId === sessionId))
+  const withHeldApproval = (row: OutsideRow, sessionId: string | null): OutsideRow => {
+    const held = outsideApprovals.find((a) => a.provider === row.provider && a.sessionId === sessionId)
+    if (!held) return row
+    return {
+      ...row,
+      needsYou: true,
+      waitingReason: 'approval',
+      ...(!row.approval && allowShown(held, false) ? { approval: { source: 'outside', id: held.id } } : {}),
+    }
+  }
   /** A run that continues an outside session's history (a fork, or one Orbit took over): that history comes first. */
   const runHistory = new Map<string, ThreadItem[]>(Object.entries(clone(seed.runThreads ?? {})))
   /** The board row each run started from a thread view was started under (main keeps runs.parent_ref; the fixture's rows have no native refs). */
@@ -501,6 +517,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const r = runs.find((x) => x.id === id)
     if (!r) throw new Error(`Unknown run ${id}`)
     return r
+  }
+
+  const clearNotices = (ref: SessionRef) => {
+    const card = ref.type === 'run' ? run(ref.id) : parseCardKey(outside.find((o) => o.id === ref.id)?.cardKey ?? '')
+    if (!card || ('kind' in card && card.kind !== 'session') || !card.nativeRef) return
+    const link = sessionLink(card.provider, card.nativeRef)
+    const kept = notifications.filter((n) => n.kind !== 'session' || n.link !== link)
+    if (kept.length === notifications.length) return
+    notifications = kept
+    emit({ kind: 'notifications' })
   }
 
   const todo = (id: string) => {
@@ -759,11 +785,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const runRow = (r: Run): OutsideRow => {
     const first = events.find((e) => e.runId === r.id && e.event.type === 'message' && e.event.role === 'user')
     const at = r.lastEventAt ?? r.startedAt
-    const waitingReason = runWaitingReason(r, openPending(r.id).map((p) => p.kind))
+    const open = openPending(r.id)
+    const waitingReason = runWaitingReason(r, open.map((p) => p.kind))
+    const pendingApproval = isObserved(r) ? undefined : open.find((p) => p.kind === 'approval')
+    const view = pendingApproval && describePending(pendingApproval)
     const route = modelRoute(r.model, r.provider)
     const shift = shiftLinkOf(r)
     const linked = linearRuns.get(r.id)
-    return {
+    const row: OutsideRow = {
       id: r.id,
       kind: 'run',
       provider: r.provider,
@@ -782,6 +811,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       resumeCommand: r.nativeRef ? resumeCommand(r, r.nativeRef) : null,
       needsYou: waitingReason !== undefined,
       ...(waitingReason ? { waitingReason } : {}),
+      ...(pendingApproval && view?.kind === 'approval' && !view.acceptBlocked
+        ? { approval: { source: 'pending', id: pendingApproval.id } }
+        : {}),
       seenAt: r.outputSeenAt,
       markedDoneAt: runsDone.get(r.id) ?? null,
       parentId: boardParent(runParents.get(r.id)),
@@ -793,6 +825,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       // As main's shiftLinks: an item's own session, and the thread it was added from, carry its run's link.
       ...(shift ? { shift } : {}),
     }
+    return withHeldApproval(row, r.nativeRef)
   }
 
   const boardGroup = (id: string) => {
@@ -828,7 +861,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** Like main's dropCard: a card that left the board for good leaves its group and pins. */
   const dropCard = (cardKey: string) => {
     leaveGroup(cardKey)
-    pinned = pinned.filter((k) => k !== cardKey)
+    pinned = pinned.filter((k) => k !== cardKey && k !== childPinKey(cardKey))
   }
 
   /** A child's recorded parent while that row is still on the board (a run or an outside session); else none. */
@@ -944,6 +977,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           ? WAITING_FOR_YOU
           : { text: `Finished in ${placeOf(o)}`, tone: 'tertiary' },
       working: false,
+      answerComplete: o.lastTurn === 'completed',
       stoppable: PROVIDER_TRAITS[o.provider].stoppable,
       shell: PROVIDER_TRAITS[o.provider].shell,
       thread: clone(threads.get(o.id) ?? null),
@@ -1022,6 +1056,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     return r
   }
 
+  const threadUpdates = new ThreadUpdates()
   const bridge: FixtureBridge = {
     pluginSurface: {
       openReference: async () => {},
@@ -1043,6 +1078,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       remove: async () => [],
     },
     fixture: true,
+    inApplications: true,
     // Every word as a case-insensitive substring, like the real index; dismissed decisions are left out.
     addOutside: (row) => {
       outside.push(clone(row))
@@ -1075,10 +1111,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     outside: {
-      list: async () => clone(outside.map(withChecks)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      list: async () => clone(outside.map((row) => withHeldApproval(withChecks(row), row.id))).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
       setDone: async (id, done) => {
         const o = outside.find((x) => x.id === id)
         if (!o) throw new Error(`Unknown outside session ${id}`)
+        if (done) clearNotices({ type: 'outside', id })
         o.markedDoneAt = done ? new Date().toISOString() : null
         emit({ kind: 'outside' })
       },
@@ -1086,6 +1123,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const o = outside.find((x) => x.id === id)
         // The fixture opens nothing; it only refuses what main would.
         if (!o?.opensIn) throw new Error('This session has no app to open it in.')
+        clearNotices({ type: 'outside', id })
       },
       dismiss: async (id) => {
         const at = outside.findIndex((o) => o.id === id)
@@ -1109,6 +1147,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         ],
         heldElsewhere: false,
       }),
+    },
+    screenshots: {
+      hasClipboardImage: async () => false,
+      last: async () => { throw new Error('No screenshots found on your Desktop.') },
+      read: async () => { throw new Error('No image available') },
     },
     files: {
       // A small tree, so the composers' `@` menus show in the preview.
@@ -1494,6 +1537,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     chrome: { installed: async () => seed.chromeInstalled ?? true },
     // Like main: off while the setting is off, else the seed's state; a pairing code works for 10 minutes.
+    mobile: {
+      status: async () => ({ ...mobile }),
+      act: async (action, revision) => {
+        if (revision !== mobile.revision) return
+        const state = action === 'pair' ? 'pairing' : action === 'reconnect' ? 'restoring'
+          : action === 'cancel' && mobile.state === 'restoring' ? 'offline' : 'off'
+        mobile = { state, revision: revision + 1 }
+        emit({ kind: 'mobile' })
+      },
+    },
     remoteControl: {
       status: async (provider) =>
         offUnlessOn(settings.get(REMOTE_CONTROL_KEYS[provider]))
@@ -1695,18 +1748,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     // Like main: an answer takes the box away once, and a second answer finds it gone.
     approvals: {
-      answer: async (approvalId: string) => {
-        const approval = outsideApprovals.find(a => a.id === approvalId)
-        if (!approval) return { ok: false as const, reason: 'gone' as const }
-        outsideApprovals = outsideApprovals.filter(a => a.id !== approvalId)
-        const row = outside.find(o => o.provider === approval.provider && o.id === approval.sessionId)
-        if (row?.waitingReason === 'approval' && !approvalsOf(row.provider, row.id).length) {
-          row.needsYou = false
-          delete row.waitingReason
-        }
+      answer: async (approvalId, answer, sawFull = false) => {
+        const held = outsideApprovals.find((a) => a.id === approvalId)
+        if (!held) return { ok: false, reason: 'gone' }
+        if (answer !== 'deny' && !allowShown(held, sawFull)) return { ok: false, reason: 'not_shown' }
+        outsideApprovals = outsideApprovals.filter((a) => a.id !== approvalId)
         emit({ kind: 'outside' })
         emit({ kind: 'sessions' })
-        return { ok: true as const }
+        return { ok: true }
       },
       full: async (approvalId: string) => seed.outsideApprovalInputs?.[approvalId] ?? null,
     },
@@ -1758,6 +1807,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       list: async () => clone(seed.releaseNotes ?? { releases: null, error: null }),
     },
     setUpdate: (version) => {
+      if (version !== update.ready) readyAt = new Date().toISOString()
       update = { ...update, ready: version, downloading: update.downloading === version ? null : update.downloading }
       emit({ kind: 'update', ...update })
       emit({ kind: 'notifications' })
@@ -1987,9 +2037,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       emit({ kind: 'models' })
     },
     hours: {
-      get: async () => clone(hours),
+      get: async () => clone(seed.hours ?? { agentMs: 0, previousAgentMs: 0 }),
     },
     board: {
+      markDone: async (refs) => {
+        const at = new Date().toISOString()
+        for (const ref of refs) {
+          if (ref.type === 'run') runsDone.set(ref.id, at)
+          else outside.find((row) => row.id === ref.id)!.markedDoneAt = at
+          clearNotices(ref)
+        }
+        if (refs.some((r) => r.type === 'outside')) emit({ kind: 'outside' })
+        if (refs.some((r) => r.type === 'run')) emit({ kind: 'sessions' })
+      },
       layout: async () => clone({ groups: boardGroups, groupOf: Object.fromEntries(groupOf), pinned }),
       // Like main: at least two distinct session cards.
       group: async (cardKeys, label) => {
@@ -2029,9 +2089,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       // A new pin goes last; pinning twice or unpinning what is not pinned changes nothing. Like main, a group's pin
       // needs the group live (a dissolved one is gone here).
       pin: async (cardKey, on) => {
+        if (!isPinnableKey(cardKey)) throw new Error(`Cannot pin ${cardKey}`)
         const card = parseCardKey(cardKey)
-        if (!card) throw new Error(`Cannot pin ${cardKey}`)
-        if (on && card.kind === 'group') boardGroup(card.groupId)
+        if (on && card?.kind === 'group') boardGroup(card.groupId)
         if (on && groupOf.has(cardKey)) throw new Error('A card in a group is pinned through its group')
         if (on && !pinned.includes(cardKey)) pinned.push(cardKey)
         if (!on) pinned = pinned.filter((k) => k !== cardKey)
@@ -2060,13 +2120,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     sessions: {
-      list: async () =>
-        clone(runs.map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
-      // Like main: the folder must be absolute (the fixture has no disk, so any absolute folder exists).
+      clearNotices: async (ref) => clearNotices(ref),
+      list: async (ids) =>
+        clone(runs.filter((run) => !ids || ids.includes(run.id)).map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      // Like main, accept Scratch or an absolute folder. The fixture has no disk.
       start: async (input) => {
         if (!input.text.trim() && !input.images?.length) throw new Error('Invalid message')
-        if (!input.folder.startsWith('/')) throw new Error(`No folder at ${input.folder}`)
-        const { parent, images, ...rest } = input
+        if (input.folder !== SCRATCH && !input.folder.startsWith('/')) throw new Error(`No folder at ${input.folder}`)
+        const { parent, images, delegation, ...rest } = input
+        if (rest.folder === SCRATCH) rest.folder = '/tmp/orbit-fixture-' + crypto.randomUUID()
         if (parent?.fork) {
           const blocked = childDefaults(parent.ref).forkBlocked[input.provider]
           if (blocked) throw new Error(blocked)
@@ -2079,9 +2141,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const context = view?.thread && !native ? sessionContextOf({ title: view.title, folder: view.folder, thread: view.thread }) : null
         const text = context ? `${input.text.trim()}\n\n${context}` : input.text.trim()
         const r = startBoardRun({ ...rest, text, images: saveAttachments(images) }, native ? items : [], 'orbit', parent?.ref.id)
+        if (delegation) settings.set(delegationRunKey(r.id), delegation)
         return clone(r)
       },
       thread: async (ref) => sessionThread(ref),
+      threadUpdate: (ref, base, options) => threadUpdates.read(ref, base, () => bridge.sessions.thread(ref, options)),
       childDefaults: async (ref) => clone(childDefaults(ref)),
       // The fixture has no disk: every folder is there.
       goneFolders: async () => [],
@@ -2095,14 +2159,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       // The fixture's records are its events, and every change it makes already broadcasts the thread.
       watch: async () => {},
-      unwatch: async () => {},
+      unwatch: async (ref) => threadUpdates.clear(ref),
       // The fixture has no disk to run commands on.
       shell: async () => {
         throw new Error('The fixture runs no shell commands')
       },
+      activity: async () => [],
+      previews: async () => [],
+      openPreview: async () => {},
+      dismissCheck: async () => {},
       stopShell: async () => {},
       warmShell: async () => {},
       retryHeld: async () => {},
+      dismissHeld: async () => {},
       reply: async (ref, text, images) => {
         if (ref.type === 'run') {
           await bridge.runs.continue(ref.id, text, images)
@@ -2172,8 +2241,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       setDone: async (runId, done) => {
         run(runId)
-        if (done) runsDone.set(runId, new Date().toISOString())
-        else runsDone.delete(runId)
+        if (done) {
+          clearNotices({ type: 'run', id: runId })
+          runsDone.set(runId, new Date().toISOString())
+        } else runsDone.delete(runId)
         emit({ kind: 'sessions' })
       },
       folders: async () =>
@@ -3359,7 +3430,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         checkedAt: ago(3),
       },
     },
-    hours: weekHours(61 * 3_600_000, 24 * 3_600_000, now - 2.5 * 86_400_000, 1.8),
+    hours: { agentMs: 136.8 * 3_600_000, previousAgentMs: 112.4 * 3_600_000 },
     standing: sampleStanding(now),
     sites: sampleSites(now),
     linear: sampleLinear(now),

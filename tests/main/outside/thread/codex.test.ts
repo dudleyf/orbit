@@ -24,6 +24,23 @@ const readCodexThread = (path: string) => readThread(path, parseCodexThread)
 const readCodexRecord = (path: string) => readThreadRecord(path, parseCodexThread)
 
 describe('readCodexThread', () => {
+  it('only treats the last assistant text in the completed turn as a source of follow-ups', async () => {
+    const event = (type: string) => JSON.stringify({ type: 'event_msg', payload: { type } })
+    const answer = (phase: string | null) => JSON.stringify({ type: 'response_item',
+      payload: { type: 'message', role: 'assistant', phase, content: [{ type: 'output_text', text: 'I can review the checklist.' }] } })
+    const read = (...lines: string[]) => readCodexRecord(write(lines.join('\n') + '\n'))
+    const start = event('task_started')
+    const end = event('task_complete')
+    for (const phase of ['commentary', 'partial_answer']) {
+      const record = await read(start, answer(phase), end)
+      expect(record?.thread.items).toHaveLength(1)
+      expect(record?.answerComplete).toBe(false)
+    }
+    expect((await read(start, answer(null), event('turn_aborted'), start, end))?.answerComplete).toBe(false)
+    expect((await read(start, answer('commentary'), answer('final_answer'), end))?.answerComplete).toBe(true)
+    expect((await read(start, answer(null), end))?.answerComplete).toBe(true)
+  })
+
   it('reads user and assistant messages and groups tool calls between them, oldest first', async () => {
     expect(await readCodexThread(write(FIXTURE))).toEqual({
       items: [

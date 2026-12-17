@@ -19,9 +19,10 @@ export const NO_TELL_FOLDER = 'No folder to run it in yet: add it on the Shifts 
 /**
  * Tasks' composer, which talks to the Tasks session. That session has no tools, so the box offers only what it can use:
  * text, voice dictation and attached files, as every box takes them (a file its agent does not read inline reaches it
- * as its saved path); no model or permission picker, and no `/`, `!` or `@` (a `!` message goes as typed). No week's ratio either (the dock beside it shows one), and Up recalls only what was told to Tasks. The
- * session's one-line reply (or "Sent." when it has none) shows above the box until the next message, which clears it
- * at once; while a message is out the line says Tasks is reading it. A failed message stays in the box with its error.
+ * as its saved path); no model or permission picker, and no `/`, `!` or `@` (a `!` message goes as typed).
+ * Up recalls only what was told to Tasks. The session's one-line reply (or "Sent." when it has none) shows above the
+ * box until the next message clears it. While a message is out the line says Tasks is reading it. A failed message
+ * stays in the box with its error.
  * Its folder chips are the Tasks default extra folders, saved as they change: the sessions a Tasks send starts get
  * them, never the Tasks session. Add folder is off while the saved ones are being read.
  */
@@ -65,7 +66,6 @@ export function TellComposer({ mode, ...shell }: ShellProps & { mode: TellCompos
       action={action}
       commands={NO_COMMANDS}
       sentStore={TASKS_STORE}
-      ratio={false}
       onSend={tell}
       lead={
         reading ? (

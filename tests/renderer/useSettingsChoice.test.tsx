@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { useSettingsChoice } from '../../src/renderer/state/useSettingsChoice'
 import type { OrbitBridge } from '../../src/shared/types'
+import { deferred } from '../deferred'
 import { memorySettings } from './helpers'
 
 const KEY = 'choice'
@@ -26,6 +27,19 @@ describe('useSettingsChoice', () => {
     await act(async () => reread('a'))
     expect(result.current.value).toBe('c')
     await act(async () => landed())
+  })
+
+  it('keeps saving until every write in a pick settles, even after one fails', async () => {
+    const settings = memorySettings({ [KEY]: 'a' })
+    const other = deferred<void>()
+    settings.set.mockRejectedValueOnce(new Error('disk full')).mockReturnValueOnce(other.promise)
+    const { result } = renderHook(() => useSettingsChoice(settings, 'a', read))
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    await act(async () => result.current.write('b', [[KEY, 'b'], ['related', 'b']]))
+    expect(result.current.saving).toBe(true)
+    await act(async () => other.resolve())
+    expect(result.current.saving).toBe(false)
+    expect(result.current.error).toBe('Not saved: disk full')
   })
 
   it('a stale failure is not reported once a newer pick has saved', async () => {

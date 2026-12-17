@@ -1,16 +1,16 @@
 import { execFile, spawn as spawnChild } from 'node:child_process'
 import { lstat, readdir, readFile, rmdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { isRecord } from '../../shared/guards'
-import { TICKET_ID, wholeTicketId } from '../../shared/tickets'
+import { isRecord, isUuid } from '../../shared/guards'
+import { isTicketId, type TicketState } from '../../shared/tickets'
 import { claudeSettingsPath } from '../hooks/claudeSettings'
 import { parseJsonObject } from '../jsonl'
 import { claudeChildEnv, resolveClaudeBin } from '../providers/claude/binary'
 import { claudeProjectsDir } from '../providers/claude/history'
 import { claudeServerName } from '../providers/claude/stream'
 import { type ChildLike, collectStderr, retryingLookup, withStderr } from '../providers/common'
-import { baseName, resultTexts } from '../tickets/parse'
-import { connectorPermissions, TICKET_READS, usesConnectors } from './connectors'
+import { baseName, isIssueUrl, isToolResultError, issueRecords, issueStatus, issueUuid } from '../tickets/parse'
+import { connectorPermissions, LINEAR, TICKET_READS, usesConnectors } from './connectors'
 import { TASKS, parseOutput } from './prompts'
 import {
   HOUSEKEEPING_MODELS,
@@ -191,14 +191,16 @@ export class ClaudeHousekeeper implements Housekeeper {
     const started = Date.now()
     let bin = ''
     let args: string[] = []
+    let servers: string[] = []
     // The timeout covers the server listing too; a listing that ends after it spawns nothing.
     const value = await runCall(this.calls, task, this.deps.timeoutMs ?? HOUSEKEEPING_TIMEOUT_MS, {
       prepare: async () => {
         bin = await this.bin.get()
-        args = claudeArgs(task, usesConnectors(task) ? await this.connectorServers(bin) : [])
+        servers = usesConnectors(task) ? await this.connectorServers(bin) : []
+        args = claudeArgs(task, servers)
       },
       spawn: (cwd) => (this.deps.spawn ?? defaultSpawn)(bin, args, { cwd }),
-      parse: (child) => collect(task, child, TASKS[task].prompt(input)),
+      parse: (child) => collect(task, child, input, servers),
       cleanup: (cwd) => removeScratchProject(cwd, this.deps.projectsDir),
     }).catch((err: unknown) => {
       this.bin.reset()
@@ -222,7 +224,7 @@ export class ClaudeHousekeeper implements Housekeeper {
 }
 
 /** Writes the prompt, waits for exit, and returns the task output parsed from the CLI's result. */
-function collect(task: HousekeepingTask, child: ChildLike, prompt: string): Promise<unknown> {
+function collect(task: HousekeepingTask, child: ChildLike, input: string, servers: string[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let out = ''
     const stderr = collectStderr(child.stderr)
@@ -235,13 +237,13 @@ function collect(task: HousekeepingTask, child: ChildLike, prompt: string): Prom
         if (code !== 0 && !out.trim()) {
           throw new Error(withStderr(`housekeeping ${task}: claude exited with ${signal ? `signal ${signal}` : `code ${code}`}`, stderr))
         }
-        resolve(parseResult(task, out))
+        resolve(parseResult(task, out, input, servers))
       } catch (err) {
         reject(err)
       }
     })
     child.stdin.on('error', () => {}) // a child that died early surfaces through 'close'
-    child.stdin.end(prompt)
+    child.stdin.end(TASKS[task].prompt(input))
   })
 }
 
@@ -257,32 +259,69 @@ function jsonRecord(text: string): Record<string, unknown> | null {
   return isRecord(value) ? value : null
 }
 
-function parseResult(task: HousekeepingTask, out: string): unknown {
-  const stream = task === 'tickets' ? readTicketStream(out) : null
+function parseResult(task: HousekeepingTask, out: string, input: string, servers: string[]): unknown {
+  const stream = task === 'tickets' ? readTicketStream(out, servers) : null
   const r = stream ? stream.result : (jsonRecord(out) as CliResult | null)
   if (!r) throw new Error(`housekeeping ${task}: claude printed no JSON result: ${out.slice(0, 200)}`)
   if (r.is_error) throw new Error(`housekeeping ${task}: claude failed: ${String(r.result ?? 'unknown error')}`)
   if (!stream) return parseOutput(task, r.structured_output ?? r.result)
   // Without a Linear read that returned, the states the model gives are not Linear's and are not applied.
   if (!stream.linearRead) throw new Error('housekeeping tickets: no Linear lookup ran (no get_issue or list_issues call returned)')
-  // Each state stands only on a read that returned its ticket: one read cannot vouch for a ticket it never showed.
   const output = parseOutput(task, r.structured_output ?? r.result) as TicketsOutput
-  return { ...output, tickets: output.tickets.filter((t) => stream.shown.has(t.id)) }
+  return { tickets: verifiedStates(input, output.tickets, stream.issues) }
 }
 
-/** A ticket identifier anywhere in a result's text, whole (INT-2426 does not show INT-24). */
-const TICKET_IDS = wholeTicketId(TICKET_ID, 'g')
+interface ReadIssue extends TicketState {
+  prior: string[]
+}
+
+/** Only structured issue fields can establish identity. A model may fill a missing state field if the read agrees. */
+function verifiedStates(input: string, states: TicketState[], issues: ReadIssue[]): TicketState[] {
+  const verified: TicketState[] = []
+  for (const line of input.split('\n')) {
+    const [key, uid] = line.trim().split(/\s+/)
+    if (!isTicketId(key)) continue
+    const uuid = isUuid(uid) ? uid.toLowerCase() : undefined
+    const ids = new Set(issues.filter((issue) =>
+      issue.id === key || (!!uuid && issue.uuid === uuid) || issue.prior.includes(key),
+    ).map((issue) => issue.id))
+    if (ids.size !== 1) continue
+    const [id] = ids
+    const records = issues.filter((issue) => issue.id === id)
+    const uuids = new Set(records.map((issue) => issue.uuid).filter(Boolean))
+    if (uuids.size > 1 || (uuid && uuids.size && !uuids.has(uuid))) continue
+    const names = new Set(records.map((issue) => issue.status).filter((name) => name !== null))
+    const types = new Set(records.map((issue) => issue.statusType).filter((type) => type !== null))
+    if (names.size > 1 || types.size > 1) continue
+    const [name] = names
+    const [type] = types
+    const summaries = name || type
+      ? states.filter((state) => state.id === id && (!name || state.status === name) && (!type || state.statusType === type))
+      : []
+    const summary = summaries.length === 1 ? summaries[0] : undefined
+    const [readUuid] = uuids
+    const urls = new Set(records.map((issue) => issue.url).filter(Boolean))
+    verified.push({
+      id, status: name ?? summary?.status ?? null, statusType: type ?? summary?.statusType ?? null,
+      ...(id !== key ? { previousId: key } : {}),
+      ...(readUuid ? { uuid: readUuid } : {}),
+      ...(urls.size === 1 ? { url: [...urls][0] } : {}),
+    })
+  }
+  return verified
+}
 
 /**
  * Reads `claude -p --output-format stream-json --verbose` output: the final `result` line (it carries
  * `structured_output` and `is_error` as the json output does), whether an assistant `tool_use` of a Linear read was
- * answered by a `tool_result` that is not an error, and the ticket ids the text of those answers shows. A ToolSearch
+ * answered by a `tool_result` that is not an error, and the issue records those answers returned. A ToolSearch
  * call alone, a denied call or a failed one is no lookup. Shapes recorded from the CLI on 2026-12-02 (a denied call's
  * tool_result has `is_error: true`).
  */
-function readTicketStream(out: string): { result: CliResult | null; linearRead: boolean; shown: Set<string> } {
+function readTicketStream(out: string, servers: string[]): { result: CliResult | null; linearRead: boolean; issues: ReadIssue[] } {
+  const linearServers = new Set(servers.filter((server) => LINEAR.server.test(server)).map((server) => `mcp__${server}`))
   const reads = new Set<string>()
-  const shown = new Set<string>()
+  const issues: ReadIssue[] = []
   let result: CliResult | null = null
   let linearRead = false
   for (const line of out.split('\n')) {
@@ -297,16 +336,28 @@ function readTicketStream(out: string): { result: CliResult | null; linearRead: 
     for (const block of content) {
       if (!isRecord(block)) continue
       if (msg.type === 'assistant' && block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-        if (TICKET_READS.includes(baseName(block.name))) reads.add(block.id)
+        const server = block.name.slice(0, block.name.lastIndexOf('__'))
+        const tool = baseName(block.name)
+        if (!linearServers.has(server) || !TICKET_READS.includes(tool)) continue
+        reads.add(block.id)
       } else if (msg.type === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
-        if (reads.has(block.tool_use_id) && block.is_error !== true) {
-          linearRead = true
-          for (const text of resultTexts(block.content)) for (const [id] of text.matchAll(TICKET_IDS)) shown.add(id)
+        const call = block.tool_use_id
+        if (!reads.delete(call) || isToolResultError(block) || isToolResultError(block.content)) continue
+        linearRead = true
+        for (const issue of issueRecords(block.content)) {
+          const id = isTicketId(issue.identifier) ? issue.identifier : isTicketId(issue.id) ? issue.id : null
+          if (!id || (isUuid(issue.uuid) && isUuid(issue.id) && issue.uuid.toLowerCase() !== issue.id.toLowerCase())) continue
+          issues.push({
+            id, uuid: issueUuid(issue),
+            url: typeof issue.url === 'string' && isIssueUrl(issue.url, id) ? issue.url : undefined,
+            prior: Array.isArray(issue.previousIdentifiers) ? issue.previousIdentifiers.filter(isTicketId) : [],
+            ...issueStatus(issue),
+          })
         }
       }
     }
   }
-  return { result, linearRead, shown }
+  return { result, linearRead, issues }
 }
 
 function defaultSpawn(bin: string, args: string[], opts: { cwd: string }): ChildLike {

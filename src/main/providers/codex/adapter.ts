@@ -1,10 +1,13 @@
+import type { OutgoingMessage } from '../types'
+import { resumeCommand, shellWord } from '../../../shared/runs'
+import { withoutDelegation } from '../../../shared/orbitContext'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { PermissionProfile } from '../../../shared/types'
 import { isFile, textWithoutFileLines, withFileLines, type UserMessage } from '../../../shared/attachments'
 import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../shared/commands'
-import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
+import { assertCommandsOnPath, collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
@@ -22,11 +25,13 @@ import { sameFolders } from '../../../shared/extraFolders'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
   CODEX_INITIALIZE,
+  binIdentity,
   codexServerBusyThreads,
   codexServerLogSince,
   codexServerLogSize,
   codexServerSocket,
   codexTerminalSocket,
+  externalTerminalSocket,
   connectCodexServer,
   ensureCodexServer,
   NO_THREAD_RE,
@@ -145,6 +150,8 @@ export interface CodexAdapterOptions {
    * `spawn` and no steps given, nothing, since that child ends with its connection.
    */
   serverSteps?: CodexServerSteps
+  /** Another session can be between resume and send even when no turn has started yet. */
+  launchPending?: (runId: string, caller?: AbortSignal) => boolean
   /** Brings the folder's injection folder (the skills of other providers, as Codex skills) up to date, for skills/extraRoots/set. Required, so none skips the built-ins (skillInjector). */
   injectSkills: InjectSkills
   /**
@@ -366,6 +373,10 @@ interface Landing {
 }
 
 interface Session {
+  /** One private listener for this live thread, created only when the thread view needs a terminal command. */
+  externalRelay?: Promise<TerminalRelay | null>
+  /** Terminal turns awaiting our notification, by id (null for a command answered without one) and deadline. */
+  terminalLandings?: Map<string | null, number>
   runId: string
   threadId: string
   /**
@@ -505,6 +516,8 @@ interface Link {
   close(): void
   /** Orbit's app-server's OpenRouter key digest (serverEnvKey) once it is ensured; a child's: never set. */
   serverEnvKey?: string
+  /** Only a detached server may survive a replacement of its executable. */
+  binaryReplaced?(): boolean
 }
 
 interface Connection {
@@ -539,7 +552,7 @@ interface Connection {
  * saved paths for Codex to read from disk, ahead of the text (the part left out when both are empty and images carry
  * the message).
  */
-const userInput = (message: UserMessage): UserInput[] => {
+export const userInput = (message: UserMessage): UserInput[] => {
   const { images } = message
   const said = withFileLines(message.text, images)
   return [
@@ -703,6 +716,11 @@ export class CodexAdapter implements ProviderAdapter {
     await this.modelRoute(model)
   }
 
+  async checkLaunch(requiredCommands: readonly string[]): Promise<void> {
+    if (!this.conn || this.conn.gone) assertCodexBin(this.opts.binPath ?? codexBinPath(this.env))
+    assertCommandsOnPath(requiredCommands, this.env)
+  }
+
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {
     return this.hub.onEvent(cb)
   }
@@ -761,8 +779,9 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Raw protocol call, also used for housekeeping (thread/list, thread/archive, model/list). */
-  async call<T = unknown>(method: string, params: unknown): Promise<T> {
+  async call<T = unknown>(method: string, params: unknown, beforeRequest?: () => void): Promise<T> {
     const rpc = await this.connect()
+    beforeRequest?.()
     try {
       return (await this.request(rpc, method, params)) as T
     } catch (err) {
@@ -874,6 +893,55 @@ export class CodexAdapter implements ProviderAdapter {
   /** The relays of the terminals open now (terminalLaunch); each closed when its terminal ends or Orbit quits. */
   private readonly relays = new Set<TerminalRelay>()
 
+  /** Only share threads Orbit has actually joined. Reading a thread must never start or resume a provider. */
+  async sharedResumeCommand(threadId: string): Promise<string | null> {
+    const session = this.sessions.get(this.threadToRun.get(threadId) ?? '')
+    if (!session || this.opts.spawn || !this.conn?.up || session.tools === 'none') return null
+    const command = resumeCommand({ provider: 'codex' }, threadId, this.opts.binPath ?? codexBinPath(this.env))
+    if (!command) return null
+    const relay = await (session.externalRelay ??= this.externalTerminal(session).catch(() => null))
+    if (!relay) delete session.externalRelay
+    return relay && this.sessions.get(session.runId) === session ? `${command} --remote ${shellWord('unix://' + relay.path)}` : null
+  }
+
+  private async externalTerminal(session: Session): Promise<TerminalRelay | null> {
+    await removeStaleTerminalSockets(new Set([...this.relays].map((r) => r.path)))
+    const id = session.threadId
+    const target = trustedCodexSocket(codexServerSocket())
+    const gate = this.terminalGate({ nativeRef: id, folder: session.folder })
+    const relay = await startTerminalRelay(externalTerminalSocket(), () => {
+      if (this.sessions.get(session.runId) !== session || trustedCodexSocket(codexServerSocket()) !== target) {
+        throw new Error('This Codex session has ended')
+      }
+      return target
+    }, {
+      gated: (method, params) => method === 'thread/resume' || gate.gated(method, params),
+      run: async (method, params, send, ended) => {
+        if (method !== 'thread/resume') return gate.run(method, params, send, ended)
+        if (!isRecord(params) || params['threadId'] !== id || params['history'] != null || params['path']) {
+          throw new Error('Use this command only for the Codex thread that shared it')
+        }
+        await send()
+      },
+    }, (ended) => {
+      this.terminalThreads.set(id, (this.terminalThreads.get(id) ?? 0) + 1)
+      ended.addEventListener('abort', () => this.terminalEnded(id), { once: true })
+    })
+    if (!relay) return null
+    if (this.sessions.get(session.runId) !== session) {
+      relay.close()
+      return null
+    }
+    this.relays.add(relay)
+    return relay
+  }
+
+  private endExternalTerminal(session: Session): void {
+    void session.externalRelay?.then((relay) => {
+      if (relay && this.relays.delete(relay)) relay.close()
+    })
+  }
+
   /**
    * The Codex TUI on the run's thread, as a client of Orbit's own app-server (`--remote`), never a server of its own:
    * two servers writing one thread's rollout would diverge. The server is started first when it is not running. The
@@ -905,17 +973,41 @@ export class CodexAdapter implements ProviderAdapter {
   /**
    * `send`, a terminal's call that starts or steers a turn on `thread`: the turn Codex answers it started or steered
    * (turn/start's and review/start's `turn`, on the review's thread; turn/steer's `turnId`) goes in terminalTurns until it
-   * completes. A call whose answer names none (a refusal, a goal Codex did not start) holds the thread for nothing.
+   * completes. Compact and a newly active goal can instead acknowledge before telling us the turn id.
    * Not async: a terminal that went before it was sent throws at once (RelayEndedError), never as a late answer.
    */
-  private terminalTurn(thread: string, send: () => Promise<RelayAnswer>): Promise<RelayAnswer> {
-    return send().then((answer) => {
+  private terminalTurn(thread: string, method: string, send: () => Promise<RelayAnswer>): Promise<RelayAnswer> {
+    const sent = send()
+    const deadline = () => Date.now() + (this.opts.landingTimeoutMs ?? LANDING_MS)
+    // A compact or goal can start on our connection before its id-less reply reaches the terminal.
+    // Reserve the slot before the reply so the notification can clear it in either order.
+    if (method === 'thread/compact/start' || method === 'thread/goal/set') {
+      const session = this.sessions.get(this.threadToRun.get(thread) ?? '')
+      if (!session) return sent
+      const pending = (session.terminalLandings ??= new Map())
+      const prior = pending.get(null)
+      pending.set(null, deadline())
+      return sent.then((answer) => {
+        const goal = 'result' in answer && isRecord(answer.result) ? answer.result['goal'] : undefined
+        const starts = 'result' in answer && (method === 'thread/compact/start' || (isRecord(goal) && goal['status'] === 'active'))
+        if (!starts && pending.has(null)) {
+          if (prior === undefined) pending.delete(null)
+          else pending.set(null, prior)
+        }
+        return answer
+      })
+    }
+    return sent.then((answer) => {
       const res = 'result' in answer && isRecord(answer.result) ? answer.result : {}
       const turn = isRecord(res['turn']) ? res['turn']['id'] : res['turnId']
       const on = typeof res['reviewThreadId'] === 'string' ? res['reviewThreadId'] : thread
       // Its end can come first, on Orbit's own connection: a turn of a run's thread that already ended is none.
-      const ended = this.sessions.get(this.threadToRun.get(on) ?? '')?.finishedTurns.has(turn as string)
-      if (typeof turn === 'string' && !ended) this.terminalTurns.set(on, (this.terminalTurns.get(on) ?? new Set()).add(turn))
+      const session = this.sessions.get(this.threadToRun.get(on) ?? '')
+      if (typeof turn === 'string') {
+        if (session?.finishedTurns.has(turn)) return answer
+        this.terminalTurns.set(on, (this.terminalTurns.get(on) ?? new Set()).add(turn))
+        if (session && session.activeTurnId !== turn) (session.terminalLandings ??= new Map()).set(turn, deadline())
+      }
       return answer
     })
   }
@@ -934,7 +1026,7 @@ export class CodexAdapter implements ProviderAdapter {
    * nothing more is sent or connected for it. A skills/extraRoots/set of its own is refused: the roots are Orbit's to
    * set (withRoots), and one it set would leave Orbit's record of them wrong.
    */
-  private terminalGate(cfg: RunConfig & { nativeRef: string }): RelayGate {
+  private terminalGate(cfg: Pick<RunConfig, 'folder' | 'tools'> & { nativeRef: string }): RelayGate {
     return {
       gated: (method, params) => method === 'skills/list' || method === 'skills/extraRoots/set' || startsTurn(method, params),
       run: async (method, params, send, ended) => {
@@ -957,7 +1049,7 @@ export class CodexAdapter implements ProviderAdapter {
           thread,
           async () => {
             if (session) await this.rootsInPlace(session, ended)
-            return this.terminalAnswer(method, () => this.terminalTurn(thread, send))
+            return this.terminalAnswer(method, () => this.terminalTurn(thread, method, send))
           },
           ended,
         )
@@ -971,7 +1063,7 @@ export class CodexAdapter implements ProviderAdapter {
    * environment's, else its cwd: a turn's folder stays for the turns after it), read from Codex. Of a thread Orbit runs,
    * or the run's own, a tool-less run's load none (skillsFolder). A read Codex refuses refuses the turn.
    */
-  private async threadFolder(thread: string, p: Record<string, unknown>, cfg: RunConfig & { nativeRef: string }, ended: AbortSignal): Promise<string | null> {
+  private async threadFolder(thread: string, p: Record<string, unknown>, cfg: Pick<RunConfig, 'folder' | 'tools'> & { nativeRef: string }, ended: AbortSignal): Promise<string | null> {
     const env = Array.isArray(p['environments']) && isRecord(p['environments'][0]) ? p['environments'][0]['cwd'] : undefined
     const named = typeof env === 'string' ? env : p['cwd']
     let folder: string
@@ -1073,15 +1165,42 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
+   * A ChatGPT update can move the running server out of the signed app bundle. Before new work, let
+   * ensureCodexServer recheck the process even if Orbit stayed open. Only let go of idle sessions:
+   * the supervisor resumes them before sending. The server also checks for turns we cannot see.
+   */
+  private refreshServer(caller?: AbortSignal): void {
+    const conn = this.conn
+    if (!conn?.up || conn.rpc.inFlight || this.waitingBeforeSession || this.resuming.size || this.turnStarts) return
+    // Opening a conversation caches a relay for its resume command. Only a terminal using it
+    // (or an embedded terminal) needs the current connection to stay up.
+    if (this.landings.size || this.requests.size || this.terminalThreads.size || !conn.link.binaryReplaced?.()) return
+    for (const s of this.sessions.values()) {
+      if (s.activeTurnId || s.starting || s.held || s.realtime || s.ownTurn || s.goalActive) return
+      // A terminal can disconnect with its turn acknowledged before our turn/started arrives.
+      if (s.terminalLandings) {
+        for (const [turn, until] of s.terminalLandings) {
+          if (until > Date.now()) return
+          s.terminalLandings.delete(turn)
+        }
+      }
+      if (this.opts.launchPending?.(s.runId, caller)) return
+    }
+    this.drop(conn)
+    this.tellConnection(false)
+  }
+
+  /**
    * Starts a thread, or with cfg.forkFrom forks that thread into a new one (the app-server copies its history from
    * disk and never writes the original), then sends the first message as its first turn, or runs the Codex command it
    * calls.
    */
-  async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
+  async start(cfg: RunConfig, firstMessage: OutgoingMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     // A command is checked before the thread starts, so a /goal with no objective starts nothing.
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     // A model on a route Orbit cannot take (OpenRouter with no key) is refused here, before any Codex call.
     const found = await this.modelRoute(cfg.model)
+    this.refreshServer(signal)
     const res = await this.beforeSession(
       signal,
       async () => {
@@ -1094,10 +1213,10 @@ export class CodexAdapter implements ProviderAdapter {
         return cfg.forkFrom
           ? this.call<ThreadForkResponse>('thread/fork', routed({
               threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, runtimeWorkspaceRoots, excludeTurns: true, ...settings,
-            } satisfies ThreadForkParams, route))
+            } satisfies ThreadForkParams, route), firstMessage.beforeCreate)
           : this.call<ThreadStartResponse>('thread/start', routed({
               cwd: cfg.folder, model: cfg.model, ...(cfg.extraFolders?.length ? { runtimeWorkspaceRoots } : {}), ...settings,
-            } satisfies ThreadStartParams, route))
+            } satisfies ThreadStartParams, route), firstMessage.beforeCreate)
       },
       (late) => this.letGoLate(late.thread.id, cfg.runId),
     )
@@ -1219,11 +1338,11 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Runs a Codex command (CODEX_COMMANDS) the message calls; any other message, a skill's included, goes as a turn. */
-  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
+  async send(runId: string, message: OutgoingMessage, signal?: AbortSignal, onNewTurn?: () => UserMessage): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) throw new Error(`No live Codex session for run ${runId}`)
     const command = message.command ? codexCommand(message.command) : null
-    return command ? this.runCommand(session, command, signal) : this.deliver(session, message, signal)
+    return command ? this.runCommand(session, command, signal) : this.deliver(session, message, signal, onNewTurn)
   }
 
   /**
@@ -1232,18 +1351,21 @@ export class CodexAdapter implements ProviderAdapter {
    * one, the only one Codex loads), so the skill is the one its folder has now. A Stop since the send began (`signal`
    * aborted) keeps it from the thread (StoppedBeforeSendError).
    */
-  private async deliver(session: Session, message: UserMessage, signal?: AbortSignal): Promise<void> {
+  private async deliver(session: Session, message: OutgoingMessage, signal?: AbortSignal, onNewTurn?: () => UserMessage): Promise<void> {
     // A turn Codex is about to run for a command it just answered: the message steers into it once it starts.
     if (session.ownTurn && !session.activeTurnId) await waitAtMost(session.ownTurn.started, this.opts.ownTurnTimeoutMs ?? OWN_TURN_MS)
     return this.withRoots(skillsFolder(session), session.threadId, async (roots) => {
-      const input = [...(await this.skillInputs(session.folder, message)), ...userInput(message)]
+      const skills = await this.skillInputs(session.folder, message)
+      // Only a new turn gets a new delegation budget, including a steer that lost the race with completion.
+      const begin = () => this.startTurn(session, [...skills, ...userInput(onNewTurn?.() ?? message)], signal, message.beforeWrite)
       // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the message never
       // reaches the thread.
       this.assertStillSending(session, signal)
       const turnId = session.activeTurnId
-      if (!turnId) return this.landing(session.threadId, roots, () => this.startTurn(session, input, signal))
+      if (!turnId) return this.landing(session.threadId, roots, begin)
+      if (message.beforeWrite) throw new Error('The worker already has an active turn. Wait for it to finish.')
       try {
-        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input }))
+        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input: [...skills, ...userInput(message)] }))
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -1251,7 +1373,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (refused && session.activeTurnId !== turnId && this.sessions.get(session.runId) === session) {
           // A Stop that came while the steer was answered: the message starts no turn after it.
           this.assertStillSending(session, signal)
-          return this.landing(session.threadId, roots, () => this.startTurn(session, input, signal))
+          return this.landing(session.threadId, roots, begin)
         }
         throw err
       }
@@ -1515,8 +1637,9 @@ export class CodexAdapter implements ProviderAdapter {
     this.unsubscribe(threadId)
   }
 
-  /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
+  /** Reuse a live session on the current server, and share any resume already in progress. */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
+    this.refreshServer(signal)
     const live = this.sessions.get(cfg.runId)
     if (live) {
       // A reattached thread takes no new turn on a route Orbit cannot take now (no key, or a shell key its server lacks).
@@ -1779,6 +1902,8 @@ export class CodexAdapter implements ProviderAdapter {
   /** Makes `turnId` the session's running turn, with the watcher started for it unless the run ends with Orbit. */
   private setActiveTurn(s: Session, turnId: string): void {
     s.ownTurn?.start()
+    s.terminalLandings?.delete(null)
+    s.terminalLandings?.delete(turnId)
     if (s.activeTurnId === turnId) return
     s.activeTurnId = turnId
     if (!s.endsWithOrbit) void this.watch(this.watchTitles())
@@ -2121,6 +2246,7 @@ export class CodexAdapter implements ProviderAdapter {
   /** Drops the run's session (and its open requests) if it is still this one; true when it was. */
   private dropSession(session: Session): boolean {
     if (this.sessions.get(session.runId) !== session) return false
+    this.endExternalTerminal(session)
     this.sessions.delete(session.runId)
     this.threadToRun.delete(session.threadId)
     this.dropRequests(session.runId)
@@ -2133,11 +2259,11 @@ export class CodexAdapter implements ProviderAdapter {
    * the prompt is known as Orbit's whichever turn it lands in. A call that failed never lands: its id is dropped, unless
    * it only timed out (it may still land, landing).
    */
-  private async sendPrompt<T>(session: Session, method: 'turn/start' | 'turn/steer', params: TurnStartParams | TurnSteerParams): Promise<T> {
+  private async sendPrompt<T>(session: Session, method: 'turn/start' | 'turn/steer', params: TurnStartParams | TurnSteerParams, beforeWrite?: () => void): Promise<T> {
     const clientUserMessageId = uuidV7()
     session.sentIds.set(clientUserMessageId, promptText(params.input))
     try {
-      return await this.call<T>(method, { ...params, clientUserMessageId })
+      return await this.call<T>(method, { ...params, clientUserMessageId }, beforeWrite)
     } catch (err) {
       if (!(err instanceof CallTimeoutError)) session.sentIds.delete(clientUserMessageId)
       throw err
@@ -2284,7 +2410,7 @@ export class CodexAdapter implements ProviderAdapter {
     await this.call('thread/settings/update', { threadId, environments } satisfies ThreadSettingsUpdateParams)
   }
 
-  private async startTurn(session: Session, input: UserInput[], signal?: AbortSignal): Promise<void> {
+  private async startTurn(session: Session, input: UserInput[], signal?: AbortSignal, beforeWrite?: () => void): Promise<void> {
     // A change of the folders being given to the thread lands first, so this turn runs with them; one chained while
     // this waited (another foldersChanged) too, so the turn never names roots an apply is sending at the same time.
     while (session.applying) await session.applying
@@ -2311,7 +2437,7 @@ export class CodexAdapter implements ProviderAdapter {
     session.starting++
     let turn: TurnStartResponse['turn']
     try {
-      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params))
+      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params, beforeWrite))
     } catch (err) {
       // Not sent: the thread keeps its tier, and the change waits for the next turn. Its roots may have landed (a
       // turn/start that timed out), so they are named again whatever the run's list is by then.
@@ -2469,6 +2595,7 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private clearSessions(): void {
+    for (const session of this.sessions.values()) this.endExternalTerminal(session)
     this.sessions.clear()
     this.threadToRun.clear()
     this.abandoned.clear()
@@ -2543,6 +2670,7 @@ export class CodexAdapter implements ProviderAdapter {
         const live = runId ? this.sessions.get(runId) : undefined
         const s = this.route(threadId, turn.id)
         if (s?.activeTurnId === turn.id) s.activeTurnId = null
+        live?.terminalLandings?.delete(turn.id)
         // The retry of an apply that failed while the turn ran (each is sent at once, turn or no turn).
         if (live) this.applyRoots(live)
         if (!s || ended) return
@@ -2707,7 +2835,7 @@ function buildResponse(req: OpenRequest, answer: RequestAnswer): unknown {
 const userMessageText = (item: Extract<ThreadItem, { type: 'userMessage' }>): string => promptText(item.content)
 
 /** A prompt's text parts without the file lines Orbit sends ahead of the text: what Chad typed. */
-const promptText = (input: readonly UserInput[]): string => textWithoutFileLines(input.flatMap((c) => (c.type === 'text' ? [c.text] : []))).text
+const promptText = (input: readonly UserInput[]): string => withoutDelegation(textWithoutFileLines(input.flatMap((c) => (c.type === 'text' ? [c.text] : []))).text)
 
 const HISTORY_STATUS: Record<Turn['status'], ProviderHistoryTurn['status']> = {
   completed: 'completed',
@@ -2732,7 +2860,13 @@ function historyTurn(turn: Turn): ProviderHistoryTurn {
   let userText: string | null = null
   let answer: string | null = null
   let lastMs: number | null = null
+  const pauses: NonNullable<ProviderHistoryTurn['pauses']> = []
   for (const item of turn.items) {
+    if (item.startedAtMs != null && (item.type === 'sleep' ||
+        (item.type === 'collabAgentToolCall' && item.tool === 'wait') ||
+        (item.type === 'dynamicToolCall' && item.tool === 'request_user_input'))) {
+      pauses.push({ start: item.startedAtMs, end: item.completedAtMs ?? null })
+    }
     const at = item.completedAtMs ?? item.startedAtMs ?? null
     if (at !== null && (lastMs === null || at > lastMs)) lastMs = at
     if (item.type === 'userMessage') {
@@ -2749,6 +2883,7 @@ function historyTurn(turn: Turn): ProviderHistoryTurn {
     assistantFinal: status === 'completed' ? answer : null,
     startedAt: isoFromSeconds(turn.startedAt),
     endedAt: isoFromSeconds(turn.completedAt),
+    ...(pauses.length ? { pauses } : {}),
     lastAt: lastMs === null ? null : new Date(lastMs).toISOString(),
   }
 }
@@ -2902,6 +3037,10 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
       const server = await ensureCodexServer({ bin, args, env, signal: stopping.signal })
       // An older record's key is unknown, read as none (ensureCodexServer does the same).
       link.serverEnvKey = server.envKey ?? ''
+      link.binaryReplaced = () => {
+        const current = binIdentity(bin)
+        return current !== '' && current !== server.binIdentity
+      }
       logFrom = codexServerLogSize()
       lines = await connectCodexServer(server.sock)
     } catch (err) {

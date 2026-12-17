@@ -1,5 +1,4 @@
 import { InputControlItem, RadioGroup, Text } from '@orbit/design-system'
-import { useEffect } from 'react'
 import type { Appearance, ThemeLevel } from '../shared/themes'
 import type { OrbitBridge } from '../shared/types'
 import { AppearancePreview } from './AppearancePreview'
@@ -46,9 +45,8 @@ export function AppearanceSettings({
   const registry = useThemeRegistry()
   const levels = only ? registry.levels.filter((l) => l.level === only) : registry.levels
   const fileErrors = only ? registry.fileErrors.filter((e) => e.levels.includes(only)) : registry.fileErrors
-  const { value, ready, write, error, saving } = useSettingsChoice(settings, NONE, readAppearance)
+  const { value, ready, write, error } = useSettingsChoice(settings, NONE, readAppearance, onSaving)
   const ground = useTheme('color')?.kind
-  useEffect(() => onSaving?.(saving), [onSaving, saving])
   if (levels.length === 0 && fileErrors.length === 0) return null
   const pick = (level: ThemeLevel, id: string) => {
     // Before the stored row has been read, build on what is applied, so the other levels' choices are kept.

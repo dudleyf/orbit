@@ -108,6 +108,15 @@ describe('migrate', () => {
     expect(tasks(state().groups[0]!.items)).toEqual(['Fix the export rows'])
   })
 
+  it('upgrades queued work and delegation markers without inventing a strategy or prior request', () => {
+    const queued = addItem(db, item())
+    db.exec('ALTER TABLE shift_items DROP COLUMN delegation; ALTER TABLE delegation_turns DROP COLUMN request_seq')
+    db.close()
+    db = openDb(join(dir, 'orbit.db'))
+    expect(db.prepare('SELECT delegation FROM shift_items WHERE id = ?').get(queued.id)).toEqual({ delegation: null })
+    expect(columns('delegation_turns')).toContain('request_seq')
+  })
+
   it('adds the tidied_at column to a shift_items made before the sweep, keeping its items', () => {
     addItem(db, item())
     db.close()
@@ -370,9 +379,12 @@ describe('shiftLinks', () => {
     expect(shiftLinks(db).get(source)?.label).toBe('Night shift: Needs you')
     // Settled and finished: both keep their links while the run is recent.
     setPhase(db, a.id, ['needs_you'], 'done', null)
-    finishSettledRuns(db)
+    const finishedAt = Date.now()
+    finishSettledRuns(db, finishedAt)
     expect(shiftLinks(db).get(worker)?.label).toBe('Night shift: Done')
-    expect(shiftLinks(db).get(source)).toEqual({ shiftRunId: run.id, role: 'source', label: 'Night shift: Done' })
+    expect(shiftLinks(db).get(source)).toEqual({
+      shiftRunId: run.id, role: 'source', label: 'Night shift: Done', expiresAt: finishedAt + 30 * 86_400_000,
+    })
   })
 
   it('shows a done item whose session was judged, after its turn, to end on a question as needing you', () => {
@@ -447,6 +459,9 @@ describe('shiftLinks', () => {
     setSession(db, b.id, worker)
     setPhase(db, b.id, ['waiting'], 'not_started', null)
     finishSettledRuns(db, 1_000)
+    const cutoff = 1_000 + 30 * 86_400_000
+    expect(shiftLinks(db, cutoff - 1).get(worker)?.expiresAt).toBe(cutoff)
+    expect(shiftLinks(db, cutoff).has(worker)).toBe(false)
     expect(shiftLinks(db, 1_000 + 30 * 86_400_000 - 1).has(worker)).toBe(true)
     expect(shiftLinks(db, 1_000 + 30 * 86_400_000 + 1).has(worker)).toBe(false)
   })

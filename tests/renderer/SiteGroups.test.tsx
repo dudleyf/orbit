@@ -92,6 +92,7 @@ function Harness({ bridge, host = null, onChangeTitle, onChangeAddress, sites = 
       sites={sites}
       errors={[]}
       host={host}
+      onHost={() => {}}
       now={NOW}
       fetching={false}
       onRefresh={vi.fn(async () => {})}
@@ -291,6 +292,7 @@ describe('Site groups', () => {
         sites={SITE_LIST}
         errors={[]}
         host={null}
+        onHost={() => {}}
         now={NOW}
         fetching={false}
         onRefresh={vi.fn(async () => {})}
@@ -413,6 +415,7 @@ describe('Site groups', () => {
         sites={SITE_LIST}
         errors={['database is locked']}
         host={null}
+        onHost={() => {}}
         now={NOW}
         fetching={false}
         onRefresh={vi.fn(async () => {})}

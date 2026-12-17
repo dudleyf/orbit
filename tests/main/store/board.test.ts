@@ -6,9 +6,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { dismissOutsideSession, fileOutsideSession } from '../../../src/main/outside/file'
-import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, rekeyCard, renameGroup, setPinned, ungroup } from '../../../src/main/store/board'
+import { boardLayout, dropCard, joinGroup, leaveGroup, makeGroup, movePin, rekeyCard, renameGroup, setPinned, ungroup } from '../../../src/main/store/board'
 import { openDb } from '../../../src/main/store/db'
-import { GROUP_KEYS_MAX } from '../../../src/shared/board'
+import { childPinKey, GROUP_KEYS_MAX } from '../../../src/shared/board'
 import { upsertExternalSession } from '../../../src/main/store/external'
 import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import type { Provider } from '../../../src/shared/types'
@@ -333,6 +333,27 @@ describe('pins', () => {
 })
 
 describe('rekeying a card', () => {
+  it('keeps a direct child pin independent of the grouped card when its run gains a native ref', () => {
+    const run = boardRun()
+    const runKey = `run:${run.id}`
+    const ref = '019a0000-0000-7000-8000-00000000cafe'
+    const refKey = `codex:${ref}`
+    const group = makeGroup(db, [refKey, A, B], 'Grouped cards')
+    setPinned(db, E, true)
+    setPinned(db, childPinKey(runKey), true)
+    setPinned(db, F, true)
+
+    expect(setNativeRef(db, run.id, ref)).toBe(true)
+    expect(boardLayout(db).pinned).toEqual([E, childPinKey(refKey), F])
+    expect(boardLayout(db).groupOf[refKey]).toBe(group.id)
+    setPinned(db, childPinKey(runKey), false)
+    expect(boardLayout(db).pinned).toEqual([E, F])
+    setPinned(db, childPinKey(runKey), true)
+    dropCard(db, refKey)
+    expect(boardLayout(db).pinned).toEqual([E, F])
+    expect(boardLayout(db).groups).toEqual([group])
+  })
+
   it("keeps the pin's place in the tab order", () => {
     setPinned(db, A, true)
     setPinned(db, D, true)

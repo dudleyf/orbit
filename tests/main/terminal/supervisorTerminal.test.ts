@@ -56,6 +56,33 @@ describe('RunSupervisor terminals', () => {
     expect(codex.callsOf('send').map((c) => c.text)).toContain('and this')
   })
 
+  it('holds the Codex connection across a terminal join and relay startup, then releases it', async () => {
+    const run = await idleRun(codex)
+    const other = await idleRun(codex)
+    let ready!: () => void
+    codex.beforeResume = () => { expect(sup.codexLaunchPending(run.id)).toBe(true) }
+    codex.beforeTerminalLaunch = () => new Promise<void>((resolve) => (ready = resolve))
+    const opening = sup.openTerminal(run.id)
+    await vi.waitFor(() => expect(ready).toBeTypeOf('function'))
+    expect(sup.codexLaunchPending(other.id)).toBe(true)
+    ready()
+    await opening
+    expect(sup.codexLaunchPending(other.id)).toBe(false)
+  })
+
+  it('only the send that owns a resume can ignore that send during a server refresh', async () => {
+    const run = await idleRun(codex)
+    let checked = false
+    codex.beforeResume = () => {
+      expect(sup.codexLaunchPending(run.id, codex.signals.get(run.id))).toBe(false)
+      expect(sup.codexLaunchPending(run.id)).toBe(true)
+      checked = true
+    }
+    await sup.continueRun(run.id, msg('next turn'))
+    expect(checked).toBe(true)
+    expect(sup.codexLaunchPending(run.id)).toBe(false)
+  })
+
   it('takes a one-writer session (Claude) for the terminal: Orbit steps aside first, and sends are refused while it holds', async () => {
     const run = await idleRun(claude)
     let held = false
@@ -176,6 +203,7 @@ describe('RunSupervisor terminals', () => {
     abort.abort(new Error('cancelled here'))
     await expect(opening).rejects.toThrow('cancelled here')
     expect(codex.terminalsEnded).toEqual([])
+    expect(sup.codexLaunchPending(run.id)).toBe(false)
     launched()
     await vi.waitFor(() => expect(codex.terminalsEnded).toEqual([run.nativeRef]))
     expect(codex.launchesEnded).toEqual([run.nativeRef])

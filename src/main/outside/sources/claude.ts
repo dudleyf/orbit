@@ -369,6 +369,13 @@ function parseMarker(text: string, name: string): Marker | null {
  * Entries are copied, never changed, since the desktop cache holds them.
  */
 function withHostRunning(state: Map<string, AppState>, live: LiveSnapshot | null): Map<string, AppState> {
+  // The registry can see a terminal before its first transcript is listed. Carry its liveness into the newly
+  // created row too: the watcher's earlier change notification had no row to update.
+  if (live) {
+    for (const [ref, holder] of live.holders) {
+      if (!holder.hostSessionId && !state.has(ref) && (holder.kind === 'interactive' || holder.kind === 'bg')) state.set(ref, TERMINAL_STATE)
+    }
+  }
   for (const [ref, s] of state) state.set(ref, { ...s, hostRunning: live ? live.isRunning(ref, s.desktopSessionId) : null })
   return state
 }

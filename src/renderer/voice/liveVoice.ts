@@ -11,7 +11,7 @@ export const ICE_WAIT_MS = 2000
 /** The data channel Codex realtime reads its events on. */
 export const EVENTS_CHANNEL = 'oai-events'
 
-/** What live voice is doing, for the line under the composer. */
+/** What live voice is doing, for the status above the composer. */
 export interface LiveState {
   connected: boolean
   /** The latest transcript line: Chad's words or the voice's. */
