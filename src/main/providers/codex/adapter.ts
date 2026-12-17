@@ -779,8 +779,9 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Raw protocol call, also used for housekeeping (thread/list, thread/archive, model/list). */
-  async call<T = unknown>(method: string, params: unknown): Promise<T> {
+  async call<T = unknown>(method: string, params: unknown, beforeRequest?: () => void): Promise<T> {
     const rpc = await this.connect()
+    beforeRequest?.()
     try {
       return (await this.request(rpc, method, params)) as T
     } catch (err) {
@@ -1212,10 +1213,10 @@ export class CodexAdapter implements ProviderAdapter {
         return cfg.forkFrom
           ? this.call<ThreadForkResponse>('thread/fork', routed({
               threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, runtimeWorkspaceRoots, excludeTurns: true, ...settings,
-            } satisfies ThreadForkParams, route))
+            } satisfies ThreadForkParams, route), firstMessage.beforeCreate)
           : this.call<ThreadStartResponse>('thread/start', routed({
               cwd: cfg.folder, model: cfg.model, ...(cfg.extraFolders?.length ? { runtimeWorkspaceRoots } : {}), ...settings,
-            } satisfies ThreadStartParams, route))
+            } satisfies ThreadStartParams, route), firstMessage.beforeCreate)
       },
       (late) => this.letGoLate(late.thread.id, cfg.runId),
     )
@@ -2258,11 +2259,11 @@ export class CodexAdapter implements ProviderAdapter {
    * the prompt is known as Orbit's whichever turn it lands in. A call that failed never lands: its id is dropped, unless
    * it only timed out (it may still land, landing).
    */
-  private async sendPrompt<T>(session: Session, method: 'turn/start' | 'turn/steer', params: TurnStartParams | TurnSteerParams): Promise<T> {
+  private async sendPrompt<T>(session: Session, method: 'turn/start' | 'turn/steer', params: TurnStartParams | TurnSteerParams, beforeWrite?: () => void): Promise<T> {
     const clientUserMessageId = uuidV7()
     session.sentIds.set(clientUserMessageId, promptText(params.input))
     try {
-      return await this.call<T>(method, { ...params, clientUserMessageId })
+      return await this.call<T>(method, { ...params, clientUserMessageId }, beforeWrite)
     } catch (err) {
       if (!(err instanceof CallTimeoutError)) session.sentIds.delete(clientUserMessageId)
       throw err
@@ -2428,7 +2429,6 @@ export class CodexAdapter implements ProviderAdapter {
       summary: 'auto',
       ...(newExtras ? { runtimeWorkspaceRoots: rootsFor(session.folder, newExtras) } : {}),
     }
-    beforeWrite?.()
     const send = newExtras ? ++session.rootsSends : 0
     // Asked from now: Codex may warn that it drops the tier before turn/start answers (the warning handler reads it).
     const before = session.tier
@@ -2437,7 +2437,7 @@ export class CodexAdapter implements ProviderAdapter {
     session.starting++
     let turn: TurnStartResponse['turn']
     try {
-      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params))
+      ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params, beforeWrite))
     } catch (err) {
       // Not sent: the thread keeps its tier, and the change waits for the next turn. Its roots may have landed (a
       // turn/start that timed out), so they are named again whatever the run's list is by then.

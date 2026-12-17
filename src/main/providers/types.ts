@@ -16,6 +16,8 @@ export interface DeliveryGuard {
 
 // Only the provider receives this hook. Call after asynchronous preparation, immediately before dispatch.
 export interface OutgoingMessage extends UserMessage {
+  /** Check authorization before creating a native conversation, separately from dispatching its first message. */
+  beforeCreate?: () => void
   beforeWrite?: () => void
 }
 

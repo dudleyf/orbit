@@ -348,6 +348,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const conn = await this.holdChild(kindOf(cfg))
     try {
       const params = await this.sessionParams(cfg)
+      firstMessage.beforeCreate?.()
       const res = (await (cfg.forkFrom ? this.call(conn, 'session/fork', { sessionId: cfg.forkFrom, ...params }) : this.call(conn, 'session/new', params))) as {
         sessionId: string
         configOptions?: ConfigOption[]

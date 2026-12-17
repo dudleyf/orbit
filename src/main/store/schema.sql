@@ -867,6 +867,13 @@ CREATE TABLE IF NOT EXISTS mobile_grant (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   sealed BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mobile_starts (
+  id TEXT PRIMARY KEY,
+  hash TEXT NOT NULL,
+  run_id TEXT,
+  card TEXT,
+  status TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS mobile_receipts (
   id TEXT PRIMARY KEY,
   hash TEXT NOT NULL,

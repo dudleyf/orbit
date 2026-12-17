@@ -185,6 +185,11 @@ export function getExternalSession(db: DatabaseSync, id: string): ExternalSessio
   return row ? fromRow(row) : null
 }
 
+export function externalSessionsOfRuns(db: DatabaseSync, ids: string[]): Map<string, ExternalSession> {
+  const rows = stmt(db, `${SESSION_SELECT} WHERE es.run_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as unknown as Row[]
+  return new Map(rows.map(row => [row.run_id!, fromRow(row)]))
+}
+
 /** The outside session filed as this run, or null when the run is none. */
 export function externalSessionOfRun(db: DatabaseSync, runId: string): ExternalSession | null {
   const row = stmt(db, `${SESSION_SELECT} WHERE es.run_id = ?`).get(runId) as Row | undefined

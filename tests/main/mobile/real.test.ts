@@ -86,7 +86,7 @@ function pipe() {
   }
 }
 
-it.each(['restart', 'close', 'window'] as const)('persists only a confirmed, attached phone and honors %s', async mode => {
+it.each(['restart', 'close', 'window', 'home'] as const)('persists only a confirmed, attached phone and honors %s', async mode => {
   const h = await fixture()
   const pipes = Array.from({ length: 4 }, pipe)
   const [invite, mac, live, restored] = pipes
@@ -102,13 +102,15 @@ it.each(['restart', 'close', 'window'] as const)('persists only a confirmed, att
   const problem = vi.fn()
   const connect = () => new MobileHost(h.deps, vault, () => pipes.shift()!, problem)
   const first = connect()
-  first.start(h.target)
-  const { token } = JSON.parse(await mac.receive())
-  for (const orbit of [undefined, 1]) {
+  const home = mode === 'home'
+  first.start(home ? 'home' : h.target)
+  const { token, orbit: version } = JSON.parse(await mac.receive())
+  expect(version).toBe(home ? 3 : 2)
+  for (const orbit of [undefined, 1, home ? 2 : 3]) {
     invite.request({ action: 'pair', orbit, text: token })
     expect(JSON.parse(await invite.receive()).status).toBe('denied')
   }
-  invite.request({ action: 'pair', orbit: 2, text: token })
+  invite.request({ action: 'pair', orbit: version, text: token })
   const { code } = JSON.parse(await invite.receive())
   expect(await mac.receive()).toBe('code')
   mac.write(code)
@@ -120,7 +122,7 @@ it.each(['restart', 'close', 'window'] as const)('persists only a confirmed, att
   expect(connect().state).toBe('off')
   live.request({ action: 'read' })
   expect(await mac.receive()).toBe('connected')
-  if (mode !== 'restart') {
+  if (mode !== 'restart' && !home) {
     if (mode === 'close') mac.write('revoke')
     else mac.stop()
     await vi.waitFor(() => expect(first.state).toBe('off'), { interval: 5 })
@@ -128,14 +130,17 @@ it.each(['restart', 'close', 'window'] as const)('persists only a confirmed, att
     return
   }
   mac.write('displayed')
-  expect(JSON.parse(await live.receive()).session).toBe(h.session)
-  live.request(h.reply)
+  const page = JSON.parse(await live.receive())
+  if (home) expect(page.cards).toHaveLength(1)
+  else expect(page.session).toBe(h.session)
+  const reply = home ? { ...h.reply, session: page.cards[0].session } : h.reply
+  live.request(reply)
   expect(JSON.parse(await live.receive()).status).toBe('accepted')
   first.stop()
   const next = connect()
   expect(next.state).toBe('offline')
   next.start()
-  restored.request(h.reply)
+  restored.request(reply)
   expect(JSON.parse(await restored.receive()).status).toBe('accepted')
   expect(restored.start).toHaveBeenCalledWith('peer', { secret: 'private' })
   expect(h.agent.callsOf('send')).toHaveLength(1)

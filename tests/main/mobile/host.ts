@@ -28,8 +28,10 @@ export async function pilot(live?: ClaudeAdapter) {
     rmSync(root, { recursive: true, force: true })
   }
   const agent = new FakeAdapter('claude')
+  const codex = new FakeAdapter('codex')
+  const gemini = new FakeAdapter('gemini')
   const supervisor = new RunSupervisor(db, {
-    claude: live ?? agent, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot'),
+    claude: live ?? agent, codex, gemini, dot: new FakeAdapter('dot'),
   }, () => {})
   const deps = { db, supervisor, sources: [], home: root, folderChecks: macOSBlocks() }
   const run = await supervisor.startRun('claude', msg(live ? 'Reply only READY. Do not use tools.' : 'Check the checkout totals'),
@@ -125,7 +127,7 @@ export async function pilot(live?: ClaudeAdapter) {
     return { status: receipt.status }
   }
   return {
-    invite, confirm, revoke, handle, agent, snapshot, root, deps, runId: run.id,
+    invite, confirm, revoke, handle, agent, codex, gemini, snapshot, root, deps, runId: run.id,
     async answerOnMac() {
       const pending = listOpenPendingForRun(db, run.id)[0]!
       await supervisor.answer(pending.id, { kind: 'approval', decision: 'decline' })

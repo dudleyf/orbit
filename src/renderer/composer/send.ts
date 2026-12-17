@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { VoiceStart } from '../views'
-import { allowedEffort, availableDefault, choiceForModel, findModel, modelRoute, modelShown, otherModelRoute, startingChoice, supportsFast } from '../../shared/models'
+import { allowedEffort, availableDefault, choiceForModel, findModel, modelRoute, visibleChoice, startingChoice, supportsFast } from '../../shared/models'
 import { foundMissing, isHiddenProvider, type AgentDefault } from '../../shared/agents'
 import { isCliProvider, type AgentChoice, type OrbitBridge, type Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
@@ -65,12 +65,8 @@ export function useShownChoice(choice: AgentChoice, keepProvider = false): Agent
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog read by findModel and fitChoice.
   return useMemo(() => {
     const available = fitChoice(shownChoice(choice, hidden, preferred, saved, routeOff))
-    const model = findModel(available.model, available.provider)
-    const other = model && otherModelRoute(model)
-    if (!keepProvider && model && other && !modelShown(model, shown) && modelShown(other, shown) && !isHiddenProvider(hidden, other.provider) && !foundMissing(detected, other.provider)) {
-      return choiceForModel(other.id, available.fast, available, other.provider)
-    }
-    return available
+    return keepProvider ? available : visibleChoice(available, shown, provider =>
+      !isHiddenProvider(hidden, provider) && !foundMissing(detected, provider))
   }, [choice, hidden, preferred, saved, detected, shown, version, keepProvider, routeOff])
 }
 

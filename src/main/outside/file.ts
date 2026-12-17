@@ -91,6 +91,8 @@ type HeldApproval = Pick<OutsideApproval, 'id' | 'cut' | 'expandable'>
  * read), open approvals, and the dot's tasks while the dot is connected.
  */
 export interface BoardRowOptions {
+  /** Omit desktop-only details when projecting mobile Home. */
+  placementOnly?: boolean
   /** Limit run rows to these ids, keeping the whole board's parent and task relationships. */
   runIds?: string[]
   rowByRef?: Map<string, string>
@@ -238,28 +240,28 @@ export function runRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef: sharedRefs, checks: sharedChecks, approvalFor, dot, dotTaskIds, runIds }: BoardRowOptions = {},
+  { rowByRef: sharedRefs, checks: sharedChecks, approvalFor, dot, dotTaskIds, runIds, placementOnly }: BoardRowOptions = {},
+  runs = listBoardRuns(db, runIds),
 ): OutsideRow[] {
-  const runs = listBoardRuns(db, runIds)
   if (!runs.length) return []
   // Keep point lookups bounded even when many sessions stream together. Full snapshots use one read per table.
-  const smallBatch = runIds && runs.length <= 8
+  const smallBatch = placementOnly || (runIds && runs.length <= 8)
   const tickets = smallBatch ? null : ticketsBySession(db)
   const git = smallBatch ? null : gitProgressByFolder(db)
   const work = smallBatch ? null : workFoldersByRef(db)
-  const costs = costsBySession(db)
-  const checks = sharedChecks ?? openChecks(db)
+  const costs = placementOnly ? null : costsBySession(db)
+  const checks = placementOnly ? null : sharedChecks ?? openChecks(db)
   const needsParent = runs.some(({ run, parentRef }) => parentRef || (run.provider === 'codex' && run.nativeRef && dot?.taskIds.has(run.nativeRef)))
   const rowByRef = sharedRefs ?? (needsParent ? boardRowsByRef(db) : new Map<string, string>())
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
-  const shifts = shiftLinks(db)
+  const shifts = placementOnly ? null : shiftLinks(db)
   return runs.map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
-    const at = work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
-    const linked = run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
+    const at = placementOnly ? null : work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
+    const linked = !placementOnly && run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
     const step = runStep(run, turn)
     const firstMessage = firstLine(instruction)
-    const { url, resume } = runOpenWays(sources, run)
+    const { url, resume } = placementOnly ? { url: null, resume: null } : runOpenWays(sources, run)
     const activity = runActivity(run)
     const { lastActivityAt } = activity
     // The dot's running tasks count from their last read, so its card works in background while they run however long
@@ -278,7 +280,7 @@ export function runRows(
       ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
       firstMessage,
-      ...folderFields(run.folder, home, 'background', at, run.extraFolders),
+      ...(placementOnly ? { folder: null, extraFolders: [] } : folderFields(run.folder, home, 'background', at, run.extraFolders)),
       lastActivityAt,
       lastTurn: LAST_TURN[run.status],
       recordActivityAt,
@@ -296,10 +298,10 @@ export function runRows(
       ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(linked),
-      ...checksField(run.nativeRef ? checks.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
-      ...costField(runCost(costs, run)),
+      ...checksField(run.nativeRef ? checks?.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
+      ...(costs ? costField(runCost(costs, run)) : {}),
       ...gitField(at ? (git ? git.get(at) : gitProgressOf(db, at)) : undefined),
-      ...shiftField(shifts.get(run.id)),
+      ...shiftField(shifts?.get(run.id)),
     }
   })
 }

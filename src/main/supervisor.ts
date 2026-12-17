@@ -94,6 +94,7 @@ export interface StartOptions {
    */
   onCreated?: (run: Run) => void
   workerSignal?: AbortSignal
+  beforeFirstWrite?: () => void
 }
 
 /** Whether `path` is a folder that is there now. */
@@ -1228,7 +1229,9 @@ export class RunSupervisor {
     // The adapter emits run.started while start() is pending, so native_ref is stored before start resolves; the
     // explicit write in launch covers adapters that do not.
     const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
-    await this.launch(run, cfg, firstMessage, seq, workerStartGuard(this.db, run, this.opts, opts.workerSignal))
+    const workerGuard = workerStartGuard(this.db, run, this.opts, opts.workerSignal)
+    const guard = opts.beforeFirstWrite
+    await this.launch(run, cfg, firstMessage, seq, guard ? () => { workerGuard?.(); guard() } : workerGuard, guard)
     return getRun(this.db, run.id)!
   }
 
@@ -1237,14 +1240,14 @@ export class RunSupervisor {
    * that calls a command is on its way like a direct one (sendEntry): what is sent while the run starts waits behind
    * it, and goes once the run is idle (a failed start, or one a Stop came to, drops it).
    */
-  private async launch(run: Run, cfg: RunConfig, message: UserMessage, seq: number, beforeWrite?: () => void): Promise<void> {
+  private async launch(run: Run, cfg: RunConfig, message: UserMessage, seq: number, beforeWrite?: () => void, beforeCreate?: () => void): Promise<void> {
     const entry = message.command ? this.outbox.push(run.id, message, { stored: false }) : undefined
     const handle = this.outbox.sendSignal(run.id, entry)
     let ended: TurnEnd | null = null
     try {
       this.enterFolder(run)
       const outgoing = cfg.sessionTools ? delegationMessage(this.db, run, message, seq, this.opts) : message
-      const { nativeRef } = await this.adapters[run.provider].start(cfg, beforeWrite ? { ...outgoing, beforeWrite } : outgoing, handle.signal)
+      const { nativeRef } = await this.adapters[run.provider].start(cfg, beforeWrite ? { ...outgoing, beforeWrite, beforeCreate } : outgoing, handle.signal)
       await this.syncLaunch(run.id, cfg)
       if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
       const now = this.requireRun(run.id)

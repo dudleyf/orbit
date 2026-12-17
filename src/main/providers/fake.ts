@@ -87,6 +87,7 @@ export class FakeAdapter implements ProviderAdapter {
     this.signals.set(cfg.runId, signal)
     this.calls.push({ method: 'start', cfg, firstMessage: firstMessage.text, ...withImages(firstMessage.images), ...withCommand(firstMessage) })
     if (this.startError) throw this.startError
+    firstMessage.beforeCreate?.()
     firstMessage.beforeWrite?.()
     const nativeRef = `fake-${cfg.runId}`
     this.live.add(cfg.runId)

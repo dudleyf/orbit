@@ -109,7 +109,7 @@ vulnerability, see [SECURITY.md](SECURITY.md).
 
 ### Orbit Mobile preview
 
-A development-signed [iPhone companion](tests/main/mobile/README.md) can follow one recent Claude session, send replies and answer individual Bash requests. Choose **Orbit Mobile** from Orbit’s Mac menu bar icon. Pairing is optional. The Mac uses [Tailcat](https://github.com/tailscale/tailcat) for encrypted connections, including its public relay when a direct connection is unavailable. You can revoke the phone in the same menu.
+A development-signed [iPhone companion](tests/main/mobile/README.md) can browse eligible Claude, Codex and Gemini cards, reply and start Auto sessions from a project or Scratch. You can also limit access to a single Claude session. Choose **Orbit Mobile** from Orbit’s Mac menu bar icon. Pairing is optional. The Mac uses [Tailcat](https://github.com/tailscale/tailcat) for encrypted connections, including its public relay when a direct connection is unavailable. You can revoke the phone in the same menu.
 
 ## Build from source
 

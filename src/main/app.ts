@@ -1059,7 +1059,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     ready.then(
       () => {
         if (!quitGuard.quitting) {
-          mobile = mobileMenu({ db, supervisor, claude: claudeAdapter, home: homedir(), sources, folderChecks,
+          mobile = mobileMenu({ db, supervisor, startingChoice: () => defaultAgentChoice(db, agents.current()), claude: claudeAdapter, home: homedir(), sources, folderChecks,
             held: heldReplies, providerShown: providerShown(db, agents), ...replies })
         }
         bar.start()

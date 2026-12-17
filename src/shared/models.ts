@@ -408,6 +408,15 @@ export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentC
   return { provider: model.provider, model: model.id, effort, fast: fast && model.fast === true }
 }
 
+/** Resolve a model offered through two CLIs the same way on Home and the phone. */
+export function visibleChoice(choice: AgentChoice, shown: Record<string, boolean>, available: (provider: Provider) => boolean): AgentChoice {
+  const model = findModel(choice.model, choice.provider)
+  const other = model && otherModelRoute(model)
+  return model && other && !modelShown(model, shown) && modelShown(other, shown) && available(other.provider)
+    ? choiceForModel(other.id, choice.fast, choice, other.provider)
+    : choice
+}
+
 /**
  * A stored model (its key, as settings keep it) and effort as a choice to start on; undefined when Orbit no longer lists
  * the model or has retired it, so a stored choice never starts, or shows as picked, on a model that cannot start.

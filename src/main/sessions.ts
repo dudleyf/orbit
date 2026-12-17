@@ -321,6 +321,7 @@ export async function startSession(
   /** Told the run's row exists (written, its CLI not yet started); nothing is when the start refuses before that. */
   onCreated?: (run: Run) => void,
   workerSignal?: AbortSignal,
+  beforeFirstWrite?: () => void,
 ): Promise<Run> {
   const s = parseNewSession(input)
   if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
@@ -347,10 +348,11 @@ export async function startSession(
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
         ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
         workerSignal,
+        ...(beforeFirstWrite && { beforeFirstWrite }),
         onCreated: (run) => {
           if (s.delegation && !parent) setSetting(deps.db, delegationRunKey(run.id), s.delegation)
-          created = true
           onCreated?.(run)
+          created = true
         },
       })
     } catch (err) {
@@ -805,12 +807,18 @@ function holderElsewhere(
   deps: SessionsDeps,
   run: Run,
   filed = filedLive(deps.db, run),
+  own = ownOutsideSession(deps.db, { run }),
 ): { to: 'terminal' } | { to: 'waiting' } | Extract<ReplyRoute, { to: 'live' | 'codexApp' }> | null {
   if (deps.supervisor.terminalHolds?.(run.id)) return { to: 'terminal' }
-  const own = ownOutsideSession(deps.db, { run })
   if (own && deps.held?.waiting(own.id)) return { to: 'waiting' }
   const route = runRoute(run, Date.now(), filed, (ref) => deps.supervisor.appHolds?.(ref) ?? false)
   return route.to === 'live' || route.to === 'codexApp' ? route : null
+}
+
+/** Ownership for board snapshots with the corresponding session rows already loaded. */
+export function heldOnBoard(deps: SessionsDeps, run: Run, own: ExternalSession | null): boolean {
+  const filed = run.provider === 'claude' && !isActive(run.status) ? own : null
+  return holderElsewhere(deps, run, filed, own) !== null
 }
 
 /** Whether a reply on `route` goes to a process outside Orbit's (a live Claude one, or the Codex app). */

@@ -77,6 +77,7 @@ struct PINField: NSViewRepresentable {
 }
 
 struct PairingWindow: View {
+    @State private var home = false
     @State private var qr: CGImage?
     @State private var code = ""
     @State private var stage = "scan"
@@ -136,7 +137,7 @@ struct PairingWindow: View {
                 Text("Invitation closed").font(.title2.bold())
                 Text("Restart the pilot to get a new code.")
             }
-            Text(live ? "Live session · Replies and one-time approvals" : "Test session only · Simulated agent").foregroundStyle(.secondary)
+            Text(home ? "Orbit Home · Read, reply and start sessions" : live ? "Live session · Replies and one-time approvals" : "Test session only · Simulated agent").foregroundStyle(.secondary)
             Button(stage == "connected" ? (live ? "Done" : "Revoke access") : "Close") {
                 if !live || stage != "connected" { emit("revoke") }
                 NSApp.terminate(nil)
@@ -145,6 +146,8 @@ struct PairingWindow: View {
         .task {
             NSApp.activate(ignoringOtherApps: true)
             guard let payload = await Task.detached(operation: { readLine() }).value else { return }
+            let invitation = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            home = invitation?["orbit"] as? Int == 3
             let filter = CIFilter.qrCodeGenerator()
             filter.message = Data(payload.utf8)
             filter.correctionLevel = "M"

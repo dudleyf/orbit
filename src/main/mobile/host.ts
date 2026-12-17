@@ -4,9 +4,11 @@ import { createInterface } from 'node:readline'
 import type { SafeStorage } from 'electron'
 import { stmt, transaction } from '../store/db'
 import { enrollment } from './enrollment'
+import { mobileHome } from './home'
 import { mobileRun, selected, type MobileDeps, type Target } from './run'
 
-interface Grant { target: Target; peer: string; identity: object }
+type Scope = Target | 'home'
+interface Grant { target: Scope; peer: string; identity: object }
 type Vault = Pick<SafeStorage, 'encryptStringAsync' | 'decryptStringAsync' | 'isAsyncEncryptionAvailable'>
 
 export function mobilePipe(bin: string, pairing = false) {
@@ -38,7 +40,7 @@ type Pipe = ReturnType<typeof mobilePipe>
 export class MobileHost {
   private close?: () => void
   private connected = false
-  target?: Target
+  target?: Scope
   constructor(private deps: MobileDeps, private vault: Vault, private launch: (pairing: boolean) => Pipe, private problem: () => void) {}
 
   get state() {
@@ -58,13 +60,13 @@ export class MobileHost {
     this.stop()
     const { db } = this.deps
     transaction(db, () => {
-      db.exec('DELETE FROM mobile_grant; DELETE FROM mobile_receipts')
+      db.exec('DELETE FROM mobile_grant; DELETE FROM mobile_receipts; DELETE FROM mobile_starts')
     })
   }
 
   // A connection owns all its helpers. Neither a late PIN nor an outstanding
   // Keychain read can bring back access after the user cancels or quits.
-  start(target?: Target) {
+  start(target?: Scope) {
     if (this.close || (target ? this.state !== 'off' : this.state !== 'offline')) return
     const pipes = new Set<Pipe>()
     const active = () => this.close === close
@@ -89,7 +91,7 @@ export class MobileHost {
     this.target = target
 
     const serve = async (pipe: Pipe, grant: Grant, onRead?: () => Promise<void>) => {
-      const handle = mobileRun(this.deps, grant.target, grant.peer, active)
+      const handle = grant.target === 'home' ? mobileHome(this.deps, grant.peer, active) : mobileRun(this.deps, grant.target, grant.peer, active)
       for await (const line of pipe.lines) {
         if (!active()) return
         const { peer, request } = JSON.parse(line)
@@ -112,7 +114,7 @@ export class MobileHost {
       const decrypted = await this.vault.decryptStringAsync(Buffer.from(row.sealed))
       if (!active()) return
       const grant: Grant = JSON.parse(decrypted.result)
-      if (!grant.peer || !grant.identity || !selected(this.deps, grant.target)) throw new Error('Unavailable session')
+      if (!grant.peer || !grant.identity || (grant.target !== 'home' && !selected(this.deps, grant.target))) throw new Error('Unavailable session')
       this.target = grant.target
       const pipe = launch()
       await pipe.start(grant.peer, grant.identity)
@@ -121,14 +123,15 @@ export class MobileHost {
       await serve(pipe, grant)
     }
 
-    const pair = async (session: Target) => {
-      if (!await this.vault.isAsyncEncryptionAvailable() || !active() || !selected(this.deps, session)) throw new Error('Unavailable')
+    const pair = async (session: Scope) => {
+      if (!await this.vault.isAsyncEncryptionAvailable() || !active() || (session !== 'home' && !selected(this.deps, session))) throw new Error('Unavailable')
       const bootstrap = launch()
       const { address } = await bootstrap.start()
       const mac = launch(true)
-      const invite = enrollment()
+      const version = session === 'home' ? 3 : 2
+      const invite = enrollment(undefined, Date.now(), version)
       timer = setTimeout(fail, Math.max(0, invite.expires - Date.now()))
-      mac.send(JSON.stringify({ orbit: 2, address, token: invite.token }))
+      mac.send(JSON.stringify({ orbit: version, address, token: invite.token }))
       let saved: { grant: Grant; pipe: Pipe; sealed: Buffer } | undefined
       // A native red-window close sends EOF without a button action. Wait for
       // the actual connected screen before making the new grant persistent.

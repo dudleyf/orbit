@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
 import { isObserved } from '../../shared/outside'
-import type { Run } from '../../shared/types'
+import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
 import { heldElsewhere, sendInOrbit, type SessionsDeps } from '../sessions'
 import { stmt } from '../store/db'
@@ -17,19 +17,20 @@ export interface Target {
 
 export interface MobileDeps extends SessionsDeps {
   supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'>
+  startingChoice?: () => AgentChoice
   claude: Pick<ClaudeAdapter, 'currentRequest'>
 }
 
-export function targetOf(run: Run): Target | undefined {
-  if (run.provider !== 'claude' || run.origin !== 'orbit' || isObserved(run) || !run.nativeRef ||
+export function targetOf(run: Run, home = false): Target | undefined {
+  if ((!home && run.provider !== 'claude') || !isCliProvider(run.provider) || run.origin !== 'orbit' || isObserved(run) || !run.nativeRef ||
       run.permissionProfile !== 'auto' || run.extraFolders.length || run.extraFoldersError ||
       run.stopping || run.stopUnfinished || !run.folder) return
   return { id: run.id, nativeRef: run.nativeRef, folder: run.folder }
 }
 
-export function selected(deps: MobileDeps, target: Target, run = getRun(deps.db, target.id)) {
+export function selected(deps: MobileDeps, target: Target, run = getRun(deps.db, target.id), home = false) {
   const { db } = deps
-  if (!run || targetOf(run)?.nativeRef !== target.nativeRef || run.folder !== target.folder ||
+  if (!run || targetOf(run, home)?.nativeRef !== target.nativeRef || run.folder !== target.folder ||
       heldElsewhere(deps, run) || deps.providerShown?.(run.provider) === false || !stmt(db, 'SELECT 1 FROM runs WHERE id = ? AND done_at IS NULL').get(run.id)) return
   return run
 }
@@ -43,6 +44,7 @@ function approval({ db, claude }: MobileDeps, run: Run) {
   if (!open.length) return null
   const pending = open[0]
   if (open.length !== 1 || pending.kind !== 'approval') return
+  if (run.provider !== 'claude') return
   const live = claude.currentRequest(run.id, pending.providerRequestId)
   const req = live?.request
   if (!live || req?.tool_name !== 'Bash' || !isRecord(req.input)) return
@@ -81,27 +83,36 @@ function snapshot(db: DatabaseSync, run: Run, ask: ReturnType<typeof approval>, 
   return page
 }
 
+export function validMessage(text: unknown): text is string {
+  return typeof text === 'string' && text.length <= 1000 && !!text.trim() && !/^[!/]/.test(text.trimStart()) && !text.includes('\0')
+}
+
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
 // middle of a write, the phone can look it up but never dispatch it again.
-export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean) {
+export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean, card?: string) {
   const { db, supervisor } = deps
-  const current = () => active() ? selected(deps, target) : undefined
+  const current = () => active() ? selected(deps, target, undefined, !!card) : undefined
   const denied = { status: 'denied' }
   return async (sender: string, raw: unknown) => {
     if (sender !== peer || !isRecord(raw)) return denied
     const run = current()
     if (!run) return denied
-    const { action, id, text, generation } = raw
+    const { action, id: operation, text, generation } = raw
     const busy = run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || !!openDelivery(db, run.id)
     const ask = approval(deps, run)
-    if (action === 'read') return snapshot(db, run, ask, busy)
-    if (raw.session !== run.id || typeof id !== 'string' || !id || id.length > 80) return denied
-    const hash = createHash('sha256').update(JSON.stringify([run.id, action, text, generation])).digest('hex')
+    const session = card ?? run.id
+    if (action === 'read') {
+      const page = snapshot(db, run, ask, busy)
+      return page.status === 'ok' ? { ...page, session } : page
+    }
+    if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
+    const id = card ? card + ':' + operation : operation
+    const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation])).digest('hex')
     const prior = stmt(db, 'SELECT hash, status FROM mobile_receipts WHERE id = ?').get(id)
     if (action === 'receipt') return { status: prior ? String(prior.status) : 'missing' }
     if (prior) return { status: prior.hash === hash ? String(prior.status) : 'conflict' }
     if (action === 'reply') {
-      if (typeof text !== 'string' || text.length > 1000 || !text.trim() || /^[!/]/.test(text.trimStart()) || text.includes('\0')) return { status: 'invalid' }
+      if (!validMessage(text)) return { status: 'invalid' }
       if (ask !== null || busy) return { status: 'busy' }
     } else if (action === 'allow' || action === 'deny') {
       if (!ask || ask.generation !== generation) return { status: 'stale' }

@@ -547,6 +547,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (this.sessions.has(cfg.runId)) throw new Error(`Claude run ${cfg.runId} already has a session; use send or resume`)
     const nativeRef = (this.opts.newSessionId ?? randomUUID)()
     const session = this.newSession({ ...this.fastSlowed(cfg, fastGap), nativeRef })
+    firstMessage.beforeCreate?.()
     this.spawnProc(session, false, bin, skills)
     this.sessions.set(cfg.runId, session)
     try {

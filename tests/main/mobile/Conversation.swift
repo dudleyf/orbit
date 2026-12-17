@@ -48,29 +48,61 @@ struct PendingWrite {
 }
 
 @MainActor @Observable final class Session {
+    struct ThreadState {
+        var draft = ""
+        var notice = ""
+        var pending: PendingWrite?
+        var decided: WriteTarget?
+        var refreshNeeded = false
+    }
+
     var page: ResultPage?
-    var draft = ""
-    var notice = ""
+    var thread = ThreadState()
+    var draft: String {
+        get { thread.draft }
+        set { thread.draft = newValue }
+    }
+    var notice: String {
+        get { thread.notice }
+        set { thread.notice = newValue }
+    }
+    var pending: PendingWrite? {
+        get { thread.pending }
+        set { thread.pending = newValue }
+    }
+    var decided: WriteTarget? {
+        get { thread.decided }
+        set { thread.decided = newValue }
+    }
+    var refreshNeeded: Bool {
+        get { thread.refreshNeeded }
+        set { thread.refreshNeeded = newValue }
+    }
     var busy = false
     var route = ""
-    var pending: PendingWrite?
-    var decided: WriteTarget?
-    var refreshNeeded = false
     var phone: Phone?
 
     func refresh(using phone: Phone, mode: SessionMode,
                  permitted: (@MainActor @Sendable () -> Bool)?) async throws {
         let result = try await phone.send(Request(action: "read"), permitted: permitted)
-        guard self.phone === phone else { throw PilotError.inactive }
+        guard self.phone === phone, permitted?() != false else { throw PilotError.inactive }
+        try apply(result, mode: mode)
+    }
+
+    func apply(_ result: ResultPage, mode: SessionMode, requestedSession: String? = nil) throws {
         guard result.status == "ok" else { throw PilotError.missingResponse }
-        if mode == .live {
+        if mode.isLive {
             guard let id = result.session, !id.isEmpty, result.title != nil, result.folder != nil,
                   let messages = result.messages, let roles = result.roles, messages.count == roles.count,
                   roles.allSatisfy({ $0 == "user" || $0 == "assistant" }),
                   result.command == nil || result.generation?.isEmpty == false else {
                 throw PilotError.missingResponse
             }
-            if page?.session != id || page?.folder != result.folder { draft = "" }
+            if let requestedSession {
+                guard id.utf8.elementsEqual(requestedSession.utf8) else { throw PilotError.missingResponse }
+            } else if page?.session != id || page?.folder != result.folder {
+                draft = ""
+            }
         }
         if let pending, !pending.matches(result, mode: mode) {
             self.pending = nil
@@ -127,7 +159,7 @@ struct Conversation: View {
                             if let command = page.command {
                                 approval(command, page: page, target: target).id(ScrollPoint.approval)
                             }
-                            if let blocked = page.blocked, mode == .live {
+                            if let blocked = page.blocked, mode.isLive {
                                 Text(verbatim: blocked.isEmpty ? "The Mac is blocking new messages." : blocked)
                                     .foregroundStyle(.orange)
                             }
@@ -162,7 +194,7 @@ struct Conversation: View {
                     }
                 } else if page.command == nil {
                     HStack {
-                        TextField(mode == .live ? "Message the session" : "Message the test agent",
+                        TextField(mode.isLive ? "Message the session" : "Message the test agent",
                                   text: $session.draft, axis: .vertical)
                             .lineLimit(1...4).textFieldStyle(.roundedBorder)
                             .disabled(session.busy)
@@ -170,7 +202,7 @@ struct Conversation: View {
                             Image(systemName: "arrow.up.circle.fill").font(.title)
                         }.buttonStyle(.plain).foregroundStyle(.cyan)
                             .accessibilityLabel("Send message")
-                            .disabled(controlsDisabled || (mode == .live && page.blocked != nil) ||
+                            .disabled(controlsDisabled || (mode.isLive && page.blocked != nil) ||
                                       session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -185,7 +217,7 @@ struct Conversation: View {
 
     private func messages(_ page: ResultPage) -> some View {
         ForEach(Array((page.messages ?? []).enumerated()), id: \.offset) { index, message in
-            let user = mode == .live ? page.roles?[index] == "user" : index.isMultiple(of: 2)
+            let user = mode.isLive ? page.roles?[index] == "user" : index.isMultiple(of: 2)
             Text(verbatim: message).padding(12)
                 .background(user ? Color(red: 0.09, green: 0.23, blue: 0.34) : Color(white: 0.16),
                             in: RoundedRectangle(cornerRadius: 14))
@@ -198,7 +230,7 @@ struct Conversation: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Current approval", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 .accessibilityAddTraits(.isHeader)
-            if mode == .live {
+            if mode.isLive {
                 Text("Target").font(.caption).foregroundStyle(.secondary)
                 exactText(page.title ?? "")
                 exactText(page.folder ?? "")

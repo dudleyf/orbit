@@ -17,9 +17,10 @@ export function mobileMenu(deps: MobileDeps) {
   function submenu(): MenuItemConstructorOptions[] {
     const state = host.state
     if (state !== 'off') {
-      const run = host.target && getRun(db, host.target.id)
+      const run = host.target && host.target !== 'home' && getRun(db, host.target.id)
       return [
         { label: state === 'offline' ? 'Connection unavailable' : state === 'connecting' ? 'Connecting…' : 'iPhone paired', enabled: false },
+        ...(host.target === 'home' ? [{ label: 'Orbit Home', enabled: false }] : []),
         ...(run ? [{ label: mobileTitle(run), enabled: false }] : []),
         ...(state === 'offline' ? [{ label: 'Reconnect', click: () => host.start() }] : []),
         { label: state === 'connecting' ? 'Cancel connection' : 'Revoke iPhone access', click: () => {
@@ -46,7 +47,23 @@ export function mobileMenu(deps: MobileDeps) {
       } })
       if (items.length === 10) break
     }
-    return [{ label: items.length ? 'Pair with a recent Claude session' : 'Start a Claude session with Auto permissions', enabled: false }, ...items]
+    return [
+      { label: 'Pair iPhone with Orbit Home…', click: async () => {
+        const { response } = await dialog.showMessageBox({
+          message: 'Give this iPhone access to Orbit Home?',
+          detail: [
+            'This phone can read and reply to current and future single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It can answer supported one-time Claude requests.',
+            'It can also start Auto sessions in those projects or Scratch. Agents may run commands without asking.',
+            'Orbit uses Tailcat’s encrypted network and public relay. Access resumes after restart. Revoke it from this menu.',
+          ].join('\n\n'),
+          buttons: ['Show QR code', 'Cancel'], defaultId: 1, cancelId: 1,
+        })
+        if (response === 0) host.start('home')
+      } },
+      { type: 'separator' },
+      { label: items.length ? 'Or share one Claude session' : 'Single-session sharing requires Claude Auto', enabled: false },
+      ...items,
+    ]
   }
   return {
     item: (): MenuItemConstructorOptions => ({ label: 'Orbit Mobile', submenu: submenu() }),

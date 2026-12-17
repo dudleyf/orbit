@@ -9,7 +9,7 @@ interface TrialHost {
 
 // Only the disposable listener accepts the QR. A second listener admits the
 // confirmed WireGuard key alone. No session request ever runs on the first.
-export function enrollment(host?: TrialHost, now = Date.now()) {
+export function enrollment(host?: TrialHost, now = Date.now(), version: 2 | 3 = 2) {
   const token = host?.invite(now) ?? randomUUID()
   const expires = now + 120_000
   const code = String(randomInt(1_000_000)).padStart(6, '0')
@@ -32,7 +32,7 @@ export function enrollment(host?: TrialHost, now = Date.now()) {
       if (!available() || !request || !peer) return denied
       // A live QR relabelled as a pilot must not enroll a client that skips
       // local device authentication or labels real commands simulated.
-      if (!host && request.action === 'pair' && request.orbit !== 2) return denied
+      if (!host && request.action === 'pair' && request.orbit !== version) return denied
       if (request.action === 'pair' && !candidate && request.text === token) {
         candidate = peer
         const confirmed = !host || (await host.handle(peer, request)).status === 'confirm'

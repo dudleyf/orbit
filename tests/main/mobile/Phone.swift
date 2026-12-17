@@ -7,7 +7,58 @@ struct Request: Codable, Sendable {
     var session: String?
     var text: String?
     var generation: String?
+    var offset: Int?
+    var project: String?
+    var model: String?
+    var effort: String?
+    var revision: String?
 }
+
+struct HomeCard: Codable, Identifiable, Sendable {
+    let session: String
+    let title: String
+    let folder: String
+    let section: String
+    let detail: String
+    let pinned: Bool
+    let group: String?
+
+    var id: Data { Data(session.utf8) }
+}
+
+struct HomeProject: Codable, Sendable {
+    let id: String
+    let label: String
+}
+
+struct HomeModel: Codable, Sendable {
+    let id: String
+    let label: String
+    let efforts: [String]
+    let effort: String
+}
+
+struct HomePage {
+    let cards: [HomeCard]
+    let projects: [HomeProject]
+    let models: [HomeModel]
+    let permissions: String
+    let revision: String
+    let more: Bool
+
+    init(_ result: ResultPage) throws {
+        guard result.status == "ok", let cards = result.cards, let projects = result.projects,
+              let models = result.models, let permissions = result.permissions,
+              let revision = result.revision else { throw PilotError.missingResponse }
+        self.cards = cards
+        self.projects = projects
+        self.models = models
+        self.permissions = permissions
+        self.revision = revision
+        self.more = result.more == true
+    }
+}
+
 struct ResultPage: Codable, Sendable {
     let status: String
     var session: String?
@@ -20,6 +71,12 @@ struct ResultPage: Codable, Sendable {
     var command: String?
     var code: String?
     var address: String?
+    var cards: [HomeCard]?
+    var projects: [HomeProject]?
+    var models: [HomeModel]?
+    var permissions: String?
+    var revision: String?
+    var more: Bool?
 }
 
 enum PilotError: Error { case invalidAddress, oversized, missingResponse, inactive }
@@ -47,7 +104,7 @@ actor Phone {
             while true {
                 let bytes = try await stream.receive(timeout: .seconds(10))
                 if bytes.isEmpty { break }
-                guard reply.count + bytes.count <= 65536 else { throw PilotError.oversized }
+                guard reply.count + bytes.count <= 65536 else { throw PilotError.missingResponse }
                 reply.append(bytes)
             }
             await stream.close()
