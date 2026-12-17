@@ -1,6 +1,7 @@
 // Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size] [--full] [--typing] [--busy-home].
 // Uses local Chrome, a production renderer and an in-memory bridge. No running Orbit, provider or user data required.
-// The time to the task after a rendering opportunity approximates presentation. This excludes native IPC and disk reads.
+// Chrome Event Timing reports slow keys through presentation. A post-frame timer can run much later,
+// so keep that diagnostic separate. All these measurements exclude native IPC and disk reads.
 import assert from 'node:assert/strict'
 import { basename, resolve } from 'node:path'
 import { chromium } from 'playwright'
@@ -197,19 +198,42 @@ async function typingTrial(page, name) {
   await page.evaluate((trialLength) => {
     const box = document.querySelector('textarea[aria-label="Message"]')
     box.focus()
+    // Event Timing omits short events and rounds duration. Count slow keys, never
+    // compute percentiles over only the events that reached the reporting threshold.
+    const since = performance.now()
+    const durations = []
+    const collect = (entries) => {
+      for (const e of entries) {
+        if (e.name === 'keydown' && e.target === box && e.startTime >= since) durations.push(e.duration)
+      }
+    }
+    const observer = new PerformanceObserver((list) => collect(list.getEntries()))
+    observer.observe({ type: 'event', durationThreshold: 16 })
+    window.stats.finishTiming = () => {
+      collect(observer.takeRecords())
+      observer.disconnect()
+      return {
+        reported: durations.length,
+        maxMs: durations.length ? Math.max(...durations) : null,
+        over50ms: durations.filter((ms) => ms > 50).length,
+      }
+    }
     Object.assign(window.stats, { handlers: [], keys: [], trialLength, firstUpdate: null, lastUpdate: null })
   }, input.length)
   await page.keyboard.type(input, { delay: 12 })
   await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
-  const result = await page.evaluate(() => {
-    const { keys, handlers, firstUpdate, lastUpdate } = window.stats
-    return { keys, handlers, firstUpdate, lastUpdate, text: document.activeElement.value }
+  const result = await page.evaluate(async () => {
+    await window.stats.settle()
+    const { keys, handlers, firstUpdate, lastUpdate, finishTiming } = window.stats
+    return { keys, handlers, firstUpdate, lastUpdate, eventTiming: finishTiming(), text: document.activeElement.value }
   })
   assert.equal(result.text, input)
   assert.equal(result.handlers.length, input.length)
+  assert(result.eventTiming.reported <= input.length, 'Unexpected key events from another trial')
   console.log(name, {
-    handler: distribution(result.handlers), keyToFrame: distribution(result.keys),
-    over50ms: result.keys.filter((ms) => ms > 50).length,
+    handler: distribution(result.handlers),
+    keydownEventTiming: result.eventTiming,
+    keyToPostFrameTask: distribution(result.keys),
   })
   return result
 }
@@ -351,7 +375,7 @@ async function interactions(page, pins, errors) {
     mode: full ? 'full' : 'incremental', maxRowsPerRefresh,
     refreshClone: distribution(result.transfers.map((t) => t.ms)),
     switchToLatest: distribution(result.recent.slice(1)),
-    keyToFrame: distribution(result.keys), keyAfterSwitch: distribution(early),
+    keyToPostFrameTask: distribution(result.keys), keyAfterSwitch: distribution(early),
     scrollFrameGap: distribution(result.frames),
     scrollGapsOver25ms: result.frames.filter((ms) => ms > 25).length,
     mountedThread: { atLatest: mountedAtLatest, scrolled: mountedScrolled, expanded },

@@ -33,6 +33,7 @@ interface RolloutLine {
     id?: unknown
     call_id?: unknown
     role?: unknown
+    phase?: unknown
     content?: unknown
     name?: unknown
     arguments?: unknown
@@ -190,9 +191,19 @@ export function parseCodexThread(lines: RecordLine[]): ParsedThread {
   const taskCalls: TaskCall[] = []
   /** The text of each tool output since the last message Chad sent (ParsedThread.toolOutputs). */
   let toolOutputs: string[] = []
+  // Commentary remains visible. Only a final answer in this turn can supply a draft.
+  let hasAnswer = false
+  let answerComplete: boolean | undefined
   for (const line of lines) {
     const record = parseJsonObject<RolloutLine>(line.text)
     const p = record?.payload
+    if (record?.type === 'event_msg') {
+      if (p?.type === 'task_started' || p?.type === 'turn_aborted' || p?.type === 'task_complete') {
+        answerComplete = p.type === 'task_complete' && hasAnswer
+        hasAnswer = false
+      }
+      continue
+    }
     if (!record || record.type !== 'response_item' || !p) continue
     const id = itemId(p.id ?? p.call_id, line)
     const at = isoAt(record.timestamp)
@@ -208,12 +219,18 @@ export function parseCodexThread(lines: RecordLine[]): ParsedThread {
         const typed = addShellItems(items, id, withoutOrbitContext(unwrapDelegation(said)), at)
         const images = messageImages(p.content)
         if (typed || images.length > 0 || files.length > 0) {
+          hasAnswer = false
+          if (answerComplete) answerComplete = false
           items.push({ kind: 'user', id, text: typed, at, ...withImages(images), ...withFiles(files) })
           toolOutputs = []
         }
       } else if (p.role === 'assistant') {
         const answer = text.replace(MEM_CITATION_RE, '').trim()
-        if (answer) items.push({ kind: 'assistant', id, text: answer, at })
+        if (answer) {
+          hasAnswer = p.phase !== 'commentary' && p.phase !== 'partial_answer'
+          if (answerComplete || !hasAnswer) answerComplete = false
+          items.push({ kind: 'assistant', id, text: answer, at })
+        }
       }
     } else if (p.type === 'function_call' && typeof p.name === 'string') {
       const args = parseJsonObject<Record<string, unknown>>(p.arguments)
@@ -231,6 +248,6 @@ export function parseCodexThread(lines: RecordLine[]): ParsedThread {
       toolOutputs.push(resultTexts(p.output).join('\n'))
     }
   }
-  return { items, taskCalls, ...(toolOutputs.length > 0 ? { toolOutputs } : {}) }
+  return { items, taskCalls, ...(answerComplete !== undefined ? { answerComplete } : {}), ...(toolOutputs.length > 0 ? { toolOutputs } : {}) }
 }
 

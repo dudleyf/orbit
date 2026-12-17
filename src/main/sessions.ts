@@ -1075,6 +1075,16 @@ const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
       ...withFiles(m.files ?? []),
     }))
 
+// The file watcher may read an outside reply before the history scan sees its turn.
+// A completion from an earlier scan cannot vouch for a newer or undated answer.
+function completedOutsideAnswer(record: ThreadRecord | null, lastTurn: string | null, activity: string | null): boolean {
+  // Codex's history time is rounded to seconds. Its rollout markers also distinguish turns within that second.
+  if (record?.answerComplete !== undefined) return record.answerComplete
+  if (lastTurn !== 'completed' || !activity) return false
+  const answer = record?.thread.items.findLast((item) => item.kind === 'assistant')
+  return !!answer?.at && Date.parse(answer.at) <= Date.parse(activity)
+}
+
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean): Promise<SessionThread> {
   const { db, home } = deps
   const traits = PROVIDER_TRAITS[run.provider]
@@ -1125,6 +1135,9 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     ...(await workFolderField(folder, at, home, access)),
     status,
     working,
+    answerComplete: isObserved(run)
+      ? completedOutsideAnswer(record, run.outside.lastTurn, run.outside.recordActivityAt)
+      : (run.status === 'idle' || run.status === 'completed') && record?.answerComplete !== false,
     ...(step ? { step } : {}),
     stoppable: traits.stoppable,
     shell: traits.shell,
@@ -1190,6 +1203,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     ...(await workFolderField(s.folder, at, deps.home, access)),
     status,
     working: false,
+    answerComplete: completedOutsideAnswer(record, s.lastTurn, iso(s.recordActivityAt)),
     // While its header says Working (its record's last turn runs live, waiting on no one), the step its card shows.
     ...(s.step && status === WORKING ? { step: s.step } : {}),
     stoppable: PROVIDER_TRAITS[s.provider].stoppable,
@@ -1228,6 +1242,7 @@ async function withCodexTerminal(deps: SessionsDeps, view: SessionThread, id: st
   const waiting = state === 'waiting'
   return {
     ...view, queued, codexTerminal: waiting ? 'waiting' : 'external',
+    ...(state === 'active' ? { answerComplete: false } : {}),
     resumeCommand: `${view.resumeCommand} --remote unix://`,
     reply: waiting ? { mode: 'blocked', message: CODEX_WAITING } : { mode: 'continue', message: state === 'active' ? 'Sends to your current Codex turn' : 'Shared with your Codex terminal' },
   }

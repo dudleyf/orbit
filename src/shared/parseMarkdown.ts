@@ -33,7 +33,14 @@ export type Block =
   | { t: 'details'; open: boolean; summary: Inline[]; c: Block[] }
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/
-const HEADING_RE = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/
+// Strip closing hashes separately. Matching two optional whitespace suffixes can backtrack
+// over every pair of spaces in the middle of a long heading.
+function headingOf(line: string) {
+  const match = /^ {0,3}(#{1,6})(?=\s|$)/.exec(line)
+  if (!match) return null
+  const title = line.slice(match[0].length).trim().replace(/\s#+$/, '').trimEnd()
+  return /[\u2028\u2029]/.test(title) ? null : { level: match[1]!.length, title }
+}
 const RULE_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const QUOTE_RE = /^ {0,3}> ?/
 const ITEM_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/
@@ -57,7 +64,7 @@ const DETAILS_END_RE = /<\/details>\s*$/i
 /** A `<summary>` (on one line or over several), and what follows it on its last line. */
 const SUMMARY_RE = /^\s*<summary>([\s\S]*?)<\/summary>(.*)$/i
 /** Lines that open a block and so end a paragraph (a `<details>` tag, opening or closing, as in CommonMark). */
-const BLOCK_STARTS = [FENCE_RE, HEADING_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
+const BLOCK_STARTS = [FENCE_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
 /** How deep `<details>` blocks nest; an opening tag deeper still reads as text, and so does the closing tag it pairs with. */
 const MAX_DETAILS_DEPTH = 16
 /** How many lines a `<summary>` may run over; GitHub's own form takes three. */
@@ -90,7 +97,7 @@ export function markdownTailBoundary(source: string, cutoff: number, limit: numb
       continue
     }
     const marker = FENCE_RE.exec(content)?.[1]
-    if (index >= cutoff && (startsBlock || marker || HEADING_RE.test(content))) return { start: index }
+    if (index >= cutoff && (startsBlock || marker || headingOf(content))) return { start: index }
     fence = marker
     startsBlock = false
   }
@@ -172,9 +179,9 @@ function parseBlocks(lines: string[], detailsDepth: number, maxDepth: number): B
       continue
     }
 
-    const heading = HEADING_RE.exec(line)
+    const heading = headingOf(line)
     if (heading) {
-      out.push({ t: 'h', level: heading[1]!.length, c: parseInline(heading[2] ?? '') })
+      out.push({ t: 'h', level: heading.level, c: parseInline(heading.title) })
       i++
       continue
     }
@@ -232,7 +239,7 @@ function isClosingFence(line: string, mark: string): boolean {
 /** Whether line i opens a block that ends a paragraph. */
 function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i]!
-  return BLOCK_STARTS.some((re) => re.test(line))
+  return BLOCK_STARTS.some((re) => re.test(line)) || headingOf(line) !== null
 }
 
 /** One list from line i, its items parsed as blocks; returns the line after it. */

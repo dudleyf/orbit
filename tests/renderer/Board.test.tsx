@@ -1,14 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { flushSync } from 'react-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
 import { matchesHost } from '../../src/renderer/board/HostFilter'
+import * as startComposer from '../../src/renderer/composer/StartComposer'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { EMPTY_LAYOUT, pinnedOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
-import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
+import type { BoardGroup, BoardLayout, ChangeEvent, OutsideRow, SessionStep } from '../../src/shared/types'
 import * as cost from '../../src/shared/cost'
 import { dt, memorySettings, outsideRow } from './helpers'
 import { fakeJobs } from '../fakeJobs'
@@ -716,6 +717,62 @@ describe('Board tracks outside sessions', () => {
 })
 
 describe('Board on the fixture bridge', () => {
+  it('updates two streaming cards between Home edits without rerendering the start controls', async () => {
+    const now = Date.now()
+    const active = new Date(now).toISOString()
+    const quiet = Array.from({ length: 238 }, (_, i) => outsideRow({ id: `quiet-${i}`, lastActivityAt: active }))
+    let live = ['a', 'b'].map((id) => outsideRow({
+      id, kind: 'run', title: `Streaming ${id}`, lastActivityAt: active, lastTurn: 'in_progress', processRunning: true,
+    }))
+    const bridge = createFixtureBridge({
+      settings: { 'ui.selected': 'board', 'composer.openStarted': 'stay' },
+      outside: quiet,
+    })
+    const listeners = new Set<(event: ChangeEvent) => void>()
+    const onChange = bridge.onChange
+    bridge.onChange = (listener) => {
+      const off = onChange(listener)
+      listeners.add(listener)
+      return () => {
+        off()
+        listeners.delete(listener)
+      }
+    }
+    bridge.sessions.list = async (ids) => ids ? live.filter((row) => ids.includes(row.id)) : live
+    const renderStart = vi.spyOn(startComposer, 'StartComposer')
+    onTestFinished(() => renderStart.mockRestore())
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    const box = await screen.findByRole<HTMLTextAreaElement>('combobox', { name: 'Message' })
+    const working = within(screen.getByRole('region', { name: 'Working' }))
+    await working.findByRole('listitem', { name: 'Streaming a' })
+    act(() => box.focus())
+    expect(renderStart).toHaveBeenCalled()
+    renderStart.mockClear()
+    for (const [index, typed] of ['Draft', 'Draft to', 'Draft to send'].entries()) {
+      fireEvent.change(box, { target: { value: typed } })
+      box.setSelectionRange(1, 3)
+      fireEvent.select(box)
+      const written = new Date(now + (index + 1) * 75).toISOString()
+      live = live.map((row) => ({
+        ...row, lastActivityAt: written, recordActivityAt: written,
+        step: { tool: null, text: `Update ${index + 1} for ${row.id}.` },
+      }))
+      await act(async () => listeners.forEach((listener) => listener({ kind: 'sessions', runIds: ['a', 'b'] })))
+      for (const id of ['a', 'b']) {
+        expect(working.getByRole('listitem', { name: `Streaming ${id}` })).toHaveTextContent(`Update ${index + 1} for ${id}.`)
+      }
+      expect(box).toHaveFocus()
+      expect(box).toHaveValue(typed)
+      expect([box.selectionStart, box.selectionEnd]).toEqual([1, 3])
+    }
+    expect(renderStart).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(start).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Draft to send' })))
+  })
+
   it('shows tracked sessions in their columns, with no way to hide them', async () => {
     const bridge = createFixtureBridge({
       settings: { 'ui.selected': 'board' },

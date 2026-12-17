@@ -474,6 +474,14 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])
   // Stable, so the bell's memo holds (it takes this as a prop).
   const installUpdate = useCallback(() => act(() => bridge.updates.install()), [act, bridge])
+  // Starts a session from the board's composer, opening its thread unless the current setting says to stay.
+  // A spoken start always opens the thread and carries voice with it. A failure goes back to the composer.
+  const startSession = useCallback(async (input: NewSession, voice?: VoiceStart) => {
+    const open = input.agentInterview || (await opensStarted(bridge.settings, voice))
+    const run = await bridge.sessions.start(input)
+    if (input.agentInterview && selected.current !== 'agents') return
+    if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
+  }, [bridge, select])
 
   // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
   // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
@@ -605,16 +613,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
     /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
     installUpdate,
-    /**
-     * Starts a session from the board's composer; opens its thread unless Settings says to run it in the background.
-     * Started by voice, its thread always opens and its voice carries on there. Rejects to the composer.
-     */
-    startSession: async (input: NewSession, voice?: VoiceStart) => {
-      const open = input.agentInterview || (await opensStarted(bridge.settings, voice))
-      const run = await bridge.sessions.start(input)
-      if (input.agentInterview && selected.current !== 'agents') return
-      if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
-    },
+    startSession,
     /**
      * Marks a session done, optionally with its open side sessions, or reopens it alone. Done also cleans up the worktree the
      * session ran in, once no other card still open on the board works in it (the last one marked done cleans up):

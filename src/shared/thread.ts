@@ -203,6 +203,8 @@ export interface Thread {
 
 /** What a provider's parser reads from a record's lines: the thread's items and the calls that change its task list, in order. */
 export interface ParsedThread {
+  /** Whether the last visible assistant message is a completed answer, when the record says. */
+  answerComplete?: boolean
   items: ThreadItem[]
   taskCalls: TaskCall[]
   /** Ids of tool calls whose result was an error: those of them that are task-list calls change nothing. */
@@ -294,6 +296,8 @@ export interface SessionThread {
   git?: GitProgress
   /** What it is doing, in a few words, and whether that reads as a failure. */
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
+  /** The session's last assistant message is final. Absent when only Orbit's run status is known. */
+  answerComplete?: boolean
   /** Working right now: the composer shows Stop (for a run Orbit drives). */
   working: boolean
   /**

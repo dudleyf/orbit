@@ -49,6 +49,31 @@
   color: var(--fg-placeholder);
 }
 
+/* Keep the editable surface and its first line in place as the suggestion disappears. */
+.suggestion {
+  position: absolute;
+  inset: var(--padding-md) var(--padding-md) auto;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  height: calc(var(--type-body-md-line-height) + 2 * var(--padding-xs));
+  padding-left: var(--padding-xs);
+  pointer-events: none;
+}
+
+.suggestion > span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--fg-placeholder);
+  font-size: var(--type-body-md-size);
+}
+
+.suggestion > button {
+  pointer-events: auto;
+}
+
 .row {
   display: flex;
   /* The right end stays on the first line when the controls before it wrap onto more. */

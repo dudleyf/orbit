@@ -435,6 +435,8 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   )
   const agent = runAgent(data?.run, bridge.runs, useModels().shown)
 
+  const finished = data?.answerComplete ?? (!!run && !isObserved(run) && (run.status === 'idle' || run.status === 'completed'))
+  const open = data?.pending.filter((p) => p.state === 'open') ?? []
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {
     const next = liveCodex
@@ -483,6 +485,9 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
             ...(agent && data.run && (shift?.link?.role === 'worker' || !parent || sessionKey(parent) === key) ? { delegationRunId: data.run.id } : {}),
             session: sessionRef,
             answer,
+            suggestFollowUp: finished && data.reply.mode === 'continue' && !data.thread?.ask && !data.delivery &&
+              !data.approvals.length && !open.length && !data.queued.length && !data.held.length &&
+              !shared,
             // Replies still queued or held count too: the one just sent is the first Up recalls.
             prompts: () =>
               threadPrompts(data.thread?.items ?? [], [...data.queued.map((q) => shellsOf(q.id, q.text).text), ...data.held.map((h) => h.text)]),
@@ -521,7 +526,6 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
           draft,
         }
 
-  const open = data?.pending.filter((p) => p.state === 'open') ?? []
   // The question the session's last turn ended on, while the composer replies to it (not while it starts a child).
   const nextStep = child || shared ? undefined : data?.thread?.ask
   // A link that does not open says why under the thread; each click tries again and clears the last failure.

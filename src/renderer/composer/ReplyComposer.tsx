@@ -11,6 +11,7 @@ import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
 import { CostChip } from '../usage/CostChip'
 import { ComposerShell, type ShellProps, type ShellShift } from './ComposerShell'
+import { followUpPrompt } from './followUpPrompt'
 import { NO_FOLDERS, useExtraFolders } from './FolderSet'
 import { DelegationPicker } from './DelegationPicker'
 import { RunSettings } from './RunSettings'
@@ -29,6 +30,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
   const action = useAction()
   const folders = useReplyFolders(mode, action)
   const { onClear } = mode
+  const suggestion = useSuggestion(mode.suggestFollowUp && !shell.working && !shell.stopping && !shell.blocked ? mode.answer : null)
   // Add to a shift: the box's words (or, empty, CONTINUE_TASK) on the shift model, in the run's folder, linked to it.
   const shift = mode.shift && shiftable(mode.provider) ? mode.shift : undefined
   const shellShift: ShellShift | undefined = shift && {
@@ -50,6 +52,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
       warmShell={mode.warmShell}
       session={mode.session ?? null}
       answer={mode.answer ?? null}
+      suggestion={suggestion}
       prompts={mode.prompts}
       folders={folders.menu}
       shift={shellShift}
@@ -62,6 +65,27 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
       cost={mode.cost && <CostChip {...mode.cost} className={styles.cost} />}
     />
   )
+}
+
+// Let the finished answer paint first. A new turn invalidates both pending work and an
+// already visible suggestion. Unrelated board refreshes can replace the answer object.
+function useSuggestion(answer: ReplyComposerMode['answer']) {
+  const [result, setResult] = useState<{ id: string; source: string; text: string } | null>(null)
+  const { id, text, asked } = answer ?? {}
+  useEffect(() => {
+    if (!id || !text) {
+      setResult(null)
+      return
+    }
+    const compute = () => {
+      const prompt = followUpPrompt({ text, asked: asked ?? null })
+      setResult(prompt ? { id, source: text, text: prompt } : null)
+    }
+    if (typeof requestIdleCallback === 'undefined') return compute()
+    const handle = requestIdleCallback(compute)
+    return () => cancelIdleCallback(handle)
+  }, [id, text, asked])
+  return result && result.id === id && result.source === text ? result : null
 }
 
 /**

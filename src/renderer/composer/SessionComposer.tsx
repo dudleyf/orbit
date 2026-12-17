@@ -83,6 +83,8 @@ export type ComposerMode =
       session?: SessionRef
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
+      /** False when the session already needs a decision or has a reply waiting. */
+      suggestFollowUp?: boolean
       /**
        * The run's effort and speed, which can change mid-session (an Orbit run on a catalog model, controllable):
        * its effort menu and, on a model that offers fast mode, a Fast toggle then show beside the model's words

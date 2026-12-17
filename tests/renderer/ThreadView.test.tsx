@@ -167,6 +167,79 @@ function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clien
 }
 
 describe('ThreadView', () => {
+  describe('follow-up suggestions', () => {
+    const finished = (over: Partial<SessionThread> = {}) => thread({
+      thread: { items: [
+        { kind: 'user', id: 'u', text: 'Check the release script', at: null },
+        { kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null },
+      ] },
+      ...over,
+    })
+    const use = { name: /Use suggested reply/ }
+    const message = { name: 'Message' }
+
+    it.each(['claude', 'codex', 'gemini', 'dot'] as const)('lets a %s reply be edited before sending', async (provider) => {
+      const { fake } = show(finished({ provider, run: null, ref: OUTSIDE_REF, answerComplete: true }))
+      const button = await screen.findByRole('button', use)
+      const box = screen.getByRole('combobox', message)
+      expect(box).toHaveValue('')
+      fireEvent.keyDown(box, { key: 'Enter' })
+      fireEvent.click(button)
+      expect(box).toHaveValue('Could you review the release checklist?')
+      expect(box).toHaveFocus()
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+      fireEvent.change(box, { target: { value: 'Review only the packaging steps.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Review only the packaging steps.', []))
+    })
+
+    it('respects an existing draft, IME keys, dismissal and later turns', async () => {
+      const { set, emit, fake } = show(finished())
+      await screen.findByRole('button', use)
+      const box = screen.getByRole('combobox', message)
+      fireEvent.change(box, { target: { value: ' ' } })
+      expect(screen.queryByRole('button', use)).toBeNull()
+      fireEvent.keyDown(box, { key: 'ArrowRight' })
+      expect(box).toHaveValue(' ')
+      fireEvent.change(box, { target: { value: '' } })
+      fireEvent.keyDown(box, { key: 'ArrowRight', isComposing: true })
+      fireEvent.keyDown(box, { key: 'ArrowRight', shiftKey: true })
+      expect(box).toHaveValue('')
+      fireEvent.keyDown(box, { key: 'Escape' })
+      expect(screen.queryByRole('button', use)).toBeNull()
+      set(finished({ thread: { items: [{ kind: 'assistant', id: 'b', text: 'I can draft a welcome email.', at: null }] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByRole('button', use)
+      fireEvent.keyDown(box, { key: 'ArrowRight' })
+      expect(box).toHaveValue('Could you draft a welcome email?')
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+    })
+
+    it('retires the old suggestion as soon as a handwritten reply succeeds, before the thread refresh', async () => {
+      const { fake } = show(finished())
+      await screen.findByRole('button', use)
+      const box = screen.getByRole('combobox', message)
+      fireEvent.change(box, { target: { value: 'Check the rollback steps instead.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(box).toHaveValue(''))
+      expect(fake.sessions.reply).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', use)).toBeNull()
+    })
+
+    it.each<Partial<SessionThread>>([
+      { working: true },
+      { run: null, ref: OUTSIDE_REF, answerComplete: false },
+      { run: run({ id: 'r1', provider: 'claude', status: 'failed' }) },
+      { pending: [approval('p1', 'git push')] },
+      { reply: { mode: 'blocked', message: 'Paused' } },
+      { queued: [{ id: 'q1', text: 'Review it', at: null }] },
+    ])('gives work in progress and pending actions precedence (%o)', async (over) => {
+      show(finished(over))
+      await screen.findByText('I can review the release checklist.')
+      expect(screen.queryByRole('button', use)).toBeNull()
+    })
+  })
+
   // The box shows a recalled prompt once its draft subscription is live: that subscribes in a passive effect, which can
   // run a macrotask after the box first appears (findByRole resolves, then waits one zero timer; on a loaded machine the
   // timer comes due first). Until then the recall lands in the draft and shows a tick later, so each press waits on what
@@ -2404,6 +2477,24 @@ describe("ThreadView: a session's unsent reply", () => {
   const THIRD: SessionRef = { type: 'outside', id: 'o3' }
   /** Each held draft's text, by session key. */
   const texts = (drafts: Drafts) => Object.fromEntries([...drafts].map(([k, d]) => [k, d.text]))
+
+  it('retires the suggestion when a reply finishes on a different mount', async () => {
+    const { box, open, emit, set, fake } = showSessions(new Map())
+    const sent = deferred<SessionRef>()
+    fake.sessions.reply.mockReturnValueOnce(sent.promise)
+    set(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null }] } }))
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    const use = { name: /Use suggested reply/ }
+    await screen.findByRole('button', use)
+    fireEvent.change(await box(), { target: { value: 'Check the other items.' } })
+    fireEvent.keyDown(await box(), { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledOnce())
+    await open(OTHER)
+    expect(await open(RUN_REF)).toHaveValue('Check the other items.')
+    await act(async () => sent.resolve(RUN_REF))
+    expect(await box()).toHaveValue('')
+    expect(screen.queryByRole('button', use)).toBeNull()
+  })
 
   it("each session's box keeps its own unsent text across switching between them, and none shows in another's", async () => {
     const drafts: Drafts = new Map()

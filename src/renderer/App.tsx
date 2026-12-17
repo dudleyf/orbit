@@ -135,13 +135,16 @@ function StartDock({
   dockRef?: Ref<HTMLDivElement>
   children: ReactNode
 }) {
+  // Reuse the composer element when only the page changes. The composer still follows its draft and contexts.
+  const composer = useMemo(
+    () => <SessionComposer mode={mode} placeholder="Ask Claude, Codex or Gemini to do anything" draft={draft} voice={voice} />,
+    [mode, draft, voice],
+  )
   return (
     <div className={styles.boardView}>
       <div className={styles.boardScroll}>{children}</div>
       <div ref={dockRef} className={styles.dock}>
-        <div className={styles.measure}>
-          <SessionComposer mode={mode} placeholder="Ask Claude, Codex or Gemini to do anything" draft={draft} voice={voice} />
-        </div>
+        <div className={styles.measure}>{composer}</div>
       </div>
     </div>
   )
@@ -243,18 +246,23 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const searchRef = useRef<HTMLInputElement>(null)
   // The local day, turned at midnight even when no follow-up changes, so the count moves with the day.
   const today = useToday()
+  const { select, startSession } = orbit
+  const { folders, chooseFolder, checkFolder } = bridge.sessions
   // Add to a shift from a box that starts work: Open Shifts under the box after it.
-  const shiftTarget: ShiftTarget = { shifts: bridge.shifts, onOpenShifts: () => void orbit.select(SHIFTS) }
+  const shiftTarget = useMemo<ShiftTarget>(
+    () => ({ shifts: bridge.shifts, onOpenShifts: () => void select(SHIFTS) }),
+    [bridge.shifts, select],
+  )
   // What Home's and Tasks' prompt boxes send with: each starts a new session.
-  const startMode: ComposerMode = {
+  const startMode = useMemo(() => ({
     kind: 'start',
-    onStart: orbit.startSession,
-    folders: bridge.sessions.folders,
-    chooseFolder: bridge.sessions.chooseFolder,
-    checkFolder: bridge.sessions.checkFolder,
+    onStart: startSession,
+    folders,
+    chooseFolder,
+    checkFolder,
     settings: bridge.settings,
     shift: shiftTarget,
-  }
+  } satisfies ComposerMode), [startSession, folders, chooseFolder, checkFolder, bridge.settings, shiftTarget])
   const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
   // The board tracks outside sessions and the runs Orbit drives side by side, one row per card.
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])

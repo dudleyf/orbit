@@ -1,5 +1,5 @@
 import { Button, HStack, HoverTooltip, Text, useHoverTooltip } from '@orbit/design-system'
-import { ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
+import { ArrowRight, ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { STOPPING } from '../../shared/runs'
@@ -72,6 +72,7 @@ export interface ComposerShellProps extends ShellProps {
   /** The session voice talks to (replying); null with no `onVoiceStart` dictates into the box. */
   session?: SessionRef | null
   answer?: VoiceAnswer | null
+  suggestion?: { id: string; text: string } | null
   /** A new-session box: what is said (after anything typed) starts the session, as Send would, and voice carries on there. */
   onVoiceStart?(text: string, images: Attachment[]): Promise<unknown>
   /** What Up and Down step through, oldest first; absent: the prompts kept in `sentStore`. */
@@ -125,6 +126,7 @@ export function ComposerShell({
   voice: voiceBridge,
   session = null,
   answer = null,
+  suggestion = null,
   onVoiceStart,
   sentStore,
   prompts = () => sentPrompts(sentStore),
@@ -136,6 +138,7 @@ export function ComposerShell({
   label,
 }: ComposerShellProps) {
   const kept = useDraftHolder(draft)
+  const dismissed = useDraftValue(kept, 'dismissedSuggestion')
   const input = useRef<InputActions>(null)
   // Only the input and its completion menu need each character. Controls change when the
   // message becomes sendable, or when a reply enters or leaves shell mode.
@@ -186,6 +189,8 @@ export function ComposerShell({
           held = true
           return
         }
+        // The send can finish before the thread refresh replaces the previous answer.
+        if (answer) updateDraft(kept, { dismissedSuggestion: answer.id })
         if (withFiles) clearIfUnchanged(typed)
         voice.expectAnswer(message, showing)
         done()
@@ -270,6 +275,7 @@ export function ComposerShell({
           commands={commands}
           prompts={prompts}
           placeholder={placeholder}
+          suggestion={empty && !sending && !voice.on && !shiftAdd.busy && suggestion?.id !== dismissed ? suggestion : null}
           label={label}
           canSend={canSend}
           typingShell={typingShell}
@@ -362,13 +368,14 @@ interface InputActions {
 }
 
 function ComposerInput({
-  actions, draft, commands, prompts, placeholder, label, canSend, typingShell, resend, deliver, clearShift,
+  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, resend, deliver, clearShift,
 }: {
   actions: RefObject<InputActions>
   draft: Draft
   commands: ComposerShellProps['commands']
   prompts: () => readonly string[]
   placeholder: string
+  suggestion: ComposerShellProps['suggestion']
   label?: string
   canSend: boolean
   typingShell: boolean
@@ -390,6 +397,12 @@ function ComposerInput({
     files: useContext(FileList),
   })
   const history = usePromptHistory(prompts, text, setText)
+  const hint = !text ? suggestion : null
+  const acceptHint = () => {
+    if (!hint || draft.text) return
+    updateDraft(draft, { dismissedSuggestion: hint.id, text: hint.text })
+    slash.boxProps.ref.current?.focus()
+  }
 
   // The line under the box after an add stays until new words are typed.
   useEffect(() => {
@@ -410,6 +423,19 @@ function ComposerInput({
     // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
     // recalled prompt shows.
     if (history(e, slash.open) || slash.onKeyDown(e)) return
+    if (hint && !composing(e) && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        acceptHint()
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        updateDraft(draft, { dismissedSuggestion: hint.id })
+        return
+      }
+    }
     if (e.key !== 'Enter' || e.shiftKey) return
     // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
     if (composing(e)) return
@@ -425,9 +451,19 @@ function ComposerInput({
         aria-label={label ?? 'Message'}
         rows={1}
         className={styles.input}
-        placeholder={placeholder}
+        placeholder={hint ? '' : placeholder}
+        aria-description={hint ? `Suggested reply. ${hint.text} Press Right Arrow to edit or Escape to dismiss.` : undefined}
         onKeyDown={onKeyDown}
       />
+      {hint && (
+        <div className={styles.suggestion}>
+          <span aria-hidden>{hint.text}</span>
+          <Button size="xs" hierarchy="secondary" endIcon={<ArrowRight />}
+            aria-label={`Use suggested reply. ${hint.text}`} title={hint.text} onClick={acceptHint}>
+            Use
+          </Button>
+        </div>
+      )}
     </>
   )
 }

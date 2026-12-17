@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseCodexThread } from '../../src/main/outside/thread/codex'
 import { COMPRESSED_SUFFIX } from '../../src/main/outside/thread/tail'
 import { acceptMessage, savedIds } from '../../src/main/attachments'
 import { sweepAttachments } from '../../src/main/retention'
@@ -1156,10 +1157,19 @@ describe('sessionThread', () => {
     const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000b1', { lastTurn: 'in_progress', quietMs: 1_000 })
     const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, startedAt: new Date(NOW - 60_000).toISOString(), thought: 'Running the tests' }
     setTrackedRecord(db, id, { lastTurn: 'in_progress', recordActivityAt: NOW - 1_000, awaitingUser: false, jobsText: null, stepText: stepText(step), sig: 's2' })
-    expect((await sessionThread(deps, { type: 'outside', id })).step).toEqual(step)
+    expect(await sessionThread(deps, { type: 'outside', id })).toMatchObject({ step, answerComplete: false })
     expect(outsideRows(db, root, deps.sources).find((r) => r.id === id)?.step).toEqual(step)
     setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW, awaitingUser: false, jobsText: null, stepText: null, sig: 's3' })
-    expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('step')
+    const ref = '00000000-0000-4000-8000-0000000000b1'
+    const answer = (at: number): Thread => ({
+      items: [{ kind: 'assistant', id: 'a', text: 'I can review the launch plan.', at: new Date(at).toISOString() }],
+    })
+    setThread(ref, answer(NOW))
+    const ended = await sessionThread(deps, { type: 'outside', id })
+    expect(ended).not.toHaveProperty('step')
+    expect(ended.answerComplete).toBe(true)
+    setThread(ref, { items: [...THREAD.items, ...answer(NOW + 1_000).items] })
+    expect((await sessionThread(deps, { type: 'outside', id })).answerComplete).toBe(false)
   })
 
   describe('a queued message', () => {
@@ -1648,6 +1658,30 @@ describe('replyToSession', () => {
     held.bind(withHeld)
     return { deps: withHeld, held, events }
   }
+
+  it('uses the same rollout for Codex completion and distinguishes idle from active shared terminals', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000bc'
+    const id = outsideSession('codex', ref, { startedIn: 'terminal', quietMs: 0 })
+    const target = { type: 'outside' as const, id }
+    const state = vi.fn().mockResolvedValue('idle')
+    const sources = deps.sources.map((s) => s.provider === 'codex' ? { ...s, parseThread: parseCodexThread } : s)
+    const shared = { ...deps, sources, codexTerminal: { send: vi.fn(), state, socket: vi.fn() } }
+    const event = (type: string) => ({ type: 'event_msg', payload: { type } })
+    const answer = { type: 'response_item', timestamp: new Date(NOW + 620).toISOString(),
+      payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'I can review the release notes.' }] } }
+    const lines = [event('task_started'), answer, event('task_complete')]
+    const write = () => writeFileSync(recordOf(ref), lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+    write()
+    expect(await sessionThread(shared, target)).toMatchObject({ codexTerminal: 'external', answerComplete: true })
+    state.mockResolvedValueOnce('active')
+    expect((await sessionThread(shared, target)).answerComplete).toBe(false)
+    lines.push(event('task_started'), answer)
+    write()
+    expect((await sessionThread(shared, target)).answerComplete).toBe(false)
+    lines.push(event('turn_aborted'))
+    write()
+    expect((await sessionThread(shared, target)).answerComplete).toBe(false)
+  })
 
   it('replies natively to a live Codex CLI during the quiet period, and never takes over on disconnect', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000bc'

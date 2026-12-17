@@ -23,6 +23,8 @@ interface DraftState {
   reading: { count: number; bytes: number }
   problem: string | null
   sending: boolean
+  /** Keep a send finishing on a previous mount from proposing a second reply to the same answer. */
+  dismissedSuggestion?: string
 }
 
 /**

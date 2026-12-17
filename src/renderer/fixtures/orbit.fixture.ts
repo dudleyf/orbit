@@ -915,6 +915,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           ? WAITING_FOR_YOU
           : { text: `Finished in ${placeOf(o)}`, tone: 'tertiary' },
       working: false,
+      answerComplete: o.lastTurn === 'completed',
       stoppable: PROVIDER_TRAITS[o.provider].stoppable,
       shell: PROVIDER_TRAITS[o.provider].shell,
       thread: clone(threads.get(o.id) ?? null),
