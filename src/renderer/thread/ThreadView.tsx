@@ -47,6 +47,7 @@ import { FileChips, ImageRow, SentAttachments, type ImageUrl } from './SentAttac
 import { FolderAccessNotice } from './FolderAccessNotice'
 import { attachmentsTitle, type Attachment, type StoredAttachment } from '../../shared/attachments'
 import { TaskList } from './TaskList'
+import { historyPages, PAGE_SIZE, type HistoryPage } from './historyPages'
 import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
 import { filePath, toolsSummary, toolView } from './toolViews'
@@ -975,7 +976,7 @@ interface ItemProps {
 }
 
 /** More than a screenful, so even a thread of short tool summaries fills the view on first paint. */
-const FIRST_MESSAGES = 80
+const FIRST_MESSAGES = PAGE_SIZE
 const HISTORY_BATCH = 480
 
 /** Paint the newest messages first. Chromium anchors a reader who scrolls up while earlier rows mount above them.
@@ -1017,25 +1018,38 @@ const RecordedItems = memo(function RecordedItems({
     })
     return () => cancelAnimationFrame(frame)
   }, [first, next])
-  // Keep a single keyed list so an inserted notice cannot remount a focused row across a batch boundary.
-  // Reconcile preserves item identities. Reuse their elements as the visible suffix grows, without retaining old rows.
-  const rowFor = useMemo(() => {
-    const rows = new WeakMap<ThreadItem, ReactNode>()
-    return (item: ThreadItem) => {
-      let row = rows.get(item)
-      if (!row) {
-        row = (
-          <Fragment key={item.id}>
-            {item.id === markAt && <LeftOffMark />}
-            <Item item={item} provider={provider} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
-          </Fragment>
-        )
-        rows.set(item, row)
-      }
-      return row
-    }
-  }, [markAt, provider, folder, onOpenLink, onRunCommand])
-  return (from ? items.slice(from) : items).map(rowFor)
+  // Bound both React reconciliation and Chromium flex layout on a streaming edit. Match against
+  // committed pages only: a background history render can be interrupted by the next update.
+  const committed = useRef<HistoryPage[]>([])
+  const pages = useMemo(() => historyPages(items, committed.current), [items])
+  useLayoutEffect(() => { committed.current = pages }, [pages])
+  let end = 0
+  return pages.map(({ key, rows }) => {
+    const offset = Math.max(0, from - end)
+    end += rows.length
+    if (offset >= rows.length) return null
+    return <MessagePage key={key} rows={rows} offset={offset} grouped={key !== 0}
+      markAt={markAt} provider={provider} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
+  })
+})
+
+const MessagePage = memo(function MessagePage({
+  rows, offset, grouped, markAt, ...props
+}: Omit<ItemProps, 'item'> & { rows: ThreadItem[]; offset: number; grouped: boolean; markAt: string | null }) {
+  const children = (offset ? rows.slice(offset) : rows).map((item) => (
+    <Fragment key={item.id}>
+      {item.id === markAt && <LeftOffMark />}
+      <Item item={item} {...props} />
+    </Fragment>
+  ))
+  // Keep short threads flat. Present longer ones as a single list too: give the messages explicit
+  // listitem roles so they do not inherit the presentational role of the inner ol.
+  if (!grouped) return children
+  return (
+    <li role="presentation" data-thread-page="">
+      <ol role="presentation" className={styles.items}>{children}</ol>
+    </li>
+  )
 })
 
 /** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
@@ -1044,7 +1058,7 @@ const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunComma
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {
     return (
-      <li>
+      <li role="listitem">
         <Text variant="body-sm" tone="tertiary" role="note">
           {item.text}
         </Text>
@@ -1053,7 +1067,7 @@ const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunComma
   }
   if (item.kind === 'shell') {
     return (
-      <li>
+      <li role="listitem">
         <ShellBlock command={item.command} stdout={item.stdout} stderr={item.stderr} />
       </li>
     )
@@ -1062,7 +1076,7 @@ const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunComma
     // Chad's own words show as he typed them, as both apps show them, with the files he attached above them: the
     // images, then the other files by name.
     return (
-      <li className={styles.user}>
+      <li role="listitem" className={styles.user}>
         <div className={styles.userMessage}>
           {item.images && item.images.length > 0 && <ImageRow urls={item.images} className={styles.endImages} />}
           {item.imagesOmitted ? (
@@ -1078,7 +1092,7 @@ const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunComma
   }
   // The agent's words, then the files it sent with them by name (the ChatGPT dot's attachments).
   return (
-    <li>
+    <li role="listitem">
       <Markdown text={item.text} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
       {item.files && item.files.length > 0 && <FileChips names={item.files} className={styles.agentFiles} />}
     </li>
@@ -1145,7 +1159,7 @@ export function UserText({ text }: { text: string | null | undefined }) {
 /** The line above what came after Chad was last here, labelled in the empty gutter left of the thread. */
 function LeftOffMark() {
   return (
-    <li className={styles.leftOff} aria-label="Where you left off">
+    <li role="listitem" className={styles.leftOff} aria-label="Where you left off">
       <Text variant="body-xs" tone="inherit" as="span" className={styles.leftOffLabel}>
         Where you left off
         <ArrowRight size={14} aria-hidden />
@@ -1177,7 +1191,7 @@ function Tools({ item, provider, folder }: { item: Extract<ThreadItem, { kind: '
   const summary = useMemo(() => toolsSummary(provider, views), [provider, views])
   const images = useMemo(() => viewedImages(views, folder), [views, folder])
   return (
-    <li className={styles.tools}>
+    <li role="listitem" className={styles.tools}>
       <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronRight size={14} aria-hidden className={open ? styles.chevronOpen : styles.chevron} />
         <Text variant="body-sm" tone="tertiary" as="span">

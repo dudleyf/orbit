@@ -11,6 +11,10 @@ const root = resolve(args[0] ?? 'out/renderer')
 const count = Number(args[1] ?? 2400)
 assert(Number.isSafeInteger(count) && count >= 60, 'Use at least 60 rows so the thread scrolls')
 const switches = 12
+const wheelSteps = 42
+const wheelStepPx = 130
+const scrollTolerancePx = 2
+const keyDelayMs = 35
 
 // Runs before the fixture bridge is installed. The two pinned runs have separate drafts and the same mix of messages.
 function workload({ count, full }) {
@@ -74,6 +78,51 @@ function workload({ count, full }) {
   const afterFrame = (fn) => requestAnimationFrame(() => setTimeout(fn, 0))
   const thread = () => document.querySelector('ol[aria-label="Thread"]')
   stats.scroll = () => thread().parentElement.parentElement
+  stats.settle = () => new Promise((resolve) => afterFrame(() => afterFrame(resolve)))
+  stats.scrollPosition = () => {
+    const scroller = stats.scroll()
+    const maxTop = scroller.scrollHeight - scroller.clientHeight
+    return { maxTop, fromBottom: Math.max(0, maxTop - scroller.scrollTop) }
+  }
+  const messageRows = (list) => list.querySelectorAll(
+    ':scope > li:not([data-thread-page]):not([aria-hidden="true"]):not([aria-label="Where you left off"]), :scope > [data-thread-page] > ol > li:not([aria-label="Where you left off"])',
+  )
+  // Read only the boundary message in the timed probes. A page wrapper holds many messages.
+  const boundaryMessage = (list, edge) => {
+    const outer = list?.[edge]
+    const row = outer?.hasAttribute('data-thread-page') ? outer.firstElementChild?.[edge] : outer
+    return row?.getAttribute('aria-label') === 'Where you left off' ? row.nextElementSibling : row
+  }
+  const complete = (list) => boundaryMessage(list, 'firstElementChild')?.textContent.includes('issue 0 ')
+  stats.latestReplyText = (list = thread()) => boundaryMessage(list, 'lastElementChild')?.textContent.trim() ?? ''
+  stats.mounted = () => {
+    const list = thread()
+    const rows = messageRows(list).length
+    const walker = document.createTreeWalker(list, NodeFilter.SHOW_ALL)
+    let domNodes = 0
+    while (walker.nextNode()) domNodes++
+    return { rows, domNodes }
+  }
+  stats.readingAnchor = (item) => {
+    const viewport = stats.scroll().getBoundingClientRect()
+    const rows = messageRows(thread())
+    // Start below the clipped top edge when picking an anchor. Look across the full viewport when finding it again.
+    const start = item === undefined ? viewport.top + viewport.height / 4 : viewport.top
+    let lo = 0, hi = rows.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (rows[mid].getBoundingClientRect().bottom > start) hi = mid
+      else lo = mid + 1
+    }
+    for (let i = lo; i < rows.length; i++) {
+      const y = rows[i].getBoundingClientRect().top
+      if (y >= viewport.bottom) break
+      // Only immutable fixture rows with unique text can identify the same message across renders.
+      const id = rows[i].textContent.match(/^(?:Check the changes for issue |Result )(\d+)\b/)?.[1]
+      if (id !== undefined && (item === undefined || item === id)) return { item: id, y }
+    }
+    return null
+  }
   addEventListener('pointerdown', (event) => {
     const pin = event.target.closest('[data-pin]')?.dataset.pin
     if (!pin) return
@@ -81,14 +130,14 @@ function workload({ count, full }) {
     let shown = false
     const check = () => {
       const list = thread()
-      if (list?.lastElementChild?.textContent.includes('Latest ' + id + ' update')) {
+      if (stats.latestReplyText(list).includes('Latest ' + id + ' update')) {
         const scroller = stats.scroll()
         const bottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
         if (!shown && bottom <= 1) {
           shown = true
           stats.recent.push(performance.now() - event.timeStamp)
         }
-        if (shown && list.childElementCount >= count + 1 && list.firstElementChild.textContent.includes('issue 0 ')) return stats.complete.push(performance.now() - event.timeStamp)
+        if (shown && complete(list)) return stats.complete.push(performance.now() - event.timeStamp)
       }
       afterFrame(check)
     }
@@ -96,7 +145,7 @@ function workload({ count, full }) {
   }, true)
   addEventListener('keydown', (event) => {
     if (event.target.tagName !== 'TEXTAREA' || event.key.length !== 1) return
-    const loading = thread().childElementCount < count + 1
+    const loading = !complete(thread())
     afterFrame(() => {
       const ms = performance.now() - event.timeStamp
       stats.keys.push(ms)
@@ -142,31 +191,92 @@ try {
     await page.locator('[role=tab][data-pin="' + pins[i % 2] + '"]').click()
     await page.waitForFunction((n) => window.stats.complete.length === n, i + 1)
   }
+  const mountedAtLatest = await page.evaluate(() => window.stats.mounted())
+  assert.equal(mountedAtLatest.rows, count + 1)
   await page.evaluate(() => { window.stats.transfers.length = 0 })
   const box = page.getByRole('combobox', { name: 'Message', exact: true })
   await box.click()
   const input = 'review the live session updates while typing'
-  await page.keyboard.type(input, { delay: 35 })
+  await page.keyboard.type(input, { delay: keyDelayMs })
   assert.equal(await box.inputValue(), input)
   await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
   await page.mouse.move(670, 405)
-  const top = await page.evaluate(() => { window.stats.record(); return window.stats.scroll().scrollTop })
-  for (let i = 0; i < 42; i++) {
-    await page.mouse.wheel(0, -130)
+  const scrollStart = await page.evaluate(() => {
+    const position = window.stats.scrollPosition()
+    window.stats.record()
+    return position
+  })
+  assert(scrollStart.fromBottom <= scrollTolerancePx, 'The wheel trial should start at the latest message')
+  for (let i = 0; i < wheelSteps; i++) {
+    await page.mouse.wheel(0, -wheelStepPx)
     await page.waitForTimeout(16)
   }
-  const result = await page.evaluate(() => {
+  const result = await page.evaluate(async () => {
     const s = window.stats
     s.recording = false
     clearInterval(s.timer)
-    return { transfers: s.transfers, recent: s.recent, complete: s.complete, keys: s.keys, frames: s.frames, top: s.scroll().scrollTop, updates: s.tick }
+    // Let the last wheel event reach the compositor before reading layout, outside the timed frame samples.
+    await s.settle()
+    return { transfers: s.transfers, recent: s.recent, complete: s.complete, keys: s.keys, frames: s.frames, scrollEnd: s.scrollPosition(), updates: s.tick }
   })
   assert(result.transfers.length > 0, 'The stream should refresh the thread')
   const maxRowsPerRefresh = Math.max(...result.transfers.map((t) => t.rows))
   assert.equal(maxRowsPerRefresh, full ? count + 1 : 1, 'Unexpected transfer for a single streaming edit')
-  assert(result.top < top, 'The wheel should move the thread')
+  const { scrollEnd } = result
+  const requestedPx = wheelSteps * wheelStepPx
+  const expected = scrollStart.fromBottom + requestedPx
+  const rangeChangePx = scrollEnd.maxTop - scrollStart.maxTop
+  // Content can change the range during the wheel burst. Pixels below the reader add to their distance from the end,
+  // while pixels above can leave it unchanged. A short thread can hit the top before or after its range changes.
+  const clamp = (distance) => Math.max(0, Math.min(scrollEnd.maxTop, distance))
+  const minExpectedPx = clamp(Math.min(scrollStart.maxTop, expected) + Math.min(0, rangeChangePx))
+  const maxExpectedPx = clamp(expected + Math.max(0, rangeChangePx))
+  const scrollDistance = { requestedPx, actualFromBottomPx: scrollEnd.fromBottom, minExpectedPx, maxExpectedPx, rangeChangePx }
+  assert(
+    scrollEnd.fromBottom > scrollStart.fromBottom &&
+    scrollEnd.fromBottom >= minExpectedPx - scrollTolerancePx &&
+    scrollEnd.fromBottom <= maxExpectedPx + scrollTolerancePx,
+    'Unexpected wheel movement: ' + JSON.stringify(scrollDistance),
+  )
+
+  const mountedScrolled = await page.evaluate(() => window.stats.mounted())
+  await box.fill('')
+  const readingStart = await page.evaluate(async () => {
+    const s = window.stats
+    await s.settle()
+    s.keys = []
+    const transfers = s.transfers.length
+    s.timer = s.start()
+    return { anchor: s.readingAnchor(), fromBottom: s.scrollPosition().fromBottom, transfers, latestReply: s.latestReplyText() }
+  })
+  assert(readingStart.fromBottom > scrollTolerancePx, 'The scrolled typing trial should start above the latest message')
+  assert(readingStart.anchor, 'The scrolled typing trial should start with an identifiable message in view')
+  const replyPattern = /^(Latest \w+ update )(\d+)$/
+  const beforeReply = readingStart.latestReply.match(replyPattern)
+  assert(beforeReply, 'The latest reply should be rendered before scrolled typing')
+  await page.keyboard.type(input, { delay: keyDelayMs })
+  assert.equal(await box.inputValue(), input)
+  await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
+  const scrolledTyping = await page.evaluate(async (item) => {
+    const s = window.stats
+    clearInterval(s.timer)
+    await s.settle()
+    return { keys: s.keys, anchor: s.readingAnchor(item), transfers: s.transfers.length, latestReply: s.latestReplyText() }
+  }, readingStart.anchor.item)
+  assert(scrolledTyping.transfers > readingStart.transfers, 'The stream should refresh during scrolled typing')
+  const afterReply = scrolledTyping.latestReply.match(replyPattern)
+  assert(afterReply?.[1] === beforeReply[1] && Number(afterReply[2]) > Number(beforeReply[2]),
+    'The rendered latest reply should advance during scrolled typing')
+  assert(scrolledTyping.anchor, 'The reading anchor left the viewport during scrolled typing')
+  const readingShiftPx = scrolledTyping.anchor.y - readingStart.anchor.y
+  assert(Math.abs(readingShiftPx) <= scrollTolerancePx, 'The reading anchor shifted by ' + readingShiftPx + 'px during scrolled typing')
+
   // Also type immediately on switching, and count keys that land before history is ready.
-  await page.evaluate(() => { window.stats.keys = []; window.stats.timer = window.stats.start() })
+  await page.evaluate(() => {
+    window.stats.keys = []
+    window.stats.duringLoad = []
+    window.stats.timer = window.stats.start()
+  })
   await page.locator('[role=tab][data-pin="' + pins[1] + '"]').click()
   await page.waitForFunction((n) => window.stats.recent.length === n, switches + 2)
   await box.evaluate((el) => el.focus())
@@ -184,6 +294,10 @@ try {
     keyDuringLoad: early.duringLoad.length ? distribution(early.duringLoad) : { samples: 0 },
     scrollFrameGap: distribution(result.frames),
     scrollGapsOver25ms: result.frames.filter((ms) => ms > 25).length,
+    mountedThread: { atLatest: mountedAtLatest, scrolled: mountedScrolled },
+    keyWhileScrolled: distribution(scrolledTyping.keys),
+    scrollDistance,
+    readingShiftPx: +readingShiftPx.toFixed(1),
   })
 } finally {
   await browser.close()

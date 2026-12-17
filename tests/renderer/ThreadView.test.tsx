@@ -1013,6 +1013,22 @@ describe('ThreadView', () => {
       expect(fold).toHaveAttribute('aria-expanded', 'true')
     })
 
+    it('keeps a focused tool open when a large block arrives inside its page', async () => {
+      const items: ThreadItem[] = replies(80)
+      items[0] = { kind: 'tools', id: 'tools', calls: [{ name: 'Read', summary: 'notes.md' }] }
+      const { view, set, emit } = show(thread({ thread: { items } }))
+      await screen.findByText('Reply 79')
+      const fold = view.container.querySelector<HTMLButtonElement>('ol[aria-label="Thread"] button[aria-expanded]')!
+      fireEvent.click(fold)
+      fold.focus()
+      const inserted = replies(81).map((item) => ({ ...item, id: 'new-' + item.id, text: 'Added ' + item.id }))
+      set(thread({ thread: { items: [items[0]!, ...inserted, ...items.slice(1)] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Added id80')
+      expect(fold).toHaveFocus()
+      expect(fold).toHaveAttribute('aria-expanded', 'true')
+    })
+
     it('restores the saved start when only a few messages remain after it', async () => {
       controlFrames()
       const f = fakeBridge(thread({ thread: { items: replies(500) } }))
