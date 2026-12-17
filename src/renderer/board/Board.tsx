@@ -1,5 +1,5 @@
 import { Text } from '@orbit/design-system'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -13,7 +13,7 @@ import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
 import { GroupCard } from './GroupCard'
 import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { SessionCard } from './SessionCard'
+import { SessionCard, type SessionCardProps } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { useCardDrag } from './useCardDrag'
 
@@ -149,6 +149,23 @@ export function Board({
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
   const drag = useCardDrag({ group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
+  // Session rows survive incremental refreshes. Their callbacks can change even then
+  // (marking done, for example, consults the current families). Share one set of dispatchers.
+  const actions = {
+    onView: onViewSession, onOpen: onOpenOutside, onSetDone: onSetRowDone, onPin: board.pin,
+    onRename: onRenameRow, onApprove, onViewShift,
+  }
+  const latest = useRef(actions)
+  useLayoutEffect(() => { latest.current = actions })
+  const handlers = useMemo(() => ({
+    onView: (row) => latest.current.onView(row),
+    onOpen: (id) => latest.current.onOpen(id),
+    onSetDone: (row, done) => latest.current.onSetDone(row, done),
+    onPin: (key, pinned) => latest.current.onPin(key, pinned),
+    onRename: (row, title) => latest.current.onRename!(row, title),
+    onApprove: (approval) => latest.current.onApprove!(approval),
+    onViewShift: (id) => latest.current.onViewShift!(id),
+  }) satisfies Partial<SessionCardProps>, [])
   // The dot is read over a socket; while that is down (polled every minute instead), its card says so. Read once here.
   const dot = useDot().status
   const dotPolling = dot?.state === 'ready' && dot.live === false
@@ -258,14 +275,11 @@ export function Board({
                       background={c.background}
                       jobs={c.jobs}
                       now={now}
-                      onView={onViewSession}
-                      onApprove={onApprove}
-                      onViewShift={onViewShift}
-                      onOpen={onOpenOutside}
-                      onSetDone={onSetRowDone}
-                      onRename={onRenameRow}
+                      {...handlers}
+                      onApprove={onApprove && handlers.onApprove}
+                      onViewShift={onViewShift && handlers.onViewShift}
+                      onRename={onRenameRow && handlers.onRename}
                       pinned={c.pinned}
-                      onPin={board.pin}
                       // A session card on the board is in no group: grouped sessions sit on their group's card.
                       dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}
                       dropActive={target?.active}

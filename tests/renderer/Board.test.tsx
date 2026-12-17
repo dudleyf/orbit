@@ -9,6 +9,7 @@ import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orb
 import { EMPTY_LAYOUT, pinnedOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
 import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
+import * as cost from '../../src/shared/cost'
 import { dt, memorySettings, outsideRow } from './helpers'
 import { fakeJobs } from '../fakeJobs'
 
@@ -66,6 +67,30 @@ describe('Board tracks outside sessions', () => {
     const col = (name: string) => within(screen.getByRole('region', { name }))
     return { ...props, col }
   }
+
+  it('reuses an unchanged card across live updates but dispatches to the current actions and ages its label', () => {
+    const quiet = session({ id: 'quiet', title: 'Quiet' })
+    const live = session({ id: 'live', title: 'Live' })
+    const first = vi.fn(), current = vi.fn()
+    const { rerender } = render(<BoardOf outside={[quiet, live]} now={NOW} onViewSession={first} />)
+    const costs = vi.spyOn(cost, 'costLines')
+    try {
+      const updated = { ...live, title: 'New title' }
+      rerender(<BoardOf outside={[quiet, updated]} now={NOW + 100} onViewSession={current} />)
+      expect(costs).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: 'Open New title' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Quiet' }))
+      expect(first).not.toHaveBeenCalled()
+      expect(current).toHaveBeenCalledWith(quiet)
+      const card = screen.getByRole('listitem', { name: 'Quiet' })
+      expect(card).toHaveTextContent('2m ago')
+      rerender(<BoardOf outside={[quiet, updated]} now={NOW + 60_000} onRenameRow={vi.fn()} />)
+      expect(card).toHaveTextContent('3m ago')
+      expect(within(card).getByRole('button', { name: /Rename/ })).toBeInTheDocument()
+    } finally {
+      costs.mockRestore()
+    }
+  })
 
   it("the dot's card reads as Chad's own: first in Recent however old, OpenAI's mark, New while its answers wait, no Pin, Done or drag", () => {
     const codex = render(<BoardOf outside={[session({ id: 'cx', provider: 'codex', title: 'Codex work' })]} now={NOW} />)

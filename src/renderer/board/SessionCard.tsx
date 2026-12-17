@@ -1,6 +1,6 @@
 import { Button, HoverTooltip, Input, Tag, Text, VisuallyHidden } from '@orbit/design-system'
 import { ArrowUpRight, ChevronRight, Pencil } from 'lucide-react'
-import { Fragment, useState } from 'react'
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
@@ -134,7 +134,7 @@ export interface SessionCardProps {
   /** Pins or unpins it by its card key. */
   onPin?(cardKey: string, pinned: boolean): Promise<unknown>
   /** Makes it draggable and a drop target (useCardDrag). */
-  dragProps?: HTMLAttributes<HTMLLIElement>
+  dragProps?: Pick<HTMLAttributes<HTMLLIElement>, 'draggable' | 'onDragStart' | 'onDragEnd' | 'onDragOver' | 'onDragLeave' | 'onDrop'>
   /** A dragged card held over it would be taken. */
   dropActive?: boolean
   /**
@@ -155,20 +155,58 @@ export interface SessionCardProps {
  * the title into a field (Enter or leaving it saves, Escape cancels). The card drags
  * onto another session card to group the two, or onto a group card to join it.
  */
-export function SessionCard({
+export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSessions, ...props }: SessionCardProps) {
+  // A drag can start or end on another card. Forward events to the latest committed
+  // drop handlers without redrawing this card whenever the board refreshes.
+  const latest = useRef(props.dragProps)
+  useLayoutEffect(() => { latest.current = props.dragProps })
+  const drag = useMemo<SessionCardProps['dragProps']>(() => ({
+    draggable: props.dragProps?.draggable,
+    onDragStart: (e) => latest.current?.onDragStart?.(e),
+    onDragEnd: (e) => latest.current?.onDragEnd?.(e),
+    onDragOver: (e) => latest.current?.onDragOver?.(e),
+    onDragLeave: (e) => latest.current?.onDragLeave?.(e),
+    onDrop: (e) => latest.current?.onDrop?.(e),
+  }), [props.dragProps?.draggable])
+  const at = activeAt ?? activityAt(props.row)
+  const fresh = props.column !== 'previous' && !(cardDone ?? props.done) && now - Date.parse(at) < FRESH_MS
+  const live = liveTurn(props, [{ row: props.row, placement: ownPlacement ?? props }, ...(sideSessions ?? [])])
+  // The clock advances on every board update. Only a family needs the raw time for its side rows.
+  return (
+    <CardView
+      {...props}
+      dragProps={props.dragProps && drag}
+      fresh={fresh}
+      age={live ? null : formatAgo(at, now)}
+      liveProvider={live?.provider}
+      liveStep={live?.step}
+      family={sideSessions?.length ? { rows: sideSessions, now } : undefined}
+    />
+  )
+}
+
+type CardViewProps = Omit<SessionCardProps, 'now' | 'activeAt' | 'cardDone' | 'ownPlacement' | 'sideSessions'> & {
+  fresh: boolean
+  age: string | null
+  family?: { rows: SessionFamily['children']; now: number }
+  liveProvider?: LiveTurn['provider']
+  liveStep?: SessionStep
+}
+
+const CardView = memo(function CardView({
   row,
-  sideSessions = [],
+  family,
   waitingOn = null,
-  activeAt,
+  fresh,
+  age,
   column,
   reason,
   background,
-  ownPlacement = { column, background },
+  liveProvider,
+  liveStep,
   jobs,
   unseen,
   done,
-  cardDone = done,
-  now,
   onView,
   onApprove,
   onViewShift,
@@ -180,7 +218,8 @@ export function SessionCard({
   dragProps,
   dropActive = false,
   polling = false,
-}: SessionCardProps) {
+}: CardViewProps) {
+  const sideSessions = family?.rows ?? []
   const { run, busy, error } = useAction()
   // The dot's card is Chad's own assistant: its title always on a band of the theme's lilac, "New" beside its host
   // mark while its answers wait unread, and
@@ -190,14 +229,7 @@ export function SessionCard({
   const folders = row.folder ? folderSummary(row.folder, row.extraFolders) : null
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
   const opens = familyOpens({ row, waitingOn })
-  const at = activeAt ?? activityAt(row)
-  // A card Chad is done with is never highlighted as fresh, however recent (as GroupCard); one a side session still holds
-  // in Recent is, though its top session is done.
-  const fresh = column !== 'previous' && !cardDone && now - Date.parse(at) < FRESH_MS
-  // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
-  const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
-  const when = live ? null : formatAgo(at, now)
-  const status = [placementLook({ column, unseen, background, jobs }).note, polling && DOT_POLLING, when].filter(Boolean).join(' · ')
+  const status = [placementLook({ column, unseen, background, jobs }).note, polling && DOT_POLLING, age].filter(Boolean).join(' · ')
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : '', assistant ? styles.assistant : '']
     .filter(Boolean)
     .join(' ')
@@ -286,7 +318,7 @@ export function SessionCard({
             row.git && <GitChip git={row.git} density="card" />,
             row.checks?.length ? <CardChecks checks={row.checks} /> : null,
             status,
-            live && <TurnTimer {...live} />,
+            liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
           ])}
         </Text>
         <div className={styles.iconActions}>
@@ -298,11 +330,11 @@ export function SessionCard({
           {!assistant && <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
         </div>
       </div>
-      {sideSessions.length > 0 && (
+      {family && (
         <FoldedRows count={sideCount(sideSessions.length)} label="Side sessions" rows={sideSessions}>
           <SideRows
             rows={sideSessions}
-            now={now}
+            now={family.now}
             busy={busy}
             onView={onView}
             onOpen={(id) => void run(() => onOpen(id))}
@@ -317,7 +349,7 @@ export function SessionCard({
       )}
     </li>
   )
-}
+})
 
 /**
  * "Waiting on you in X" under a card's title: X is the session that needs Chad, a link that opens its thread. Its

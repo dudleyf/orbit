@@ -21,6 +21,12 @@
   container-type: inline-size;
 }
 
+/* Keep pointer hit testing outside a long transcript off its thousands of descendants during edits.
+   Only promote the scroller once history spans multiple pages. */
+.scroll:has([data-thread-page]) {
+  will-change: transform;
+}
+
 /* A reading measure, centred, with the page's side spacing. */
 .measure {
   box-sizing: border-box;
@@ -142,6 +148,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* Bound pre-paint traversal without clipping the left-off label or estimating offscreen heights. */
+.items > [data-thread-page] {
+  contain: layout;
 }
 
 /* Chad's messages sit to the right on the composer's surface (.userText), so the agent's answers own the left edge and

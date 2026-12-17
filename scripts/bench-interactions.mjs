@@ -1,12 +1,13 @@
-// Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size] [--full] [--typing].
+// Build with ORBIT_FIXTURES=1 pnpm build, then node scripts/bench-interactions.mjs [renderer directory] [history size] [--full] [--typing] [--busy-home].
 // Uses local Chrome, a production renderer and an in-memory bridge. No running Orbit, provider or user data required.
 // The time to the task after a rendering opportunity approximates presentation. This excludes native IPC and disk reads.
 import assert from 'node:assert/strict'
 import { basename, resolve } from 'node:path'
 import { chromium } from 'playwright'
 
-const args = process.argv.slice(2).filter((arg) => arg !== '--full' && arg !== '--typing')
-const typing = process.argv.includes('--typing')
+const args = process.argv.slice(2).filter((arg) => arg !== '--full' && arg !== '--typing' && arg !== '--busy-home')
+const busyHome = process.argv.includes('--busy-home')
+const typing = busyHome || process.argv.includes('--typing')
 const full = process.argv.includes('--full')
 const root = resolve(args[0] ?? 'out/renderer')
 const count = Number(args[1] ?? 2400)
@@ -18,7 +19,7 @@ const scrollTolerancePx = 2
 const keyDelayMs = 35
 
 // Runs before the fixture bridge is installed. The two pinned runs have separate drafts and the same mix of messages.
-function workload({ count, full }) {
+function workload({ count, full, busyHome }) {
   const items = Array.from({ length: count }, (_, i) => {
     const id = 'message' + i
     if (i % 3 === 0) return { id, at: null, kind: 'user', text: 'Check the changes for issue ' + i + ' and report any regression.' }
@@ -68,8 +69,22 @@ function workload({ count, full }) {
         const snapshot = { ...data, thread: { items: [...items, latest] } }
         return full || !update ? transfer(snapshot, count + 1) : snapshot
       }
-      b.sessions.list = async (requested) => (await list(requested)).map((row) =>
-        ids.includes(row.id) ? { ...row, lastActivityAt: new Date().toISOString() } : row)
+      b.sessions.list = async (requested) => {
+        const rows = await list(requested)
+        // Stress a large board with active runs. Only the two real fixture rows stream updates.
+        if (busyHome && !requested) {
+          const run = rows.find((row) => row.id === ids[0])
+          for (let i = 0; i < 240; i++) {
+            const id = 'busy-' + i
+            rows.push({ ...run, id, cardKey: 'run:' + id, nativeRef: null, parentId: null, title: 'Busy card ' + i })
+          }
+        }
+        return rows.map((row) => {
+          if (!ids.includes(row.id)) return row
+          const title = busyHome && row.id === ids[0] ? 'Streaming card ' + stats.tick : row.title
+          return { ...row, title, lastActivityAt: new Date().toISOString() }
+        })
+      }
     },
   })
   stats.start = () => setInterval(() => {
@@ -155,10 +170,11 @@ function workload({ count, full }) {
     if (event.target.tagName !== 'TEXTAREA' || event.key.length !== 1) return
     const list = thread()
     const loading = list && !complete(list)
-    // Sample the rendered reply at the first and last key, excluding setup and frame waits.
-    if (stats.trialLength && list) {
-      if (!stats.handlers.length) stats.firstReply = stats.latestReplyText(list)
-      if (stats.handlers.length === stats.trialLength - 1) stats.lastReply = stats.latestReplyText(list)
+    // Sample rendered changes between keystrokes, excluding setup and frame waits.
+    if (stats.trialLength && (list || busyHome)) {
+      const progress = () => list ? stats.latestReplyText(list) : document.querySelector('li[aria-label^="Streaming card "]')?.ariaLabel
+      if (!stats.handlers.length) stats.firstUpdate = progress()
+      if (stats.handlers.length === stats.trialLength - 1) stats.lastUpdate = progress()
     }
     afterFrame(() => {
       const ms = performance.now() - event.timeStamp
@@ -191,13 +207,13 @@ async function typingTrial(page, name) {
   await page.evaluate((trialLength) => {
     const box = document.querySelector('textarea[aria-label="Message"]')
     box.focus()
-    Object.assign(window.stats, { handlers: [], keys: [], duringLoad: [], trialLength, firstReply: null, lastReply: null })
+    Object.assign(window.stats, { handlers: [], keys: [], duringLoad: [], trialLength, firstUpdate: null, lastUpdate: null })
   }, input.length)
   await page.keyboard.type(input, { delay: 12 })
   await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
   const result = await page.evaluate(() => {
-    const { keys, handlers, duringLoad, firstReply, lastReply } = window.stats
-    return { keys, handlers, duringLoad, firstReply, lastReply, text: document.activeElement.value }
+    const { keys, handlers, duringLoad, firstUpdate, lastUpdate } = window.stats
+    return { keys, handlers, duringLoad, firstUpdate, lastUpdate, text: document.activeElement.value }
   })
   assert.equal(result.text, input)
   assert.equal(result.handlers.length, input.length)
@@ -220,14 +236,16 @@ try {
     const path = url.pathname === '/' ? 'index.html' : 'assets/' + basename(url.pathname)
     await route.fulfill({ path: resolve(root, path) }).catch(() => route.abort())
   })
-  await page.addInitScript(workload, { count, full })
+  await page.addInitScript(workload, { count, full, busyHome })
   await page.goto('http://fixture.local/', { waitUntil: 'networkidle' })
   const pins = await page.evaluate(() => window.stats.pins)
   assert(pins, 'Build the renderer with ORBIT_FIXTURES=1 first')
   if (!full) assert(await page.evaluate(() => window.stats.supportsUpdates), 'Use a renderer with threadUpdate or pass --full')
   await page.evaluate(() => { window.stats.timer = window.stats.start() })
   if (typing) {
-    await typingTrial(page, 'Home')
+    if (busyHome) assert.equal(await page.locator('li[aria-label^="Busy card "]').count(), 240)
+    const home = await typingTrial(page, busyHome ? 'Busy Home' : 'Home')
+    if (busyHome) assert(home.firstUpdate && home.lastUpdate && home.firstUpdate !== home.lastUpdate, 'Expected a live card while typing')
     await page.locator('[role=tab][data-pin="' + pins[0] + '"]').click()
     await page.waitForFunction(() => window.stats.recent.length === 1)
     const opening = await typingTrial(page, 'Opening session')
@@ -237,7 +255,7 @@ try {
     console.log('History ready (ms)', await page.evaluate(() => Math.round(window.stats.complete[0])))
     await page.locator('textarea[aria-label="Message"]').fill('')
     const loaded = await typingTrial(page, 'Loaded session')
-    assert(loaded.firstReply && loaded.lastReply && loaded.firstReply !== loaded.lastReply, 'Expected a live reply while typing')
+    assert(loaded.firstUpdate && loaded.lastUpdate && loaded.firstUpdate !== loaded.lastUpdate, 'Expected a live reply while typing')
     assert.deepEqual(errors, [])
   } else await interactions(page, pins, errors)
 } finally {
