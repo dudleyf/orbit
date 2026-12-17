@@ -11,6 +11,7 @@ export interface DeliveryGuard {
   (dispatch?: boolean): void
   /** A refused file handoff must be sent anew. Replaying its prompt alone loses the staged inputs. */
   requiresFreshInputs?: boolean
+  existingSessionOnly?: boolean
 }
 
 // Only the provider receives this hook. Call after asynchronous preparation, immediately before dispatch.
@@ -306,7 +307,7 @@ export interface ProviderAdapter {
    */
   interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | string | void>
   /** Answers an open request. */
-  answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void>
+  answer(runId: string, providerRequestId: string, answer: RequestAnswer, generation?: string): Promise<void>
   stop(runId: string): Promise<void>
   /**
    * The run's extra folders changed to `extraFolders` (absolute, as RunConfig.extraFolders; empty when none are left):

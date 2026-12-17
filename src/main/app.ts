@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, shell, Tray } from 'electron'
+import { mobileMenu } from './mobile/menu'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
@@ -218,6 +219,7 @@ let sessionTools: SessionToolsServer | undefined
 let sideSessionWaits: TurnWaits | undefined
 let shellRuns: ShellRuns | undefined
 let menuBar: MenuBar | undefined
+let mobile: ReturnType<typeof mobileMenu> | undefined
 /**
  * Agent installs and Claude Code's sign-in and status reads (each stoppable): a quit kills what still runs and waits,
  * bounded, for its cleanup.
@@ -1053,7 +1055,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onBroadcast((event) => bar.changed(event))
     // A launch that fails is reported by its own handler; the icon then never reads.
     ready.then(
-      () => bar.start(),
+      () => {
+        if (!quitGuard.quitting) {
+          mobile = mobileMenu({ db, supervisor, claude: claudeAdapter, home: homedir(), sources, folderChecks,
+            held: heldReplies, providerShown: providerShown(db, agents), ...replies })
+        }
+        bar.start()
+      },
       () => {},
     )
   }
@@ -1328,6 +1336,7 @@ app.on('before-quit', (event) => {
   }
   speech?.cancelAll()
   gemini?.dispose()
+  mobile?.stop()
   menuBar?.dispose()
   // The dot's sync, its socket and any sign-in read under way stop.
   stopDotListening?.()
@@ -1439,7 +1448,7 @@ function openMenuBar({
         tray.on('click', listener)
         tray.on('right-click', listener)
       },
-      popUp: (template) => tray.popUpContextMenu(Menu.buildFromTemplate(template)),
+      popUp: (template) => tray.popUpContextMenu(Menu.buildFromTemplate(mobile ? [mobile.item(), { type: 'separator' }, ...template] : template)),
       destroy: () => tray.destroy(),
     },
     state,

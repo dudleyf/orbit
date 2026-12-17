@@ -10,8 +10,14 @@ import Foundation
         let identity = try Identity.generate()
         try write(["key": identity.publicKey.rawValue])
         guard let address = readLine() else { return }
-        let phone = try Phone(address: address, identity: identity)
+        var phone = try Phone(address: address, identity: identity)
         while let line = readLine() {
+            if line == "reconnect" {
+                await phone.client.close()
+                phone = try Phone(address: address, identity: identity)
+                try write(["status": "ready"])
+                continue
+            }
             if line == "path" {
                 let path = try await phone.client.path()
                 try write(["path": path.isDirect ? "direct" : path.relayRegionCode == nil ? "unknown" : "relay"])

@@ -125,7 +125,7 @@ export async function pilot(live?: ClaudeAdapter) {
     return { status: receipt.status }
   }
   return {
-    invite, confirm, revoke, handle, agent, snapshot, root,
+    invite, confirm, revoke, handle, agent, snapshot, root, deps, runId: run.id,
     async answerOnMac() {
       const pending = listOpenPendingForRun(db, run.id)[0]!
       await supervisor.answer(pending.id, { kind: 'approval', decision: 'decline' })

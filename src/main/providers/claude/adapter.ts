@@ -1251,15 +1251,34 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
   }
 
-  async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
+  private readonly occurrences = new WeakMap<CanUseToolRequest, { generation: string; line?: number }>()
+
+  currentRequest(runId: string, id: string) {
+    const proc = this.sessions.get(runId)?.proc
+    const request = proc?.requests.get(id)
+    if (!proc || proc.stopped || proc.gone || proc.detached || !request || proc.answered.has(id)) return
+    const occurrence = this.occurrences.get(request)
+    if (!occurrence || (proc.child instanceof KeptChild && (!proc.child.hello?.guardedAnswers || !occurrence.line))) return
+    return { request, generation: occurrence.generation }
+  }
+
+  async answer(runId: string, providerRequestId: string, answer: RequestAnswer, generation?: string): Promise<void> {
     const proc = this.sessions.get(runId)?.proc
     if (proc?.answered.has(providerRequestId)) return // a repeat answer is a no-op: the CLI got exactly one
     const req = proc?.requests.get(providerRequestId)
     if (!proc || !req) throw new RequestGoneError(`No open Claude request ${providerRequestId} for run ${runId}`)
     const result = permissionResult(providerRequestId, req, answer)
+    const response = controlResponse(providerRequestId, result)
+    if (generation !== undefined) {
+      if (this.currentRequest(runId, providerRequestId)?.generation !== generation) throw new RequestGoneError('Approval changed')
+      if (proc.child instanceof KeptChild) {
+        const sent = await proc.child.answerIfOpen(this.occurrences.get(req)!.line!, JSON.stringify(response))
+        if (!sent) throw new RequestGoneError('Approval changed before it reached Claude')
+        if (proc.requests.get(providerRequestId) !== req) return
+      } else writeMessage(proc.child.stdin, response)
+    } else writeMessage(proc.child.stdin, response)
     proc.requests.delete(providerRequestId)
     proc.answered.add(providerRequestId)
-    writeMessage(proc.child.stdin, controlResponse(providerRequestId, result))
     this.emit(runId, { type: 'request.closed', providerRequestId })
   }
 
@@ -1924,7 +1943,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const seen = n <= proc.handledN
     if (seen && !(m && isCanUseTool(m) && proc.reopen.has(requestIdOf(m)))) return
     this.commitKept(session, proc, () => {
-      if (m) this.whileReplaying(buffered ? { at } : null, () => this.onMessage(session, proc, m))
+      if (m) this.whileReplaying(buffered ? { at } : null, () => this.onMessage(session, proc, m, n))
       proc.handledN = Math.max(proc.handledN, n)
       // A control request opens a request or answers the child: a replay would do either again.
       return m?.type === 'control_request'
@@ -2091,7 +2110,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.emit(session.cfg.runId, { type: 'run.failed', message, ...(exitedAt === undefined ? {} : { completedAt: exitedAt, replayed: true }) })
   }
 
-  private onMessage(session: Session, proc: Proc, m: StreamMessage): void {
+  private onMessage(session: Session, proc: Proc, m: StreamMessage, line?: number): void {
     if (session.proc !== proc) return
     this.touchIdle(session)
     const runId = session.cfg.runId
@@ -2171,6 +2190,7 @@ export class ClaudeAdapter implements ProviderAdapter {
           writeMessage(proc.child.stdin, controlResponse(id, { behavior: 'allow', updatedInput: req.input } satisfies PermissionResult))
           return
         }
+        this.occurrences.set(req, { generation: randomUUID(), line })
         proc.requests.set(id, req)
         this.emit(runId, {
           type: 'request.opened',

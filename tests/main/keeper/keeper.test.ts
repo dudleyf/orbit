@@ -240,6 +240,31 @@ describe('claude keeper', () => {
     expect(c.lines.map((l) => l.n)).toEqual([5, 6, 7])
   })
 
+  it('refuses a decision when the turn ended without an explicit cancellation', async () => {
+    const k = await startKeeper()
+    const a = await attach(k)
+    a.child.stdin.write(userLine('ask'))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'control_request']), k.exited)
+    a.child.stdin.write('{"type":"fake","do":"result"}\n')
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'control_request', 'result']), k.exited)
+    expect(await a.child.answerIfOpen(3, '{"type":"control_response","response":{"request_id":"req-1"}}')).toBe(false)
+    await a.child.detach()
+    const next = await attach(k)
+    expect(next.child.hello?.open).toEqual([])
+  })
+
+  it('forwards a phone decision only for the exact open line, once', async () => {
+    const k = await startKeeper()
+    const a = await attach(k)
+    a.child.stdin.write(userLine('ask'))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'control_request']), k.exited)
+    const line = JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'req-1', response: { behavior: 'deny' } } })
+    expect(await a.child.answerIfOpen(2, line)).toBe(false)
+    expect(await a.child.answerIfOpen(3, line)).toBe(true)
+    expect(await a.child.answerIfOpen(3, line)).toBe(false)
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'control_request', 'result']), k.exited)
+  })
+
   it('with no client, a new can_use_tool request posts one notification', async () => {
     const k = await startKeeper()
     const a = await attach(k)

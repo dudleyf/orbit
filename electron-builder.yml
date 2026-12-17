@@ -19,10 +19,15 @@ files:
 # in app.asar.unpacked, where electron-builder unpacks a module holding a .node file). A rebuild would not recognise them
 # as prebuilt and compile it with node-gyp instead.
 npmRebuild: false
+# Build both mobile helpers before extraResources is copied, for local and release packages alike.
+beforePack: ./scripts/before-pack.mjs
 # Run keepers run as a background-only bundle of their own nested in Orbit.app, made here before signing.
 afterPack: ./scripts/after-pack.mjs
 # The speech helper is a native executable: it runs from Contents/Resources/bin, never from inside app.asar.
 extraResources:
+  - from: resources/bin
+    to: bin
+    filter: [orbit-pairing, orbit-mobile, Tailcat-LICENSE]
   - from: resources/bin/orbit-speech
     to: bin/orbit-speech
 protocols:
@@ -43,6 +48,7 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   notarize: true
   extendInfo:
+    NSLocalNetworkUsageDescription: Orbit connects to an iPhone you pair with a session.
     NSMicrophoneUsageDescription: Orbit listens to the microphone only while you dictate or talk to a session.
     NSSpeechRecognitionUsageDescription: Orbit transcribes your dictation on this Mac.
     # Folder access is asked for when a session first needs a folder, never up front.

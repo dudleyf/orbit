@@ -17,12 +17,73 @@ import CoreImage.CIFilterBuiltins
     }
 }
 
+// Drive the field editor itself. A SwiftUI focus flag can stay true after
+// macOS has sent focus back to the app that opened this window.
+struct PINField: NSViewRepresentable {
+    @Binding var code: String
+    let attempt: Int
+    let submit: () -> Void
+
+    final class Field: NSTextField, NSTextFieldDelegate {
+        var attempt = -1
+        var edited: ((String) -> Void)?
+        var submit: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { focus() }
+        }
+
+        func focus() {
+            guard let window else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(self)
+            (currentEditor() as? NSTextView)?.setSelectedRange(NSRange(location: stringValue.utf16.count, length: 0))
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            let value = String(stringValue.filter { $0.isASCII && $0.isNumber }.prefix(6))
+            if value != stringValue { stringValue = value }
+            edited?(value)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            submit?()
+            return true
+        }
+    }
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
+        field.placeholderString = "000000"
+        field.font = .monospacedDigitSystemFont(ofSize: 24, weight: .medium)
+        field.alignment = .center
+        field.bezelStyle = .roundedBezel
+        field.delegate = field
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        field.edited = { code = $0 }
+        field.submit = submit
+        if field.stringValue != code { field.stringValue = code }
+        if field.attempt != attempt {
+            field.attempt = attempt
+            field.focus()
+        }
+    }
+}
+
 struct PairingWindow: View {
     @State private var qr: CGImage?
     @State private var code = ""
     @State private var stage = "scan"
-    @FocusState private var focused: Bool
-    private let local = ProcessInfo.processInfo.environment["PILOT_LOCAL"] != nil
+    @State private var attempt = 0
+    @State private var submitting = false
+    private let live = ProcessInfo.processInfo.environment["ORBIT_PAIR_LIVE"] == "1"
+    private var local: Bool { !live && ProcessInfo.processInfo.environment["PILOT_LOCAL"] != nil }
 
     func emit(_ value: String) {
         FileHandle.standardOutput.write(Data((value + "\n").utf8))
@@ -42,28 +103,18 @@ struct PairingWindow: View {
                 Text("Confirm your phone").font(.title2.bold())
                 Text("Enter the six digits shown in Orbit Mobile.")
                 HStack {
-                    TextField("000000", text: $code).focused($focused)
-                        .font(.title.monospacedDigit()).multilineTextAlignment(.center)
-                        .textFieldStyle(.roundedBorder).frame(width: 170).onSubmit(confirm)
-                        .onChange(of: code) { _, value in
-                            code = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                        }
-                        .onAppear {
-                            NSApp.activate(ignoringOtherApps: true)
-                            NSApp.windows.first(where: { $0.canBecomeKey && $0.isVisible })?.makeKeyAndOrderFront(nil)
-                            focused = true
-                        }
-                        .id(stage)
+                    PINField(code: $code, attempt: attempt, submit: confirm)
+                        .frame(width: 170, height: 36)
                     Button("Delete digit", systemImage: "delete.left") {
                         if !code.isEmpty { code.removeLast() }
-                        focused = true
+                        attempt += 1
                     }.labelStyle(.iconOnly).buttonStyle(.plain).disabled(code.isEmpty)
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(46)), count: 5)) {
                     ForEach(Array("1234567890"), id: \.self) { digit in
                         Button {
                             if code.count < 6 { code.append(digit) }
-                            focused = true
+                            attempt += 1
                         } label: {
                             Text(String(digit)).font(.body.monospacedDigit()).frame(width: 46, height: 30)
                                 .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
@@ -72,21 +123,22 @@ struct PairingWindow: View {
                     }
                 }.disabled(code.count == 6)
                 if stage == "retry" { Text("Check the code and try again.").foregroundStyle(.orange) }
-                Button("Allow access", action: confirm).buttonStyle(.borderedProminent)
-                    .controlSize(.large).disabled(code.count != 6)
-            case "connecting", "submitting":
+                Button(submitting ? "Checking…" : "Allow access", action: confirm).buttonStyle(.borderedProminent)
+                    .controlSize(.large).disabled(submitting || code.count != 6)
+            case "connecting":
                 ProgressView("Connecting…")
             case "connected":
                 Image(systemName: "iphone.gen3").font(.largeTitle).foregroundStyle(.mint)
                 Text("Phone connected").font(.title2.bold())
-                Text("Closing this window ends access.")
+                    .onAppear { if live { emit("displayed") } }
+                Text(live ? "Manage access in Orbit’s menu bar." : "Closing this window ends access.")
             default:
                 Text("Invitation closed").font(.title2.bold())
                 Text("Restart the pilot to get a new code.")
             }
-            Text("Test session only · Simulated agent").foregroundStyle(.secondary)
-            Button(stage == "connected" ? "Revoke access" : "Close") {
-                emit("revoke")
+            Text(live ? "Live session · Replies and one-time approvals" : "Test session only · Simulated agent").foregroundStyle(.secondary)
+            Button(stage == "connected" ? (live ? "Done" : "Revoke access") : "Close") {
+                if !live || stage != "connected" { emit("revoke") }
                 NSApp.terminate(nil)
             }
         }.padding(32).frame(width: 420).preferredColorScheme(.dark)
@@ -117,6 +169,11 @@ struct PairingWindow: View {
                     continue
                 }
                 if retryCode != nil && line != "retry" { exit(1) }
+                if line == "retry" {
+                    submitting = false
+                    code = ""
+                    attempt += 1
+                }
                 stage = line
                 if let digits = retryCode {
                     retryCode = nil
@@ -132,7 +189,7 @@ struct PairingWindow: View {
     func verifyEntry(_ digits: String) async {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !Task.isCancelled && ContinuousClock.now < deadline {
-            if focused, NSApp.isActive, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+            if NSApp.isActive, let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
                editor.isFieldEditor, editor.string.isEmpty {
                 for digit in digits {
                     editor.insertText(String(digit), replacementRange: editor.selectedRange())
@@ -152,8 +209,10 @@ struct PairingWindow: View {
 
     func confirm() {
         guard code.count == 6, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return }
-        focused = false
-        stage = "submitting"
+        // Preserve the same native field editor through a rejected PIN, including
+        // a reply that arrives before SwiftUI renders the submission.
+        guard !submitting else { return }
+        submitting = true
         emit(code)
         code = ""
     }

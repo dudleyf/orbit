@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
-import { enrollment } from './enrollment'
+import { enrollment } from '../../../src/main/mobile/enrollment'
 import { pilot } from './host'
 
 it('binds the QR, owner consent and the new address to one authenticated peer', async () => {

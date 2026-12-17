@@ -1,10 +1,16 @@
-import { randomInt } from 'node:crypto'
-import type { pilot } from './host'
+import { randomInt, randomUUID } from 'node:crypto'
+
+interface TrialHost {
+  invite(now: number): string
+  handle(peer: string, request: unknown): Promise<{ status: string }>
+  confirm(peer: string): boolean
+  revoke(): void
+}
 
 // Only the disposable listener accepts the QR. A second listener admits the
 // confirmed WireGuard key alone. No session request ever runs on the first.
-export function enrollment(host: Awaited<ReturnType<typeof pilot>>, now = Date.now()) {
-  const token = host.invite(now)
+export function enrollment(host?: TrialHost, now = Date.now()) {
+  const token = host?.invite(now) ?? randomUUID()
   const expires = now + 120_000
   const code = String(randomInt(1_000_000)).padStart(6, '0')
   let candidate: string | undefined
@@ -17,17 +23,20 @@ export function enrollment(host: Awaited<ReturnType<typeof pilot>>, now = Date.n
   function revoke() {
     closed = true
     endpoint = undefined
-    host.revoke()
+    host?.revoke()
   }
 
   return {
     token, expires, revoke,
-    async receive(peer: string, request: { action?: unknown; text?: unknown } | null) {
+    async receive(peer: string, request: { action?: unknown; text?: unknown; orbit?: unknown } | null) {
       if (!available() || !request || !peer) return denied
+      // A live QR relabelled as a pilot must not enroll a client that skips
+      // local device authentication or labels real commands simulated.
+      if (!host && request.action === 'pair' && request.orbit !== 2) return denied
       if (request.action === 'pair' && !candidate && request.text === token) {
         candidate = peer
-        const result = await host.handle(peer, request)
-        if (available() && result.status === 'confirm') return { status: 'confirm', code }
+        const confirmed = !host || (await host.handle(peer, request)).status === 'confirm'
+        if (available() && confirmed) return { status: 'confirm', code }
         revoke()
       }
       if (request.action !== 'claim' || candidate !== peer || !available()) return denied
@@ -41,7 +50,7 @@ export function enrollment(host: Awaited<ReturnType<typeof pilot>>, now = Date.n
         return 'denied'
       }
       const address = await open(candidate)
-      if (!available() || !host.confirm(candidate)) return 'denied'
+      if (!available() || (host && !host.confirm(candidate))) return 'denied'
       endpoint = address
       return 'approved'
     },

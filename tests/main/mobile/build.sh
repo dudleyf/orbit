@@ -22,9 +22,9 @@ common=(-swift-version 6 -parse-as-library -I "$out/include" swift/Sources/Tailc
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$out/mac.a" "$here/Driver.swift" -o "$out/phone"
 make -s -C swift ios
 common+=("$here/Conversation.swift")
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/Demo.swift" "$out/mac.a" -o "$out/companion"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$here/Device.swift" "$here/Demo.swift" "$out/mac.a" -o "$out/companion"
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/Device.swift" "$out/mac.a" -o "$out/device"
-xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$here/Pairing.swift" -o "$out/pairing"
+xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$here/../../../native/mobile/Pairing.swift" -o "$out/pairing"
 app="$out/iPhone"
 mkdir -p "$app/Sources" "$app/OrbitMobile.xcodeproj"
 cp "$here/project.pbxproj" "$app/OrbitMobile.xcodeproj/"

@@ -1497,6 +1497,7 @@ export class RunSupervisor {
     // nothing to resume: it starts fresh, with what was sent to it that never arrived ahead of this message.
     const unsent = await this.neverStarted(run)
     if (unsent) {
+      if (beforeDelivery?.existingSessionOnly) throw new Error('This session never started.')
       // The check took a moment: a quit or Stop begun meanwhile refuses the send, as the checks above do.
       this.assertOpen()
       if (signal.aborted) throw new StopUnderWayError()
@@ -1850,11 +1851,12 @@ export class RunSupervisor {
   }
 
   /** Delivers an answer to the CLI exactly once. A repeat, or a request that can no longer be answered, is a no-op. */
-  async answer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult> {
+  async answer(pendingId: string, answer: RequestAnswer, guard?: { generation: string; current(): boolean }): Promise<AnswerResult> {
     const pending = getPending(this.db, pendingId)
     if (!pending) return { ok: false, reason: 'not_found' }
     if (pending.state === 'expired') return { ok: false, reason: 'expired' }
     await this.takeBack(this.requireRun(pending.runId))
+    if (guard && !guard.current()) return { ok: false, reason: 'expired' }
     // Claim first: a second or concurrent call sees a non-open row and is a no-op.
     if (!answerPending(this.db, pendingId)) return { ok: false, reason: 'already_answered' }
     const run = this.requireRun(pending.runId)
@@ -1865,8 +1867,12 @@ export class RunSupervisor {
       return { ok: false, reason: 'expired' }
     }
     try {
-      await this.adapters[run.provider].answer(run.id, pending.providerRequestId, answer)
+      const adapter = this.adapters[run.provider]
+      if (guard) await adapter.answer(run.id, pending.providerRequestId, answer, guard.generation)
+      else await adapter.answer(run.id, pending.providerRequestId, answer)
     } catch (err) {
+      // A replacement request may already have reopened this row while the keeper replied.
+      if (guard && getPending(this.db, pendingId)?.state === 'open') return { ok: false, reason: 'expired' }
       // The provider closed the request itself: it can never be answered, so offering it again would only fail.
       if (err instanceof RequestGoneError) {
         expirePendingById(this.db, pendingId)

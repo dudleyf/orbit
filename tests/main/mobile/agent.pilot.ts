@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
+import { mobileRun, targetOf } from '../../../src/main/mobile/run'
+import { getRun } from '../../../src/main/store/runs'
 import { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
 import { claudeChildEnv } from '../../../src/main/providers/claude/binary'
 import { noSkills } from '../providers/fakeAppServer'
@@ -54,6 +56,8 @@ it('continues a real disposable Claude thread through the native client', async 
   const { key } = await phone.read()
   const gateway = children.start('gateway', { peer: key })
   phone.write((await gateway.read()).address)
+  let connected = true
+  let handle: ReturnType<typeof mobileRun> | undefined
   const send = async (request: object) => {
     phone.write(JSON.stringify(request))
     const frame = await Promise.race([
@@ -61,12 +65,18 @@ it('continues a real disposable Claude thread through the native client', async 
       phone.done.then(() => { throw new Error('Phone exited before forwarding the request') }),
     ])
     expect(frame.peer).toBe(key)
-    gateway.write(JSON.stringify(await h.handle(frame.peer, frame.request)))
+    // The real writer is reachable only from the local driver for this fixed test.
+    if (frame.request.action === 'reply') expect(frame.request.text).toBe(instruction)
+    if (frame.request.action === 'allow') expect(h.snapshot().command).toBe(marker)
+    gateway.write(JSON.stringify(await (handle ?? h.handle)(frame.peer, frame.request)))
     return phone.read()
   }
   expect((await send({ action: 'pair', text: h.invite() })).status).toBe('confirm')
   expect(h.confirm(key)).toBe(true)
   await waitUntil(() => expect(turns).toBe(1), failure)
+  const target = targetOf(getRun(h.deps.db, h.runId)!)
+  expect(target).toBeDefined()
+  handle = mobileRun({ ...h.deps, claude: agent }, target!, key, () => connected)
   const { session, messages } = await send({ action: 'read' })
   expect(messages.at(-1)).toContain('READY')
   const reply = { action: 'reply', text: instruction, id: 'one', session }
@@ -81,6 +91,7 @@ it('continues a real disposable Claude thread through the native client', async 
   await waitUntil(() => expect(turns).toBe(2), failure)
   expect(statSync(path).size).toBe(0)
   expect((await send({ action: 'read' })).command).toBeUndefined()
+  connected = false
   h.revoke()
   expect((await send(reply)).status).toBe('denied')
 }, 120_000)

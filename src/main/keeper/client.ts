@@ -552,6 +552,26 @@ export class KeptChild extends EventEmitter implements ChildLike {
     else console.warn(`[orbit] ${err.message}`)
   }
 
+  private readonly answers = new Map<number, (sent: boolean) => void>()
+
+  answerIfOpen(n: number, line: string): Promise<boolean> {
+    if (!this.hello?.guardedAnswers || this.detaching || !this.socket?.writable || this.answers.has(n)) return Promise.resolve(false)
+    return new Promise((resolve, reject) => {
+      const socket = this.socket!
+      const lost = () => {
+        this.answers.delete(n)
+        reject(new Error('Lost connection before the keeper confirmed the answer'))
+      }
+      socket.once('close', lost)
+      this.answers.set(n, sent => {
+        socket.off('close', lost)
+        this.answers.delete(n)
+        resolve(sent)
+      })
+      this.send({ t: 'answer', n, line })
+    })
+  }
+
   private send(...msgs: ClientMessage[]): void {
     if (msgs.length === 0) return
     if (this.queued) this.queued.push(...msgs)
@@ -640,6 +660,9 @@ export class KeptChild extends EventEmitter implements ChildLike {
     // Let go: what the keeper sends now is the next client's (it stays unacked in the keeper's buffer).
     if (this.detaching) return
     switch (msg.t) {
+      case 'answered':
+        this.answers.get(msg.n)?.(msg.sent)
+        return
       case 'out':
         if (this.listenerCount('out') === 0) this.stdout.write(`${msg.line}\n`)
         else {

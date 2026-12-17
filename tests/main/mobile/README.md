@@ -1,6 +1,18 @@
-# Orbit Mobile pilot
+# Orbit Mobile preview
 
-The iPhone target and two Mac windows live entirely under tests. The desktop app never loads the pilot. The windows use a temporary Orbit database and simulated provider. Use only test text. Closing either local window or revoking on the Mac ends the trial. On iPhone, forgetting the Mac deletes the local credential. Use **Revoke access** on the Mac to end access at the host.
+## Connect a real session
+
+Build the iPhone project below and sign it with your development team. For a source checkout, run `pnpm build:mobile` before starting Orbit. From Orbit’s macOS menu bar icon, choose **Orbit Mobile** and select a recent Claude session. Check the folder and session before showing the code. On the iPhone, forget any previous pilot connection, scan the QR code in Orbit Mobile and enter the six digits on the Mac. Unlock the session on the phone. Keep the QR code and PIN private.
+
+One phone can read recent messages, reply when idle and make one-time decisions on supported Bash requests. The session must be started in Orbit, use Auto permissions and have no extra folders. Claude can still take actions automatically under its existing permissions. Review unsupported requests on the Mac. The phone authenticates again after backgrounding and before a decision. Replies and decisions have durable receipts. If delivery is uncertain, check the Mac before composing another message.
+
+The Mac saves the device grant encrypted with Electron safeStorage. The phone holds its credential in the device Keychain. Orbit starts the helper again when it reopens. If disconnected, choose Reconnect on the phone. From the Mac menu use **Revoke iPhone access** to stop both reads and writes, including after restart. **Forget Mac** deletes only the local phone credential. Revoke and pair again to change sessions.
+
+Keep Orbit open and the Mac awake. [Tailcat](https://github.com/tailscale/tailcat) picks a public relay for discovery and fallback over the internet, including cellular. These relays are rate limited and best effort. Session traffic is end-to-end encrypted. Expect the relay to see endpoint addresses and timing. No public port or account is needed. There is no push delivery. The synthetic test relay described below is never used for real sessions.
+
+## Simulated trial
+
+The two standalone Mac windows and the version 1 test QR use a separate pilot. The windows use a temporary Orbit database and simulated provider. Use only test text. Closing either local window or revoking on the Mac ends the trial. On iPhone, forgetting the Mac deletes the local credential. Use **Revoke access** on the Mac to end access at the host.
 
 ## Build and run
 
@@ -39,5 +51,5 @@ ORBIT_MOBILE_LIVE=1 node --run test -- --config tests/main/mobile/config.ts
 ```
 
 - Normal tests check expiry, revocation, candidate binding, retries, session scope and stale approvals. The opt-in transport suite uses a temporary loopback relay and runs automatic and forced relay routes. The native windows additionally exercise QR decoding, code entry, the new gateway and reconnect. Verification mode automates consent only in a local rehearsal.
-- The live test pre-enrolls the local Swift driver and authorizes one fixed follow-up in a temporary Claude session. The only permitted approval is Bash running `touch orbit-mobile.txt`. The test verifies the file appears after approval and checks revocation. Neither UI connects to a live provider.
-- The phone polls while active and shows up to four recent turns. Receipts and grants live in memory. This pilot has one session, one device, one command and no push delivery. Before wider use, test camera, Keychain, locked Mac, cellular and handoff, relay failure, background resume and revocation on hardware. Add durable operation reconciliation and local authentication before enabling live actions on phones.
+- The live test pre-enrolls the local Swift driver and authorizes one fixed follow-up in a temporary Claude session. The only permitted approval is Bash running `touch orbit-mobile.txt`. The test verifies the file appears after approval and checks revocation. The standalone test launchers never connect to a live provider.
+- The simulated trial keeps its grants and receipts in memory. The real session tests also check restart, revocation in flight and the actual Claude writer. Test cellular handoff and device authentication on hardware.

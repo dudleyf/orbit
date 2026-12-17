@@ -861,3 +861,14 @@ CREATE TABLE IF NOT EXISTS side_results (
   files TEXT NOT NULL,
   PRIMARY KEY (run_id, message_seq)
 );
+
+-- A single encrypted phone grant and its write receipts. Neither table stores message text.
+CREATE TABLE IF NOT EXISTS mobile_grant (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  sealed BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_receipts (
+  id TEXT PRIMARY KEY,
+  hash TEXT NOT NULL,
+  status TEXT NOT NULL
+);

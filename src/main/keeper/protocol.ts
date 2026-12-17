@@ -97,11 +97,13 @@ export interface KeeperHello {
    * only adds to the hello, so either side still reads the other and the protocol number stays.
    */
   keptThrough?: number
+  guardedAnswers?: boolean
 }
 
 /** Keeper to client. */
 export type KeeperMessage =
   | KeeperHello
+  | { t: 'answered'; n: number; sent: boolean }
   | ({ t: 'out' } & KeptLine)
   | { t: 'err'; text: string }
   | { t: 'exit'; code: number | null; signal: NodeJS.Signals | null }
@@ -111,6 +113,7 @@ export type KeeperMessage =
 /** Client to keeper. */
 export type ClientMessage =
   | { t: 'in'; line: string }
+  | { t: 'answer'; n: number; line: string }
   | { t: 'end' }
   | { t: 'kill'; signal: NodeJS.Signals }
   /** Every line up to `n` is handled and may leave the buffer. */

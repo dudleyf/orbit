@@ -1,5 +1,5 @@
 import { helpers } from './helpers'
-import { enrollment } from './enrollment'
+import { enrollment } from '../../../src/main/mobile/enrollment'
 import { pilot } from './host'
 
 // One Mac window owns both listeners. Closing it tears down the entire trial.

@@ -1,6 +1,6 @@
 import SwiftUI
 
-extension Session {
+extension Device {
     func connect() async throws {
         let identity = try Identity.generate()
         // The launcher substitutes a local trusted pipe for camera and Mac approval.
@@ -10,34 +10,38 @@ extension Session {
             return (address, token)
         }.value
         let connection = try Phone(address: address, identity: identity)
-        phone = connection
+        session.phone = connection
         let result = try await connection.send(Request(action: "pair", text: token))
         guard result.status == "confirm" else { throw PilotError.invalidAddress }
-        try await refresh()
+        try await session.refresh(using: connection, mode: .pilot, permitted: nil)
+        online = true
         let path = try await connection.client.path()
-        route = path.isDirect ? "Direct" : "Local relay"
+        session.route = path.isDirect ? "Direct" : "Local relay"
     }
 
 }
 
 struct Companion: View {
-    @State private var session = Session()
+    @State private var device = Device()
+    private var session: Session { device.session }
     var body: some View {
-        Conversation(session: session)
+        Conversation(session: session, mode: .pilot, checking: false) { action, target in
+            Task { await device.submit(action, shown: target) }
+        }
         .frame(minWidth: 350, minHeight: 530)
         .task {
             do {
-                try await session.connect()
+                try await device.connect()
                 #if os(macOS)
                 NSApp.activate()
                 if let dir = ProcessInfo.processInfo.environment["PILOT_CAPTURE"] {
                     session.draft = String(repeating: "x", count: 9000)
-                    await session.submit("reply")
+                    await device.submit("reply", shown: session.page.map(WriteTarget.init))
                     guard session.pending == nil, session.draft.count == 9000 else { throw PilotError.oversized }
                     session.draft = "Rerun just the two failing checks."
-                    await session.submit("reply")
+                    await device.submit("reply", shown: session.page.map(WriteTarget.init))
                     guard session.pending != nil else { throw PilotError.missingResponse }
-                    await session.submit("retry")
+                    await device.submit("retry", shown: session.page.map(WriteTarget.init))
                     guard session.pending == nil, session.draft.isEmpty, session.notice.isEmpty,
                           session.page?.command != nil else { throw PilotError.missingResponse }
                     try await Task.sleep(for: .milliseconds(350))
@@ -45,7 +49,7 @@ struct Companion: View {
                           let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw PilotError.missingResponse }
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/pilot.png"))
-                    await session.submit("allow")
+                    await device.submit("allow", shown: session.page.map(WriteTarget.init))
                     guard session.page?.messages?.last == "Simulated rerun complete." else { throw PilotError.missingResponse }
                     print("Pilot round trip OK")
                     NSApp.terminate(nil)

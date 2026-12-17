@@ -107,12 +107,17 @@ goes through each agent's own tool, under your plan. The website lists
 [every connection Orbit makes and every file it changes](https://jinkxed.github.io/orbit/#privacy). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 
+### Orbit Mobile preview
+
+A development-signed [iPhone companion](tests/main/mobile/README.md) can follow one recent Claude session, send replies and answer individual Bash requests. Choose **Orbit Mobile** from Orbit’s Mac menu bar icon. Pairing is optional. The Mac uses [Tailcat](https://github.com/tailscale/tailcat) for encrypted connections, including its public relay when a direct connection is unavailable. You can revoke the phone in the same menu.
+
 ## Build from source
 
-You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper.
+You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper. Packaging and the optional mobile helpers also need Go 1.27.5.
 
 ```sh
 pnpm install
+pnpm build:mobile    # optional for development, included in packaging
 pnpm dev             # run Orbit from source
 pnpm typecheck && node --run test
 pnpm package:local   # build dist/mac-arm64/Orbit.app, ad hoc signed, no certificate needed
