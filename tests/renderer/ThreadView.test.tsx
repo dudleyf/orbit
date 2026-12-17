@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
+import { ImageViewer } from '../../src/renderer/thread/LocalImages'
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
@@ -18,6 +19,7 @@ import { attachedFiles } from './attached'
 import { deferred } from '../deferred'
 import { pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
+import type { Visit } from '../../src/renderer/state/history'
 import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
 
 const RUN_REF: SessionRef = { type: 'run', id: 'r1' }
@@ -925,6 +927,165 @@ describe('ThreadView', () => {
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
       return screen.findByText(text)
     }
+
+    it('leaves bottom following to resize when a streaming snapshot needs no new placement', async () => {
+      const t = thread()
+      const { view, set, emit } = show(t)
+      const { scroller, size, grow } = layout(view)
+      await screen.findByRole('heading', { name: t.title })
+      const height = vi.spyOn(scroller, 'scrollHeight', 'get')
+      await addItem(t, 'Next step', set, emit)
+      expect(height).not.toHaveBeenCalled()
+      grow(60)
+      expect(size.scrollTop).toBe(2560)
+      height.mockRestore()
+    })
+
+    const replies = (length: number) =>
+      Array.from({ length }, (_, i) => ({ id: 'id' + i, kind: 'assistant' as const, text: 'Reply ' + i, at: null }))
+
+    function controlFrames() {
+      const frames = new Map<number, FrameRequestCallback>()
+      let ticket = 0
+      vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+        frames.set(++ticket, fn)
+        return ticket
+      })
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+      return () => act(() => {
+        const ready = [...frames.values()]
+        frames.clear()
+        for (const fn of ready) fn(0)
+      })
+    }
+
+    it.each([true, false])('keeps earlier images reachable after the opener disappears (duplicate remaining: %s)', async (duplicate) => {
+      const frame = controlFrames()
+      const items = replies(500)
+      items[0]!.text = '![first](out/first.png)'
+      if (duplicate) items[498]!.text = '![last](out/last.png)'
+      items[499]!.text = '![last](out/last.png)'
+      const f = fakeBridge(thread({ thread: { items } }))
+      render(<ImageViewer><ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} /></ImageViewer>)
+      const thumb = (await screen.findAllByAltText('last.png')).at(-1)!
+      expect(screen.queryByAltText('first.png')).toBeNull()
+      fireEvent.click(thumb)
+      f.set(thread({ thread: { items: items.slice(0, -1) } }))
+      act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+      await waitFor(() => expect(thumb).not.toBeInTheDocument())
+      expect(screen.queryByAltText('first.png')).toBeNull()
+      frame()
+      expect(await screen.findByText('2 of 2')).toBeInTheDocument()
+    })
+
+    it('keeps the beginning of a shorter replacement mounted when it grows again', async () => {
+      controlFrames()
+      const items = replies(500)
+      const { set, emit } = show(thread({ thread: { items } }))
+      await screen.findByText('Reply 499')
+      const shorter = thread({ thread: { items: items.slice(0, 70) } })
+      set(shorter)
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      const first = await screen.findByText('Reply 0')
+      await addItem(thread({ thread: { items: items.slice(0, 100) } }), 'More', set, emit)
+      expect(screen.getByText('Reply 0')).toBe(first)
+    })
+
+    it('preserves a focused first row through removals and notice insertions above it', async () => {
+      const frame = controlFrames()
+      const items: ThreadItem[] = replies(500)
+      items[420] = { kind: 'tools', id: 'tools', calls: [{ name: 'Read', summary: 'notes.md' }] }
+      const { view, set, emit } = show(thread({ thread: { items } }))
+      await screen.findByText('Reply 499')
+      const fold = view.container.querySelector<HTMLButtonElement>('ol[aria-label="Thread"] button[aria-expanded]')!
+      fireEvent.click(fold)
+      fold.focus()
+      set(thread({ thread: { items: [...items.slice(1), { kind: 'assistant', id: 'tail', text: 'New tail', at: null }] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('New tail')
+      expect(fold).toHaveFocus()
+      frame()
+      set(thread({ thread: { items: [{ kind: 'notice', id: 'slow', text: 'Changing speed', at: '2026-12-17T00:00:00Z' }, ...items] } }))
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Changing speed')
+      expect(fold).toHaveFocus()
+      expect(fold).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('restores the saved start when only a few messages remain after it', async () => {
+      controlFrames()
+      const f = fakeBridge(thread({ thread: { items: replies(500) } }))
+      const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id460', index: 460 } }
+      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const { size } = layout(view)
+      await screen.findByText('Reply 460')
+      expect(screen.queryByText('Reply 459')).toBeNull()
+      expect(size.scrollTop).toBe(500)
+    })
+
+    it('restores near the saved row when that row has been removed while away', async () => {
+      controlFrames()
+      const items = replies(500).filter((item) => item.id !== 'id420')
+      const f = fakeBridge(thread({ thread: { items } }))
+      const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id420', index: 420 } }
+      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const { size } = layout(view)
+      await screen.findByText('Reply 421')
+      expect(screen.queryByText('Reply 419')).toBeNull()
+      expect(size.scrollTop).toBe(500)
+    })
+
+    it('opens long history at the tail, keeps streamed items mounted and cancels pending batches on navigation', async () => {
+      const frame = controlFrames()
+      const items = replies(1100)
+      const t = thread({ thread: { items } })
+      const f = fakeBridge(t)
+      const visit: Visit = { key: 'session:run:r1' }
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = open()
+      const { scrollTo } = layout(view)
+      const tail = await screen.findByText('Reply 1099')
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      scrollTo(1200)
+      const start = visit.threadStart!
+      expect(start).toEqual({ id: 'id1020', index: 1020 })
+      await addItem(t, 'Streaming now', f.set, f.emit)
+      expect(screen.getByText('Reply 1020')).toBeInTheDocument()
+      frame()
+      expect(visit.threadStart).toBe(start) // No scroll event for the new layout yet.
+      expect(screen.getByText('Reply 1099')).toBe(tail)
+      scrollTo(1000)
+      const partial = visit.threadStart
+      expect(partial).toEqual({ id: 'id540', index: 540 })
+      frame()
+      expect(screen.getByText('Reply 100')).toBeInTheDocument()
+      const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+      view.unmount()
+      expect(cancel).toHaveBeenCalled()
+      cancel.mockRestore()
+      frame()
+      expect(visit.threadStart).toBe(partial)
+
+      const back = open()
+      const { size, scrollTo: scrollBack } = layout(back)
+      await screen.findByText('Streaming now')
+      expect(visit.threadStart).toBe(partial)
+      expect(size.scrollTop).toBe(1000)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      frame()
+      frame()
+      scrollBack(1000)
+      expect(visit.threadStart).toBeUndefined()
+      expect(screen.getByText('Reply 0')).toBeInTheDocument()
+      expect(screen.getByText('Streaming now')).toBeInTheDocument()
+      back.unmount()
+
+      // A saved position in the fully loaded view restores against every row on the very first frame.
+      const restored = open()
+      const restoredLayout = layout(restored)
+      await screen.findByText('Reply 0')
+      expect(restoredLayout.size.scrollTop).toBe(1000)
+    })
 
     it('with approvals waiting, opens on the first one, not the end, and keeps it there until Chad scrolls', async () => {
       const t = thread({ pending: [approval('p1', 'rm -rf build'), approval('p2', 'git push')] })

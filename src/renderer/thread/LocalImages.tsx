@@ -19,6 +19,9 @@ type OpenFile = (href: string, folder: string | null) => void
 /** Opens the viewer on the thumbnail clicked; the app's ImageViewer provides it around every page. */
 const ShowImage = createContext<(thumb: HTMLElement) => void>(() => {})
 
+/** A thread has filled in earlier rows since the viewer opened. */
+export const RefreshImages = createContext<() => void>(() => {})
+
 /**
  * Marks a page whose thumbnails the viewer steps through (a thread); without one, the clicked row's.
  * Pages stay mounted, hidden, under Settings, so the scope is the page shown, never the whole document.
@@ -32,16 +35,14 @@ const thumbImage = (t: HTMLElement): LocalImageRef => ({ href: t.dataset.imageHr
  * The images the viewer steps through for a clicked thumbnail: every image in its scope, in page order, each once (an
  * image the agent read and then linked shows on its step and under its message, but is one image).
  */
-function imagesAround(thumb: HTMLElement): { images: LocalImageRef[]; index: number } {
-  const scope = thumb.closest(`[${IMAGE_SCOPE}]`) ?? thumb.parentElement ?? thumb
+function imagesIn(scope: Element): LocalImageRef[] {
   const unique = new Map(
     [...scope.querySelectorAll<HTMLElement>('[data-image-href]')].map((t) => {
       const image = thumbImage(t)
       return [imageKey(image), image] as const
     }),
   )
-  const images = [...unique.values()]
-  return { images, index: Math.max(0, [...unique.keys()].indexOf(imageKey(thumbImage(thumb)))) }
+  return [...unique.values()]
 }
 
 /**
@@ -54,10 +55,26 @@ export function ImageViewer({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null)
   // The thumbnail the viewer opened from: focus goes back to it on close, as it would to a dialog's own trigger.
   const opener = useRef<HTMLElement | null>(null)
+  const scope = useRef<Element | null>(null)
   const show = useCallback((thumb: HTMLElement) => {
     opener.current = thumb
     setError(null)
-    setShown(imagesAround(thumb))
+    scope.current = thumb.closest(`[${IMAGE_SCOPE}]`) ?? thumb.parentElement ?? thumb
+    const images = imagesIn(scope.current)
+    const key = imageKey(thumbImage(thumb))
+    setShown({ images, index: Math.max(0, images.findIndex((image) => imageKey(image) === key)) })
+  }, [])
+  const refresh = useCallback(() => {
+    if (!scope.current?.isConnected) return
+    const images = imagesIn(scope.current)
+    setShown((previous) => {
+      if (!previous) return null
+      const key = imageKey(previous.images[previous.index]!)
+      const index = images.findIndex((image) => imageKey(image) === key)
+      // A live edit can remove the open image. Keep it visible while making the newly loaded images reachable.
+      if (index < 0) return { images: [...images, previous.images[previous.index]!], index: images.length }
+      return { images, index }
+    })
   }, [])
   const current = shown?.images[shown.index]
   const count = shown?.images.length ?? 0
@@ -73,7 +90,7 @@ export function ImageViewer({ children }: { children: ReactNode }) {
   }
   return (
     <ShowImage.Provider value={show}>
-      {children}
+      <RefreshImages.Provider value={refresh}>{children}</RefreshImages.Provider>
       <Dialog.Root open={current !== undefined} onOpenChange={(open) => !open && setShown(null)}>
         <DialogPortal>
           <Dialog.Overlay className={dialog.overlay} />
@@ -83,6 +100,7 @@ export function ImageViewer({ children }: { children: ReactNode }) {
             onCloseAutoFocus={(e) => {
               const thumb = opener.current
               opener.current = null
+              scope.current = null
               if (thumb?.isConnected) {
                 e.preventDefault()
                 thumb.focus()

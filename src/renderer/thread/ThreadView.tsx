@@ -1,6 +1,6 @@
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
 import { runAgent } from '../composer/RunSettings'
@@ -50,7 +50,7 @@ import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
 import { filePath, toolsSummary, toolView } from './toolViews'
 import type { ToolView } from './toolViews'
-import { LocalImageRow } from './LocalImages'
+import { LocalImageRow, RefreshImages } from './LocalImages'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
@@ -143,6 +143,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const refreshRevision = useRef(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const historyRef = useRef<Visit['threadStart']>(undefined)
   const atBottom = useRef(true)
   // A reply that moves the view takes voice with it; any other move ends voice.
   const voiceFollow = useVoiceFollow()
@@ -279,6 +280,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const pendingRef = useRef<HTMLElement>(null)
   // Null until the first read places the view.
   const holdFirst = useRef<boolean | null>(null)
+  const followRequested = useRef(false)
   // Where the hold last put the view: a scroll that lands anywhere else is Chad's (a wheel, keys, find, VoiceOver).
   const heldAt = useRef<number | null>(null)
   const place = useCallback(() => {
@@ -294,7 +296,10 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     } else if (atBottom.current) el.scrollTop = el.scrollHeight
   }, [])
   useLayoutEffect(() => {
-    if (!data) return
+    // The observer follows ordinary size changes. Only opening, holding an approval and sending need a placement
+    // even when nothing resized. Avoid forcing layout on every streamed snapshot.
+    if (!data || (holdFirst.current === false && !followRequested.current)) return
+    followRequested.current = false
     if (holdFirst.current === null && visit?.scroll !== undefined && scrollRef.current) {
       holdFirst.current = false
       atBottom.current = false
@@ -312,6 +317,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   }, [place])
   // What Chad sends shows at the end: the view follows it there, leaving the approvals it opened on.
   const followEnd = () => {
+    followRequested.current = true
     holdFirst.current = false
     atBottom.current = true
   }
@@ -320,12 +326,16 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const onScroll = () => {
     const el = scrollRef.current
     if (!el) return
+    atBottom.current = nearEnd(el)
     if (visit) {
-      if (nearEnd(el)) delete visit.scroll
+      // Save the offset and the layout it belongs to together. The next prepend may precede its scroll event.
+      if (atBottom.current) delete visit.scroll
       else visit.scroll = el.scrollTop
+      const from = historyRef.current
+      if (!atBottom.current && from) visit.threadStart = from
+      else delete visit.threadStart
     }
     if (holdFirst.current && Math.abs(el.scrollTop - (heldAt.current ?? el.scrollTop)) > 1) holdFirst.current = false
-    atBottom.current = nearEnd(el)
     noteSeen()
   }
 
@@ -603,6 +613,9 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
               {data.thread && (
                 <RecordedItems
                   items={data.thread.items}
+                  historyRef={historyRef}
+                  visit={visit}
+                  hasPending={open.length > 0}
                   markAt={markAt}
                   provider={data.provider}
                   folder={pathsFolder}
@@ -979,16 +992,68 @@ interface ItemProps {
   onRunCommand?: ((command: string, watched?: boolean) => void) | undefined
 }
 
-/** Shell output and header updates leave the recorded list alone, even in a long thread. */
+/** More than a screenful, so even a thread of short tool summaries fills the view on first paint. */
+const FIRST_MESSAGES = 80
+const HISTORY_BATCH = 480
+
+/** Paint the newest messages first. Chromium anchors a reader who scrolls up while earlier rows mount above them.
+ * The thread's resize observer keeps following the end. A saved pixel offset needs the layout it came from. */
 const RecordedItems = memo(function RecordedItems({
-  items, markAt, ...props
-}: Omit<ItemProps, 'item'> & { items: ThreadItem[]; markAt: string | null }) {
-  return items.map((item) => (
-    <Fragment key={item.id}>
-      {item.id === markAt && <LeftOffMark />}
-      <Item item={item} {...props} />
-    </Fragment>
-  ))
+  items, markAt, historyRef, visit, hasPending, provider, folder, onOpenLink, onRunCommand
+}: Omit<ItemProps, 'item'> & {
+  items: ThreadItem[]
+  markAt: string | null
+  historyRef: MutableRefObject<Visit['threadStart']>
+  visit?: Visit
+  hasPending: boolean
+}) {
+  // Track the first mounted row by ID. A live record can drop entries above it or insert a notice.
+  // If that row disappears, show the whole replacement rather than risk evicting a focused row.
+  const [first, setFirst] = useState(() => {
+    if (visit?.scroll !== undefined) {
+      const saved = visit.threadStart
+      if (!saved) return null
+      // If the saved row was removed while away, restore near its successor, not the start of the transcript.
+      if (items.some((item) => item.id === saved.id)) return saved.id
+      return items[saved.index]?.id ?? items.at(-FIRST_MESSAGES)?.id ?? null
+    }
+    return hasPending || items.length <= HISTORY_BATCH ? null : items[items.length - FIRST_MESSAGES]!.id
+  })
+  const from = first === null ? 0 : Math.max(0, items.findIndex((item) => item.id === first))
+  if (first !== null && !from) setFirst(null)
+  const refreshImages = useContext(RefreshImages)
+  useLayoutEffect(() => {
+    const previous = historyRef.current
+    historyRef.current = first === null ? undefined : { id: first, index: from }
+    if (previous && previous.id !== first) refreshImages()
+  }, [first, from, historyRef, refreshImages])
+  const next = from > HISTORY_BATCH ? items[from - HISTORY_BATCH]!.id : null
+  useEffect(() => {
+    if (first === null) return
+    const frame = requestAnimationFrame(() => {
+      startTransition(() => setFirst(next))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [first, next])
+  // Keep a single keyed list so an inserted notice cannot remount a focused row across a batch boundary.
+  // Reconcile preserves item identities. Reuse their elements as the visible suffix grows, without retaining old rows.
+  const rowFor = useMemo(() => {
+    const rows = new WeakMap<ThreadItem, ReactNode>()
+    return (item: ThreadItem) => {
+      let row = rows.get(item)
+      if (!row) {
+        row = (
+          <Fragment key={item.id}>
+            {item.id === markAt && <LeftOffMark />}
+            <Item item={item} provider={provider} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
+          </Fragment>
+        )
+        rows.set(item, row)
+      }
+      return row
+    }
+  }, [markAt, provider, folder, onOpenLink, onRunCommand])
+  return (from ? items.slice(from) : items).map(rowFor)
 })
 
 /** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */

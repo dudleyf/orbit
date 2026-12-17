@@ -25,6 +25,22 @@ function setup() {
 }
 
 describe('useOrbit refresh', () => {
+  it('keeps the link context callbacks stable as streamed steps change the board', async () => {
+    const { bridge, fire } = setup()
+    const open = vi.spyOn(bridge, 'openLink').mockRejectedValue(new Error('Cannot open this file'))
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    const { openLink, openExternal } = result.current
+    bridge.sessions.list = vi.fn().mockResolvedValue([outsideRow({ id: 'new', kind: 'run' })])
+    await fire({ kind: 'sessions', runIds: ['new'] })
+    expect(result.current.sessionRows[0]?.id).toBe('new')
+    expect(result.current.openLink).toBe(openLink)
+    expect(result.current.openExternal).toBe(openExternal)
+    await act(async () => openLink('src/main.ts', '/work'))
+    expect(open).toHaveBeenCalledWith('src/main.ts', '/work')
+    expect(result.current.error).toBe('Cannot open this file')
+  })
+
   it('patches only changed runs, keeps untouched objects, and restores database order on a tie', async () => {
     const { bridge, fire } = setup()
     const run = (id: string, ms: number) => outsideRow({ kind: 'run', id, lastActivityAt: new Date(ms).toISOString() })

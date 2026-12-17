@@ -469,6 +469,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setActionError(errorMessage(err))
     }
   }, [])
+  // These go through context to every Markdown message. Board activity must not invalidate the thread.
+  const openExternal = useCallback((url: string) => act(() => bridge.openExternal(url)), [act, bridge])
+  const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])
   // Stable, so the bell's memo holds (it takes this as a prop).
   const installUpdate = useCallback(() => act(() => bridge.updates.install()), [act, bridge])
 
@@ -744,7 +747,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string, images: Attachment[]) => bridge.foryou.tell(text, images),
     resumeForYou: () => bridge.foryou.resume(),
-    openExternal: (url: string) => act(() => bridge.openExternal(url)),
-    openLink: (href: string, folder: string | null) => act(() => bridge.openLink(href, folder)),
+    openExternal,
+    openLink,
   }
 }

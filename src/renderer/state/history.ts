@@ -4,6 +4,8 @@ export interface Visit {
   key: string
   /** Pixel position when reading older messages. At the end, follow new output instead. */
   scroll?: number
+  /** The first mounted row when a visit ends while older history is still being added above it. */
+  threadStart?: { id: string; index: number }
 }
 
 export interface History {
