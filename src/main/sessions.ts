@@ -294,6 +294,7 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
     if (!isDelegationStrategy(s.delegation)) throw new Error('Invalid delegation strategy')
     out.delegation = s.delegation
   }
+  if (s.agentInterview === true) out.agentInterview = true
   const command = pickedCommand(s['command'])
   if (command) out.command = command
   if (s['extraFolders'] !== undefined) out.extraFolders = folderList(s['extraFolders'])
@@ -324,6 +325,8 @@ export async function startSession(
   beforeFirstWrite?: () => void,
 ): Promise<Run> {
   const s = parseNewSession(input)
+  if (s.agentInterview && (s.parent || s.command || PROVIDER_TRAITS[s.provider].oneConversation))
+    throw new Error('Start an agent interview in a new session without a command.')
   if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
   const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
@@ -333,7 +336,9 @@ export async function startSession(
     // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command, but the `/name` words
     // in his words are his (read now, before the context joins them). A Scratch session's commands are any scratch
     // folder's, so they are checked before its folder is made.
-    const first = fork?.kind === 'context' ? mentioned(message) : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
+    const first = s.agentInterview || fork?.kind === 'context'
+      ? mentioned(message)
+      : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
     let created = false
     try {
@@ -346,6 +351,7 @@ export async function startSession(
         extraFolders: s.extraFolders,
         ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
+        ...(s.agentInterview && { firstMessage: joinParagraphs(message.text, INTERVIEW) }),
         ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
         workerSignal,
         ...(beforeFirstWrite && { beforeFirstWrite }),
@@ -362,6 +368,17 @@ export async function startSession(
     }
   })
 }
+
+// Append the interview instructions only on the first turn. The provider transcripts hide Orbit context.
+const INTERVIEW = [
+  '<orbit_context>',
+  'Orbit agent interview. The message and attachments describe the agent to design. Do not perform that work.',
+  'Interview me one question at a time. Ask about one missing decision per turn, in plain chat. Skip anything I already answered.',
+  'Clarify what should trigger the agent, what it may read, how to decide, who gets the result and what needs approval. Do not assume a schedule, provider or access.',
+  'Show me a concise draft and ask before saving. Only after approval, save once with draft_agent. Use draft_pr_reviewer instead only for private read-only reviews of newly opened GitHub pull requests. Use no other tools during this interview.',
+  'Omit credentials, private examples, identifiers and chat history. If the save tool is unavailable, give me the draft here. Nothing is deployed.',
+  '</orbit_context>',
+].join('\n')
 
 /** What a session with the dot under another session says: the dot keeps its one conversation. */
 export const DOT_NO_PARENT = "Your dot keeps one conversation of its own; it can't start under another session"
@@ -1049,7 +1066,13 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
 const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
   recentUserMessages(db, runId, Number.MAX_SAFE_INTEGER)
     .reverse()
-    .map((m, i) => ({ kind: 'user', id: `sent-${i}`, text: m.text, at: iso(m.at), ...withFiles(m.files ?? []) }))
+    .map((m, i) => ({
+      kind: 'user',
+      id: `sent-${i}`,
+      text: i === 0 && m.text.endsWith(INTERVIEW) ? m.text.slice(0, -INTERVIEW.length).trimEnd() : m.text,
+      at: iso(m.at),
+      ...withFiles(m.files ?? []),
+    }))
 
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean): Promise<SessionThread> {
   const { db, home } = deps

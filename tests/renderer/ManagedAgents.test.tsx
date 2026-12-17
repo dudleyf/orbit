@@ -24,6 +24,7 @@ function mount() {
   render(
     <ManagedAgents
       api={api}
+      onNew={vi.fn()}
       onChange={(cb) => {
         change = cb
         return () => {}
@@ -66,10 +67,10 @@ it('opens a chat draft, sends only on request, clears stale results and keeps th
   expect(api.save).not.toHaveBeenCalled()
 })
 
-it('keeps diff lines separate when editing a generated example', async () => {
+it('keeps diff lines separate when editing an imported example', async () => {
   const { api } = mount()
-  await click('New agent')
-  await click('Use example')
+  await click('Import')
+  await screen.findByLabelText('Example 1')
   const diff = '@@ login @@\n-validateExpiry()\n+return session'
   fireEvent.change(screen.getByLabelText('Example 1'), { target: { value: diff } })
   await click('Save draft')
@@ -77,6 +78,24 @@ it('keeps diff lines separate when editing a generated example', async () => {
     expect.objectContaining({ examples: [{ input: diff, expect: 'flag' }, REVIEWER.examples[1]] }),
     undefined,
   ))
+})
+
+it('edits and exports an interview draft without inventing a trigger, host or reviewer tests', async () => {
+  const { api } = mount()
+  const plan = { schemaVersion: 2 as const, name: 'Escalations', instructions: 'Summarize each escalation for me.' }
+  vi.mocked(api.importFile).mockResolvedValueOnce(plan)
+  await click('Import')
+  const input = await screen.findByLabelText('Instructions')
+  expect(screen.queryByText('Examples')).toBeNull()
+  expect(screen.queryByText('Compare hosts')).toBeNull()
+  expect(screen.queryByText(/GitHub/)).toBeNull()
+  const instructions = 'Summarize urgent messages and propose a response.'
+  fireEvent.change(input, { target: { value: instructions } })
+  await click('Export')
+  await click('Save JSON file')
+  await click('Save draft')
+  expect(api.exportFile).toHaveBeenCalledWith({ ...plan, instructions })
+  expect(api.save).toHaveBeenCalledWith({ ...plan, instructions }, undefined)
 })
 
 it('preserves unsupported imports for inspection without preview or setup and asks before discarding', async () => {

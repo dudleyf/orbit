@@ -1,6 +1,6 @@
 import { PortableAgents, readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
-import { MANAGED_AGENTS_LABEL, parseAgentDefinition, type Revision } from '../shared/portableAgents'
+import { MANAGED_AGENTS_LABEL, parsePortableDefinition, type Revision } from '../shared/portableAgents'
 import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
@@ -977,7 +977,7 @@ export function registerIpc(
   })
   const filters = [{ name: 'Orbit agent', extensions: ['json'] }]
   handle('orbit:portable:export', async (_e, raw: unknown) => {
-    const definition = parseAgentDefinition(raw)
+    const definition = parsePortableDefinition(raw)
     const choice = await dialog.showSaveDialog({ title: 'Export agent definition', defaultPath: 'agent.json', filters })
     if (choice.canceled || !choice.filePath) return false
     await writeFileAtomic(choice.filePath, JSON.stringify(definition, null, 2) + '\n', 0o600)
@@ -985,7 +985,7 @@ export function registerIpc(
   })
   handle('orbit:portable:import', async () => {
     const choice = await dialog.showOpenDialog({ title: 'Import agent definition', properties: ['openFile'], filters })
-    return choice.canceled || !choice.filePaths[0] ? null : parseAgentDefinition(readAgentJson(choice.filePaths[0]))
+    return choice.canceled || !choice.filePaths[0] ? null : parsePortableDefinition(readAgentJson(choice.filePaths[0]))
   })
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
@@ -1000,10 +1000,10 @@ export function registerIpc(
       read: (runId, args) => ready.then(() => tools.read(runId, args)),
       list: (runId) => ready.then(() => tools.list(runId)),
       cost: (runId) => ready.then(() => tools.cost(runId)),
-      draft: (runId, args) =>
+      draft: (runId, args, kind) =>
         ready.then(() => {
           if (!getRun(db, runId)) throw new Error('Unknown session.')
-          const draft = saveAgent(reviewer(args))
+          const draft = saveAgent(kind === 'plan' ? { ...args, schemaVersion: 2 } : reviewer(args))
           return 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL + '. No deployment or subscription was created.'
         }),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),

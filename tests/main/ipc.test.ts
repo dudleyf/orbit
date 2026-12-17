@@ -131,6 +131,13 @@ describe('registerIpc before the launch check finishes', () => {
     expect(copy.id).not.toBe(drafts[0].id)
     await call('orbit:portable:remove', copy)
     await expect(call('orbit:portable:list')).resolves.toMatchObject({ drafts })
+    const plan = { name: 'Escalations', instructions: 'When support tags an escalation, draft a private summary.' }
+    await expect(bound.draft!(session.id, plan, 'plan')).resolves.toContain('No deployment')
+    await expect(call('orbit:portable:list')).resolves.toMatchObject({
+      drafts: expect.arrayContaining([expect.objectContaining({ definition: { schemaVersion: 2, ...plan } })]),
+    })
+    await expect(bound.draft!(session.id, { ...plan, token: 'private' }, 'plan')).rejects.toThrow()
+    await expect(bound.draft!(session.id, { ...plan, instructions: 'Bearer ' + 'x'.repeat(20) }, 'plan')).rejects.toThrow()
   })
 
   it('registers every channel at once and holds a call that acts until ready resolves', async () => {

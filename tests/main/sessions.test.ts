@@ -272,6 +272,17 @@ describe('startSession', () => {
   })
 })
 
+it('frames the first answer as an interview and keeps the session title free of the template', async () => {
+  const text = 'Help triage escalations from the support channel'
+  const run = await startSession(deps, { ...valid(), text, agentInterview: true })
+  expect(runInstruction(db, run.id)).toBe(text)
+  const first = claude.callsOf('start')[0]!.firstMessage
+  expect(first).toContain(text)
+  expect(first).toContain('one question at a time')
+  expect(first).toContain('ask before saving')
+  expect(first).toContain('draft_agent')
+})
+
 describe('extra folders', () => {
   /** A real folder beside the session's own, as the validator resolves it. */
   const extraDir = (name: string): string => {

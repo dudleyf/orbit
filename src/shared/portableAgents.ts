@@ -15,19 +15,23 @@ export interface AgentDefinition {
   examples: { input: string; expect: string }[]
 }
 
+// An interview can describe any responsibility without implying a verified event, access or deployment.
+export type AgentPlan = { schemaVersion: 2; name: string; instructions: string }
+export type PortableDefinition = AgentDefinition | AgentPlan
+
 export type Revision = { id: string; revision: number }
-export type AgentDraft = Revision & { definition: AgentDefinition; updatedAt: string }
+export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt: string }
 export type TestResult = { actual: string; reason: string }
 export type DraftList = { drafts: AgentDraft[]; problems: string[]; model: string | null }
 export interface PortableBridge {
   list(): Promise<DraftList>
-  save(definition: AgentDefinition, previous?: Revision): Promise<AgentDraft>
+  save(definition: PortableDefinition, previous?: Revision): Promise<AgentDraft>
   history(id: string): Promise<AgentDraft[]>
   remove(previous: Revision): Promise<void>
   generate(request: string, model: string): Promise<AgentDefinition>
   preview(definition: AgentDefinition, model: string): Promise<TestResult[]>
-  exportFile(definition: AgentDefinition): Promise<boolean>
-  importFile(): Promise<AgentDefinition | null>
+  exportFile(definition: PortableDefinition): Promise<boolean>
+  importFile(): Promise<PortableDefinition | null>
   openHost(host: Host): Promise<void>
 }
 
@@ -72,6 +76,17 @@ const key = /^[A-Za-z][\w.-]{0,95}$/
 const exact = (obj: unknown, fields: string[]): obj is Record<string, unknown> =>
   isRecord(obj) && Object.keys(obj).length === fields.length && fields.every((k) => Object.hasOwn(obj, k))
 const valid = (s: unknown, max: number): s is string => typeof s === 'string' && !!s.trim() && s.length <= max && !s.includes('\0')
+
+export function parsePortableDefinition(raw: unknown): PortableDefinition {
+  if (!isRecord(raw) || raw.schemaVersion !== 2) return parseAgentDefinition(raw)
+  if (!exact(raw, ['schemaVersion', 'name', 'instructions']) || !valid(raw.name, 100) || !valid(raw.instructions, 12000))
+    throw new Error('Expected an agent name and instructions only.')
+  rejectCredentials(raw.name)
+  rejectCredentials(raw.instructions)
+  if (new TextEncoder().encode(JSON.stringify(raw, null, 2)).length > MAX_DEFINITION_BYTES)
+    throw new Error('Definition exceeds 64 KB.')
+  return { schemaVersion: 2, name: raw.name, instructions: raw.instructions }
+}
 
 export function parseAgentDefinition(raw: unknown): AgentDefinition {
   if (!exact(raw, Object.keys(REVIEWER)) || raw.schemaVersion !== 1)

@@ -74,6 +74,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // A provider that runs nowhere on this Mac (the dot) takes no folder and no permission profile: neither picker shows,
   // nothing waits for a folder, and its starts go to Scratch, which main never makes for it.
   const traits = PROVIDER_TRAITS[picks.choice.provider]
+  const interviewBlock = mode.interview && !traits.local ? 'Choose Claude, Codex or Gemini to save an agent in Orbit.' : null
   const dot = useDot().status
   // A pick of the dot that cannot start now holds the draft with why, never sending it to an agent CLI instead.
   const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
@@ -130,7 +131,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       {...shell}
       draft={kept}
       action={action}
-      blocked={blocked ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? interviewBlock ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}
@@ -165,7 +166,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
         </>
       }
       commands={{
-        target: traits.local && picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        target: traits.local && picks.folder && !forkAcross && !mode.interview ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         fileExtras: traits.local ? extras : NO_FOLDERS,
@@ -299,14 +300,14 @@ function useStartPicks(mode: StartComposerMode) {
     picked ?? (child && findModel(child.model, child.provider) ? choiceForModel(child.model, child.fast, child, child.provider) : startingChoice(preferred, saved, child?.fast)),
     child !== null,
   )
-  // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
-  // board's remembered folder.
-  const [childFolder, setChildFolder] = useState(child?.folder ?? null)
+  // Children begin in the parent's folder and interviews in Scratch. Neither changes Home's folder.
+  const [localFolder, setLocalFolder] = useState(child?.folder ?? (mode.interview ? SCRATCH : null))
+  const localPick = child !== null || mode.interview
   // Read once on mount: the caller may pass a fresh mode object, and fresh functions, each render.
   const { list: read, set: setRead } = useRecentFolders(mode.folders)
   const recentLoaded = read !== null
   const recent = read === null ? NO_FOLDERS : child?.folder && !read.includes(child.folder) ? [child.folder, ...read] : read
-  const folder = useSettingsChoice<string | null>(mode.settings, null, child ? noFolder : readHomeFolder)
+  const folder = useSettingsChoice<string | null>(mode.settings, null, localPick ? noFolder : readHomeFolder)
   const permission = useSettingsChoice<PermissionProfile>(mode.settings, 'auto', readPermission)
 
   return {
@@ -316,8 +317,8 @@ function useStartPicks(mode: StartComposerMode) {
     setPicked,
     // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
     // Scratch, which always does; with neither (a fresh install), Scratch, so the first session needs no folder.
-    folder: child
-      ? (childFolder ?? recent[0] ?? null)
+    folder: localPick
+      ? (localFolder ?? recent[0] ?? null)
       : folder.value === SCRATCH || (folder.value !== null && recent.includes(folder.value))
         ? folder.value
         : (recent[0] ?? SCRATCH),
@@ -327,7 +328,7 @@ function useStartPicks(mode: StartComposerMode) {
     error: folder.error ?? permission.error,
     setFolder: (next: string) => {
       if (next !== SCRATCH) setRead((list) => (list?.includes(next) ? list : [next, ...(list ?? [])]))
-      if (child) setChildFolder(next)
+      if (localPick) setLocalFolder(next)
       else folder.write(next, [[FOLDER_KEY, next]])
     },
     setPermission: (next: PermissionProfile) => permission.write(next, [[PERMISSION_KEY, next]]),

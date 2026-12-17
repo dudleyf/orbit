@@ -16,7 +16,7 @@ import { homeRelative as relativeTo, isObserved, LAST_TURN, OUTSIDE_PLACE, rowTi
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
 import { ThreadUpdates } from '../../shared/threadUpdates'
-import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
+import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, SCRATCH, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
@@ -1903,11 +1903,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       clearNotices: async (ref) => clearNotices(ref),
       list: async (ids) =>
         clone(runs.filter((run) => !ids || ids.includes(run.id)).map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
-      // Like main: the folder must be absolute (the fixture has no disk, so any absolute folder exists).
+      // Like main, accept Scratch or an absolute folder. The fixture has no disk.
       start: async (input) => {
         if (!input.text.trim() && !input.images?.length) throw new Error('Invalid message')
-        if (!input.folder.startsWith('/')) throw new Error(`No folder at ${input.folder}`)
+        if (input.folder !== SCRATCH && !input.folder.startsWith('/')) throw new Error(`No folder at ${input.folder}`)
         const { parent, images, delegation, ...rest } = input
+        if (rest.folder === SCRATCH) rest.folder = '/tmp/orbit-fixture-' + crypto.randomUUID()
         if (parent?.fork) {
           const blocked = childDefaults(parent.ref).forkBlocked[input.provider]
           if (blocked) throw new Error(blocked)

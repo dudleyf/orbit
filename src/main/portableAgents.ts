@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { isRecord, isUuid } from '../shared/guards'
-import { MAX_DEFINITION_BYTES, parseAgentDefinition, type AgentDraft, type Revision } from '../shared/portableAgents'
+import { MAX_DEFINITION_BYTES, parsePortableDefinition, type AgentDraft, type Revision } from '../shared/portableAgents'
 import { privateDirRefusal, writePrivateJson } from './fsAtomic'
 import { isMissing } from './fsErrors'
 
@@ -44,7 +44,7 @@ export class PortableAgents {
       typeof raw.updatedAt !== 'string'
     )
       throw new Error('Invalid local revision.')
-    return { id, revision: raw.revision, updatedAt: raw.updatedAt, definition: parseAgentDefinition(raw.definition) }
+    return { id, revision: raw.revision, updatedAt: raw.updatedAt, definition: parsePortableDefinition(raw.definition) }
   }
 
   list() {
@@ -75,7 +75,7 @@ export class PortableAgents {
   }
 
   save(raw: unknown, previous?: Revision): AgentDraft {
-    const definition = parseAgentDefinition(raw)
+    const definition = parsePortableDefinition(raw)
     const prior = previous === undefined ? null : this.current(previous)
     const id = prior?.id ?? randomUUID()
     const dir = this.folder(id, !prior)

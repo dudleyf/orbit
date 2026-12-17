@@ -24,7 +24,7 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
-  draft?(runId: string, args: Record<string, unknown>): Promise<string>
+  draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
 }
 
@@ -45,6 +45,7 @@ export const COST_TOOL = 'session_cost'
 export const SEND_TOOL = 'send_to_session'
 export const WAIT_TOOL = 'wait_for_session'
 export const READ_TOOL = 'read_session'
+export const PLAN_TOOL = 'draft_agent'
 export const DRAFT_TOOL = 'draft_pr_reviewer'
 export const NOTIFY_TOOL = 'notify'
 
@@ -257,6 +258,18 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: PLAN_TOOL,
+    title: 'Save a local agent draft',
+    description: 'After the user approves a proposed agent, save it as a new local draft in Orbit Managed. Include a short name and self-contained instructions covering when to act, what to do, inputs, audience, approvals and limits. Use logical resources only. Omit credentials, account details, private examples and conversation history. This does not deploy or authorize any action.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, instructions: { type: 'string' } },
+      required: ['name', 'instructions'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ] as const
 
 /** The names of every tool the server lists, for a client that must name them (agy's auto-allowed Orbit tools). */
@@ -294,6 +307,7 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome
     if (name === WAIT_TOOL) return tools.wait(runId, args, signal)
     if (name === READ_TOOL) return tools.read(runId, args)
     if (name === LIST_TOOL) return tools.list(runId)
+    if (name === PLAN_TOOL && tools.draft) return tools.draft(runId, args, 'plan')
     if (name === DRAFT_TOOL && tools.draft) return tools.draft(runId, args)
     if (name === COST_TOOL) return tools.cost(runId)
     if (name === NOTIFY_TOOL) return tools.notify(runId, args)

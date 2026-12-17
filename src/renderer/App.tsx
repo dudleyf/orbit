@@ -50,7 +50,7 @@ import { pinnedTabs } from './tabs/pinnedTabs'
 import { readHomeFolder, readPermission, SessionComposer } from './composer/SessionComposer'
 import type { ComposerMode, ShiftTarget } from './composer/SessionComposer'
 import { sessionKey } from '../shared/thread'
-import { moveDraft, newDraft, updateDraft, useDrafts } from './composer/drafts'
+import { moveDraft, newDraft, updateDraft, useDrafts, useDraftValue } from './composer/drafts'
 import { useStartingChoice } from './composer/send'
 import type { Draft } from './composer/drafts'
 import { familyPanelProps } from './thread/FamilyTabs'
@@ -147,6 +147,36 @@ function StartDock({
   )
 }
 
+function AgentInterview({ draft, mode, voice, cancel }: {
+  draft: Draft
+  mode: ComposerMode
+  voice: OrbitBridge
+  cancel(): void
+}) {
+  const dock = useRef<HTMLDivElement>(null)
+  const sending = useDraftValue(draft, 'sending')
+  useEffect(() => {
+    dock.current?.querySelector('textarea')?.focus()
+  }, [])
+  return (
+    <div className={styles.dock} ref={dock}>
+      <div className={styles.measure}>
+        <div className={styles.interview}>
+          <Text as="h2" variant="body-emphasis-sm">What would you like your agent to do?</Text>
+          <Button size="xs" hierarchy="ghost" disabled={sending} onClick={cancel}>Cancel</Button>
+        </div>
+        <SessionComposer
+          mode={mode}
+          voice={voice}
+          placeholder="Describe the work you want to hand off"
+          note="I’ll ask one question at a time and show you the draft before saving it."
+          draft={draft}
+        />
+      </div>
+    </div>
+  )
+}
+
 function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [voiceBar, setVoiceBar] = useState<HTMLDivElement | null>(null)
   // The Settings section showing; null while Settings is closed. The gear opens General, the bell's All release notes
@@ -178,6 +208,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
+  const [interview, setInterview] = useState<Draft | null>(null)
   // The Tasks tab's prompt box's, likewise; a task's play button puts its text here.
   const [tasksDraft] = useState(newDraft)
   const tasksDock = useRef<HTMLDivElement>(null)
@@ -583,19 +614,41 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       />
                     </StartDock>
                   ) : view.kind === 'agents' ? (
-                    <Agents
-                      bridge={bridge}
-                      standing={orbit.standing}
-                      errors={orbit.standingErrors}
-                      running={running}
-                      now={now}
-                      onRefresh={orbit.refreshStanding}
-                      onOpen={orbit.openStanding}
-                      onGoTo={goToSession}
-                      onViewShift={viewShift}
-                      focus={landingOn('agents')}
-                      onFocused={() => setLanding(null)}
-                    />
+                    <div className={styles.boardView}>
+                      <div className={styles.boardScroll}>
+                        <Agents
+                          bridge={bridge}
+                          onNew={interview ? undefined : () => setInterview(newDraft())}
+                          standing={orbit.standing}
+                          errors={orbit.standingErrors}
+                          running={running}
+                          now={now}
+                          onRefresh={orbit.refreshStanding}
+                          onOpen={orbit.openStanding}
+                          onGoTo={goToSession}
+                          onViewShift={viewShift}
+                          focus={landingOn('agents')}
+                          onFocused={() => setLanding(null)}
+                        />
+                      </div>
+                      {interview && (
+                        <AgentInterview
+                          draft={interview}
+                          voice={bridge}
+                          cancel={() => setInterview(null)}
+                          mode={{
+                            ...startMode,
+                            interview: true,
+                            shift: undefined,
+                            checkFolder: undefined,
+                            onStart: async (input, voice) => {
+                              await orbit.startSession({ ...input, agentInterview: true }, voice)
+                              setInterview(null)
+                            },
+                          }}
+                        />
+                      )}
+                    </div>
                   ) : view.kind === 'sites' ? (
                     <Sites
                       sites={orbit.sites}
@@ -719,7 +772,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               </Covered.Provider>
               {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a
                   row under it. Hidden, not unmounted, under Settings or setup, so it is there at once on Back. */}
-              {viewReady && <UsageCorner hidden={covered} footer={!hasComposer(view)} />}
+              {viewReady && <UsageCorner hidden={covered} footer={!hasComposer(view) && !(view.kind === 'agents' && interview)} />}
               {settingsSection !== null && (!asking || agents.onboarded) && (
                 // Recovery keeps Settings mounted. First-run Settings waits for setup to finish writing its defaults.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>

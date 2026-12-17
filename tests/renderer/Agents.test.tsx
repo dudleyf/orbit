@@ -531,6 +531,44 @@ describe('the Agents tab in the app', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
+  it('interviews from its own composer, preserving Home and opening the conversation even with background starts', async () => {
+    const seed = sampleSeed()
+    const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'composer.openStarted': 'stay' } })
+    bridge.portable = {
+      list: async () => ({ drafts: [], problems: [], model: null }),
+      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), openHost: vi.fn(), remove: vi.fn(),
+      importFile: vi.fn(), exportFile: vi.fn(), history: vi.fn(),
+    }
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    const home = await screen.findByRole('combobox', { name: 'Message' })
+    fireEvent.change(home, { target: { value: 'Keep this thought' } })
+    const agents = async () => fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
+    await agents()
+    fireEvent.click(await screen.findByText('New agent'))
+    const question = 'Describe the work you want to hand off'
+    expect(await screen.findByPlaceholderText(question)).toHaveFocus()
+    expect(start).not.toHaveBeenCalled()
+    expect(screen.queryByText('Draft with AI')).toBeNull()
+    fireEvent.click(screen.getByText('Cancel'))
+    expect(screen.queryByPlaceholderText(question)).toBeNull()
+    fireEvent.click(screen.getByText('New agent'))
+    const text = 'Help me triage escalations'
+    fireEvent.change(await screen.findByPlaceholderText(question), { target: { value: text } })
+    fireEvent.click(screen.getByRole('tab', { name: /^Home/ }))
+    expect(await screen.findByRole('combobox', { name: 'Message' })).toHaveValue('Keep this thought')
+    await agents()
+    const box = await screen.findByPlaceholderText(question)
+    expect(box).toHaveValue(text)
+    await screen.findByRole('button', { name: /^Folder: (?!Choose)/ })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(await screen.findByRole('heading', { name: text })).toBeInTheDocument()
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ text, agentInterview: true, folder: 'scratch' }))
+    await agents()
+    expect(await screen.findByText('New agent')).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(question)).toBeNull()
+  })
+
   it('opens from its tab with the sample: every section, and Go to session shows that session', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const open = vi.spyOn(bridge.standing, 'open')

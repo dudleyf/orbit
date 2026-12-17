@@ -38,6 +38,8 @@ export type ComposerMode =
        * thread opens whatever Settings say, and its voice carries on there.
        */
       onStart(input: NewSession, voice?: VoiceStart): Promise<unknown>
+      /** A local draft interview starts in Scratch and keeps folder choices separate from Home. */
+      interview?: boolean
       /** Recent working folders, newest first. */
       folders(): Promise<string[]>
       /** The native folder dialog; null when cancelled. */

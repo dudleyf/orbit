@@ -610,8 +610,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
      * Started by voice, its thread always opens and its voice carries on there. Rejects to the composer.
      */
     startSession: async (input: NewSession, voice?: VoiceStart) => {
-      const open = await opensStarted(bridge.settings, voice)
+      const open = input.agentInterview || (await opensStarted(bridge.settings, voice))
       const run = await bridge.sessions.start(input)
+      if (input.agentInterview && selected.current !== 'agents') return
       if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
     },
     /**

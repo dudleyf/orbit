@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Input, Text, Textarea } from '@orbit/design-system'
-import { FileUp, Plus, GitPullRequest, ArrowUpRight, Orbit } from 'lucide-react'
+import { FileUp, Plus, GitPullRequest, FileText, ArrowUpRight, Orbit } from 'lucide-react'
 import {
   HOSTS,
   MANAGED_AGENTS_LABEL,
@@ -10,6 +10,7 @@ import {
   setupText,
   parseAgentDefinition,
   type AgentDefinition,
+  type PortableDefinition,
   type AgentDraft,
   type DraftList,
   type PortableBridge,
@@ -21,14 +22,20 @@ import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
 import styles from './ManagedAgents.module.css'
 
-type Editing = { definition: AgentDefinition; current?: AgentDraft }
+type Editing = { definition: PortableDefinition; current?: AgentDraft }
 type Panel = 'edit' | 'history' | 'export' | 'remove' | 'hosts'
 
-export function ManagedAgents({ api, onChange }: { api: PortableBridge; onChange: OrbitBridge['onChange'] }) {
+export function ManagedAgents({
+  api,
+  onChange,
+  onNew,
+}: {
+  api: PortableBridge
+  onChange: OrbitBridge['onChange']
+  onNew: (() => void) | undefined
+}) {
   const [list, setList] = useState<DraftList>({ drafts: [], problems: [], model: null })
   const [editing, setEditing] = useState<Editing | null>(null)
-  const [creating, setCreating] = useState(false)
-  const [request, setRequest] = useState('')
   const { busy, error, run } = useAction()
   useEffect(() => {
     let generation = 0
@@ -52,11 +59,6 @@ export function ManagedAgents({ api, onChange }: { api: PortableBridge; onChange
       off()
     }
   }, [api, onChange])
-  const edit = (definition: AgentDefinition, current?: AgentDraft) => {
-    setEditing({ definition, current })
-    setCreating(false)
-    setRequest('')
-  }
   const model = list.model
   return (
     <section aria-label={MANAGED_AGENTS_LABEL} className={styles.section}>
@@ -64,27 +66,30 @@ export function ManagedAgents({ api, onChange }: { api: PortableBridge; onChange
         icon={<Orbit size={14} aria-hidden />}
         label={MANAGED_AGENTS_LABEL}
         count={list.drafts.length}
-        action={!editing && !creating && (
-          <span className={styles.actions}>
-            <Button hierarchy="secondary" size="xs" startIcon={<Plus />} disabled={busy} onClick={() => setCreating(true)}>
-              New agent
-            </Button>
-            <Button
-              hierarchy="ghost"
-              size="xs"
-              startIcon={<FileUp />}
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const d = await api.importFile()
-                  if (d) edit(d)
-                })
-              }
-            >
-              Import
-            </Button>
-          </span>
-        )}
+        action={
+          !editing &&
+          onNew && (
+            <span className={styles.actions}>
+              <Button hierarchy="secondary" size="xs" startIcon={<Plus />} disabled={busy} onClick={onNew}>
+                New agent
+              </Button>
+              <Button
+                hierarchy="ghost"
+                size="xs"
+                startIcon={<FileUp />}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const d = await api.importFile()
+                    if (d) setEditing({ definition: d })
+                  })
+                }
+              >
+                Import
+              </Button>
+            </span>
+          )
+        }
       />
       {list.problems.map((p) => (
         <Text variant="body-sm" role="alert" tone="system-destructive" key={p}>
@@ -96,59 +101,21 @@ export function ManagedAgents({ api, onChange }: { api: PortableBridge; onChange
           {error}
         </Text>
       )}
-      {creating ? (
-        <div className={styles.editor}>
-          <label>
-            What should I review when a GitHub pull request opens?
-            <Textarea
-              autoFocus
-              rows={3}
-              disabled={busy}
-              maxLength={4000}
-              placeholder="Check whether expired login links can still start a session."
-              value={request}
-              onChange={(e) => setRequest(e.target.value)}
-            />
-          </label>
-          <span>
-            {model
-              ? 'Drafting sends this request to ' + model + ' and uses your plan.'
-              : 'Model drafting is off. Write your own instructions or use the example.'}
-          </span>
-          <div className={styles.actions}>
-            {model && (
-              <Button
-                size="xs"
-                disabled={busy || !request.trim()}
-                onClick={() => void run(async () => edit(await api.generate(request, model)))}
-              >
-                {busy ? 'Drafting…' : 'Draft with AI'}
-              </Button>
-            )}
-            <Button
-              size="xs"
-              hierarchy="secondary"
-              disabled={busy}
-              onClick={() => edit({ ...REVIEWER, name: '', instructions: request, examples: [] })}
-            >
-              Write manually
-            </Button>
-            <Button size="xs" hierarchy="secondary" disabled={busy} onClick={() => edit(REVIEWER)}>
-              Use example
-            </Button>
-            <Button size="xs" hierarchy="ghost" disabled={busy} onClick={() => setCreating(false)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      ) : editing ? (
+      {editing ? (
         <DraftEditor api={api} model={model} editing={editing} close={() => setEditing(null)} />
       ) : (
         list.drafts.map((d) => (
-          <button type="button" key={d.id} className={styles.item} onClick={() => edit(d.definition, d)}>
-            <GitPullRequest size={15} aria-hidden />
+          <button
+            type="button"
+            key={d.id}
+            className={styles.item}
+            onClick={() => setEditing({ definition: d.definition, current: d })}
+          >
+            {d.definition.schemaVersion === 2 ? <FileText size={15} aria-hidden /> : <GitPullRequest size={15} aria-hidden />}
             <strong>{d.definition.name}</strong>
-            <span>{d.definition.on[0].event === REVIEWER.on[0].event ? 'On PR open' : d.definition.on[0].event}</span>
+            {d.definition.schemaVersion === 1 && (
+              <span>{d.definition.on[0].event === REVIEWER.on[0].event ? 'On PR open' : d.definition.on[0].event}</span>
+            )}
             <span>Local draft · r{d.revision}</span>
           </button>
         ))
@@ -177,95 +144,106 @@ function DraftEditor({
   const { busy, error, run } = useAction()
   const current = editing.current
   const previous = current && { id: current.id, revision: current.revision }
-  const supported = !unsupportedRequirements(d).length
+  const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !current || JSON.stringify(d) !== JSON.stringify(editing.definition)
-  function update(next: AgentDefinition) {
+  function update(next: PortableDefinition) {
     set(next)
     setPreview(null)
     setDiscard(false)
   }
   const updateExample = (i: number, input: string) =>
-    update({ ...d, examples: d.examples.map((e, j) => (i === j ? { ...e, input } : e)) })
-  const ready = d.name.trim() && d.instructions.trim() && d.examples.every((e) => e.input.trim())
+    d.schemaVersion === 1 && update({ ...d, examples: d.examples.map((e, j) => (i === j ? { ...e, input } : e)) })
+  const ready = d.name.trim() && d.instructions.trim() && (d.schemaVersion === 2 || d.examples.every((e) => e.input.trim()))
   return (
     <fieldset className={styles.editor} disabled={busy}>
       {panel === 'edit' ? (
         <>
           <span>
-            {current ? 'Revision ' + current.revision + ' · ' : ''}Local draft · Requests a private report and no external writes
+            {current ? 'Revision ' + current.revision + ' · ' : ''}Local draft ·{' '}
+            {d.schemaVersion === 2 ? 'Instructions only · No deployment in Orbit' : 'Requests a private report and no external writes'}
           </span>
           <label>
             Name
             <Input value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
           </label>
-          <div>
-            When <strong>{d.on[0].event === REVIEWER.on[0].event ? 'a GitHub pull request opens' : d.on[0].event}</strong> ·{' '}
-            {d.continuity === 'independent' ? 'Independent runs' : 'Requires persistent memory'}
-          </div>
+          {d.schemaVersion === 1 && (
+            <div>
+              When <strong>{d.on[0].event === REVIEWER.on[0].event ? 'a GitHub pull request opens' : d.on[0].event}</strong> ·{' '}
+              {d.continuity === 'independent' ? 'Independent runs' : 'Requires persistent memory'}
+            </div>
+          )}
           <label>
             Instructions
             <Textarea
-              rows={4}
+              rows={d.schemaVersion === 2 ? 10 : 4}
               value={d.instructions}
               maxLength={12000}
               onChange={(e) => update({ ...d, instructions: e.target.value })}
             />
           </label>
-          <div className={styles.actions}>
-            <strong>Examples</strong>
-            {['flag', 'no_finding'].map((expect) => (
-              <Button
-                key={expect}
-                hierarchy="ghost"
-                size="xs"
-                disabled={d.examples.length >= 8}
-                onClick={() => update({ ...d, examples: [...d.examples, { input: '', expect }] })}
-              >
-                {expect === 'flag' ? '+ Flag' : '+ No finding'}
-              </Button>
-            ))}
-          </div>
-          {d.examples.map(({ input, expect }, i) => (
-            <div key={i}>
-              <div className={styles.example}>
-                <span>{expect === 'no_finding' ? 'No finding' : expect === 'flag' ? 'Flag' : expect}</span>
-                <Textarea
-                  rows={input.includes('\n') ? 5 : 2}
-                  aria-label={'Example ' + (i + 1)}
-                  value={input}
-                  maxLength={3000}
-                  onChange={(e) => updateExample(i, e.target.value)}
-                />
-                <Button hierarchy="ghost" size="xs" onClick={() => update({ ...d, examples: d.examples.filter((_, j) => i !== j) })}>
-                  Remove
-                </Button>
+          {d.schemaVersion === 1 && (
+            <>
+              <div className={styles.actions}>
+                <strong>Examples</strong>
+                {['flag', 'no_finding'].map((expect) => (
+                  <Button
+                    key={expect}
+                    hierarchy="ghost"
+                    size="xs"
+                    disabled={d.examples.length >= 8}
+                    onClick={() => update({ ...d, examples: [...d.examples, { input: '', expect }] })}
+                  >
+                    {expect === 'flag' ? '+ Flag' : '+ No finding'}
+                  </Button>
+                ))}
               </div>
-              {results[i] && (
-                <div className={styles.result}>
-                  {results[i].actual === expect ? 'Matched' : 'Mismatch'} · {results[i].actual} — {results[i].reason}
+              {d.examples.map(({ input, expect }, i) => (
+                <div key={i}>
+                  <div className={styles.example}>
+                    <span>{expect === 'no_finding' ? 'No finding' : expect === 'flag' ? 'Flag' : expect}</span>
+                    <Textarea
+                      rows={input.includes('\n') ? 5 : 2}
+                      aria-label={'Example ' + (i + 1)}
+                      value={input}
+                      maxLength={3000}
+                      onChange={(e) => updateExample(i, e.target.value)}
+                    />
+                    <Button
+                      hierarchy="ghost"
+                      size="xs"
+                      onClick={() => update({ ...d, examples: d.examples.filter((_, j) => i !== j) })}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                  {results[i] && (
+                    <div className={styles.result}>
+                      {results[i].actual === expect ? 'Matched' : 'Mismatch'} · {results[i].actual} — {results[i].reason}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {model && d.examples.length > 0 && supported && (
+                <div className={styles.actions}>
+                  <Button
+                    size="xs"
+                    hierarchy="secondary"
+                    disabled={!ready}
+                    onClick={() =>
+                      void run(async () => {
+                        setPreview(null)
+                        setPreview({ model, results: await api.preview(d, model) })
+                      })
+                    }
+                  >
+                    Test examples
+                  </Button>
+                  <span>
+                    Review the text for private details. Testing sends instructions and example inputs to {model} and uses your plan.
+                  </span>
                 </div>
               )}
-            </div>
-          ))}
-          {model && d.examples.length > 0 && supported && (
-            <div className={styles.actions}>
-              <Button
-                size="xs"
-                hierarchy="secondary"
-                disabled={!ready}
-                onClick={() =>
-                  void run(async () => {
-                    setPreview(null)
-                    setPreview({ model, results: await api.preview(d, model) })
-                  })
-                }
-              >
-                Test examples
-              </Button>
-              <span>
-                Review the text for private details. Testing sends instructions and example inputs to {model} and uses your plan.
-              </span>
-            </div>
+            </>
           )}
           <div className={styles.actions}>
             <Button
@@ -280,19 +258,21 @@ function DraftEditor({
             >
               Save draft
             </Button>
-            <Button
-              size="xs"
-              hierarchy="secondary"
-              disabled={!ready}
-              onClick={() =>
-                void run(async () => {
-                  parseAgentDefinition(d)
-                  show('hosts')
-                })
-              }
-            >
-              Compare hosts
-            </Button>
+            {d.schemaVersion === 1 && (
+              <Button
+                size="xs"
+                hierarchy="secondary"
+                disabled={!ready}
+                onClick={() =>
+                  void run(async () => {
+                    parseAgentDefinition(d)
+                    show('hosts')
+                  })
+                }
+              >
+                Compare hosts
+              </Button>
+            )}
             <Button size="xs" hierarchy="ghost" disabled={!ready} onClick={() => show('export')}>
               Export
             </Button>
@@ -341,7 +321,7 @@ function DraftEditor({
             </Button>
             <strong>{d.name}</strong>
           </div>
-          {panel === 'hosts' && <HostComparison api={api} d={d} run={run} />}
+          {panel === 'hosts' && d.schemaVersion === 1 && <HostComparison api={api} d={d} run={run} />}
           {panel === 'export' && (
             <>
               <span>

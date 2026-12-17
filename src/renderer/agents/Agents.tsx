@@ -14,6 +14,7 @@ import styles from './Agents.module.css'
 import type { RunningJob } from './running'
 
 export interface AgentsProps {
+  onNew?: () => void
   bridge?: Pick<OrbitBridge, 'portable' | 'onChange'>
   /** Standing agents and unreadable sources, in main's order; null until the first read. */
   standing: StandingList | null
@@ -61,7 +62,7 @@ const STANDING_SECTIONS = [
  * section's place; with nothing at all, one quiet line. Local drafts are managed separately. Open reaches each provider's app, or
  * the agent's session in Orbit when it is one (the dot).
  */
-export function Agents({ bridge, standing, errors, running, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, onNew, standing, errors, running, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   useLandOn(pageRef, focus, standing !== null, onFocused)
   // A click while a refresh runs asks again (main stops a fetch that hangs and starts anew); the spinner follows the
@@ -96,7 +97,7 @@ export function Agents({ bridge, standing, errors, running, now, onRefresh, onOp
           />
         </HoverTooltip>
       </div>
-      {bridge?.portable && <ManagedAgents api={bridge.portable} onChange={bridge.onChange} />}
+      {bridge?.portable && <ManagedAgents onNew={onNew} api={bridge.portable} onChange={bridge.onChange} />}
       {errors.map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">
           {error}
