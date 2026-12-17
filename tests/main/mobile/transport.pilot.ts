@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises'
+import { mobileRun, targetOf } from '../../../src/main/mobile/run'
+import { getRun } from '../../../src/main/store/runs'
 import { helpers } from './helpers'
 import { expect, it, onTestFinished } from 'vitest'
 import { pilot } from './host'
@@ -68,3 +71,30 @@ for (const relay of [false, true]) {
     }
   })
 }
+
+it('carries an attachment beyond the original frame limit from the paired Swift client', async () => {
+  const host = await pilot()
+  const children = helpers()
+  onTestFinished(() => host.dispose())
+  onTestFinished(() => children.dispose())
+  const phone = children.start('phone')
+  const { key } = await phone.read()
+  const gateway = children.start('gateway', { peer: key })
+  phone.write((await gateway.read()).address)
+  const target = targetOf(getRun(host.deps.db, host.runId)!)!
+  const handle = mobileRun({ ...host.deps, claude: { currentRequest: () => undefined } }, target, key, () => true)
+  const bytes = Buffer.alloc(48 * 1024, 255) // Exercises base64 slashes and binary preservation.
+  const request = { action: 'reply', id: 'upload', session: target.id, text: '',
+    images: [{ name: 'fixture.bin', mediaType: 'application/octet-stream', data: bytes.toString('base64') }] }
+  for (const response of ['drop', 'accepted']) {
+    phone.write(JSON.stringify(request))
+    const frame = await gateway.read()
+    const receipt = await handle(frame.peer, frame.request)
+    expect(receipt.status).toBe('accepted')
+    gateway.write(response === 'drop' ? 'drop' : JSON.stringify(receipt))
+    expect((await phone.read()).status).toBe(response === 'drop' ? 'unknown' : 'accepted')
+  }
+  expect(host.agent.callsOf('send')).toHaveLength(1)
+  const [file] = host.agent.callsOf('send')[0]!.images!
+  expect(await readFile(file!.path)).toEqual(bytes)
+})

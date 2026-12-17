@@ -12,6 +12,23 @@ struct Request: Codable, Sendable {
     var model: String?
     var effort: String?
     var revision: String?
+    var images: [MobileAttachment]?
+}
+
+struct MobileAttachment: Codable, Sendable {
+    let mediaType: String
+    let name: String
+    let data: Data
+
+    var isInlineImage: Bool {
+        ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mediaType)
+    }
+
+    // These are the desktop attachment limits in src/shared/attachments.ts.
+    static let countLimit = 10
+    static let totalLimit = 10 * 1024 * 1024
+    static let imageLimit = 5 * 1024 * 1024
+    var sizeLimit: Int { isInlineImage ? Self.imageLimit : Self.totalLimit }
 }
 
 struct HomeCard: Codable, Identifiable, Sendable {
@@ -45,6 +62,7 @@ struct HomePage {
     let permissions: String
     let revision: String
     let more: Bool
+    let attachments: Bool
 
     init(_ result: ResultPage) throws {
         guard result.status == "ok", let cards = result.cards, let projects = result.projects,
@@ -56,6 +74,7 @@ struct HomePage {
         self.permissions = permissions
         self.revision = revision
         self.more = result.more == true
+        self.attachments = result.attachments == true
     }
 }
 
@@ -65,7 +84,10 @@ struct ResultPage: Codable, Sendable {
     var title: String?
     var folder: String?
     var messages: [String]?
+    var lastMessage: String?
     var roles: [String]?
+    var details: [MessageDetail?]?
+    var attachments: Bool?
     var blocked: String?
     var generation: String?
     var command: String?
@@ -79,6 +101,31 @@ struct ResultPage: Codable, Sendable {
     var more: Bool?
 }
 
+struct MessageDetail: Codable, Sendable {
+    let files: [String]?
+    let images: Int?
+    let markdown: [MarkdownBlock]?
+}
+
+// The wire tree comes from the same parser as the desktop thread. It contains no executable markup.
+struct MarkdownBlock: Codable, Sendable {
+    let t: String
+    let c: [MarkdownBlock]?
+    let v: String?
+    let level: Int?
+    let lang: String?
+    let ordered: Bool?
+    let start: Int?
+    let items: [[MarkdownBlock]]?
+    let head: [[MarkdownBlock]]?
+    let rows: [[[MarkdownBlock]]]?
+    let align: [String?]?
+    let summary: [MarkdownBlock]?
+    let open: Bool?
+    let href: String?
+    let alt: String?
+}
+
 enum PilotError: Error { case invalidAddress, oversized, missingResponse, inactive }
 
 /// One stream per operation. A broken stream does not imply that a write failed.
@@ -90,19 +137,23 @@ actor Phone {
     }
 
     func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)? = nil) async throws -> ResultPage {
-        let data = try JSONEncoder().encode(request)
-        guard data.count <= 8192 else { throw PilotError.oversized }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(request)
+        let uploading = request.images?.isEmpty == false
+        let timeout: Duration = uploading ? .seconds(90) : .seconds(10)
+        guard data.count <= (uploading ? 14 * 1024 * 1024 : 8192) else { throw PilotError.oversized }
         if let permitted, !(await permitted()) { throw PilotError.inactive }
         try Task.checkCancellation()
         let stream = try await client.connect(port: 8642)
         do {
             if let permitted, !(await permitted()) { throw PilotError.inactive }
             try Task.checkCancellation()
-            try await stream.send(data, timeout: .seconds(10))
-            try await stream.closeWrite()
+            try await stream.send(data, timeout: timeout)
+            try await stream.closeWrite(timeout: timeout)
             var reply = Data()
             while true {
-                let bytes = try await stream.receive(timeout: .seconds(10))
+                let bytes = try await stream.receive(timeout: timeout)
                 if bytes.isEmpty { break }
                 guard reply.count + bytes.count <= 65536 else { throw PilotError.missingResponse }
                 reply.append(bytes)

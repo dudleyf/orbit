@@ -45,17 +45,25 @@ struct PendingWrite {
     }
 
     func matches(_ page: ResultPage, mode: SessionMode) -> Bool {
-        guard target == WriteTarget(page) else { return false }
+        guard pins(page) else { return false }
         if isDecision { return page.command != nil && (mode == .pilot || page.generation != nil) }
-        return page.command == nil && (mode == .pilot || page.blocked == nil)
+        return page.command == nil && (mode == .pilot || page.blocked == nil) &&
+            (request.images == nil || page.attachments == true)
+    }
+
+    func pins(_ page: ResultPage) -> Bool {
+        if isDecision { return target == WriteTarget(page) }
+        guard let session = target.session, let current = page.session else { return false }
+        return session.utf8.elementsEqual(current.utf8)
     }
 }
 
 @MainActor @Observable final class Session {
-    struct ThreadState {
-        var draft = ""
+    @MainActor struct ThreadState {
+        var composer = MobileDraft()
         var notice = ""
         var pending: PendingWrite?
+        var replyOutcomeUnknown = false
         var decided: WriteTarget?
         var refreshNeeded = false
     }
@@ -63,9 +71,12 @@ struct PendingWrite {
     var page: ResultPage?
     var thread = ThreadState()
     var draft: String {
-        get { thread.draft }
-        set { thread.draft = newValue }
+        get { composer.text }
+        set { composer.text = newValue }
     }
+    var composer: MobileDraft { thread.composer }
+    func clearDraft() { thread.composer = MobileDraft() }
+
     var notice: String {
         get { thread.notice }
         set { thread.notice = newValue }
@@ -86,6 +97,27 @@ struct PendingWrite {
     var route = ""
     var phone: Phone?
 
+    func applyReceipt(_ status: String, mode: SessionMode) {
+        guard let pending else { return }
+        switch status {
+        case "missing" where !pending.isDecision && !thread.replyOutcomeUnknown:
+            self.pending = nil
+            notice = "The Mac has no receipt for this message. Your draft is ready to edit."
+        case "unknown" where !pending.isDecision:
+            thread.replyOutcomeUnknown = true
+            notice = "Check the previous request on the Mac before trying again."
+        case "accepted", "answered", "stale", "unknown":
+            self.pending = nil
+            thread.replyOutcomeUnknown = false
+            let confirmed = status == "accepted" || status == "answered"
+            if !pending.isDecision && status == "accepted" { clearDraft() }
+            if mode == .home && pending.isDecision && confirmed { decided = pending.target }
+            notice = confirmed ? "" : "Check the previous request on the Mac before trying again."
+        default:
+            break
+        }
+    }
+
     func refresh(using phone: Phone, mode: SessionMode,
                  permitted: (@MainActor @Sendable () -> Bool)?) async throws {
         let result = try await phone.send(Request(action: "read"), permitted: permitted)
@@ -104,12 +136,13 @@ struct PendingWrite {
             }
             if let requestedSession {
                 guard id.utf8.elementsEqual(requestedSession.utf8) else { throw PilotError.missingResponse }
-            } else if page?.session != id || page?.folder != result.folder {
-                draft = ""
+            } else if let previous = page?.session, !previous.utf8.elementsEqual(id.utf8) {
+                clearDraft()
             }
         }
-        if let pending, !pending.matches(result, mode: mode) {
+        if let pending, !pending.pins(result) {
             self.pending = nil
+            thread.replyOutcomeUnknown = false
             notice = "The session changed. The previous request’s outcome is unknown."
         }
         if decided != WriteTarget(result) { decided = nil }
@@ -203,7 +236,7 @@ struct Conversation: View {
     private func transcript(_ page: ResultPage, target: WriteTarget) -> some View {
         let messages = page.messages ?? []
         let focus: ScrollFocus = page.command == nil
-            ? .transcript(count: messages.count, last: messages.last.map { Data($0.utf8) })
+            ? .transcript(count: messages.count, last: (page.lastMessage ?? messages.last).map { Data($0.utf8) })
             : .approval(target)
 
         return GeometryReader { viewport in
@@ -231,7 +264,7 @@ struct Conversation: View {
                             ForEach(Array(messages.enumerated()), id: \.offset) { index, message in
                                 let isUser = mode.isLive
                                     ? page.roles?[index] == "user" : index.isMultiple(of: 2)
-                                messageRow(message, isUser: isUser)
+                                messageRow(message, detail: page.detail(at: index), isUser: isUser)
                             }
                         }
                         Color.clear.frame(height: 1)
@@ -322,16 +355,16 @@ struct Conversation: View {
         .frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder private func messageRow(_ message: String, isUser: Bool) -> some View {
+    @ViewBuilder private func messageRow(_ message: String, detail: MessageDetail?, isUser: Bool) -> some View {
         if isUser {
             HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 36)
-                Text(verbatim: message)
-                    .textSelection(.enabled)
+                TranscriptContent(message: message, detail: detail)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 17))
-                    .accessibilityLabel(Text("You. ") + Text(verbatim: message))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("You")
             }
         } else {
             VStack(alignment: .leading, spacing: 2) {
@@ -344,11 +377,8 @@ struct Conversation: View {
                     CopyMessageButton(message: message)
                         .id(Data(message.utf8))
                 }
-                Text(styledTranscript(message))
-                    .font(.body)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                TranscriptContent(message: message, detail: detail)
+                    .id(Data(message.utf8))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -379,32 +409,6 @@ struct Conversation: View {
                 copyEvent = nil
             }
         }
-    }
-
-    private func styledTranscript(_ message: String) -> AttributedString {
-        // Style literal text, retaining delimiters and every URL without creating links.
-        var result = AttributedString()
-        var insideFence = false
-        for (index, line) in message.components(separatedBy: "\n").enumerated() {
-            if index > 0 { result += AttributedString("\n") }
-            let fence = line.trimmingCharacters(in: .whitespaces).hasPrefix("```")
-            var paragraph = AttributedString(line)
-            if fence || insideFence {
-                paragraph.font = .system(.callout, design: .monospaced)
-                paragraph.foregroundColor = fence ? .secondary : accent
-            } else if line.hasPrefix("# ") || line.hasPrefix("## ") || line.hasPrefix("### ") {
-                paragraph.font = .headline
-            } else {
-                for code in line.matches(of: #/`[^`]+`/#) {
-                    let start = AttributedString.Index(code.range.lowerBound, within: paragraph)
-                    let end = AttributedString.Index(code.range.upperBound, within: paragraph)
-                    if let start, let end { paragraph[start..<end].font = .system(.body, design: .monospaced) }
-                }
-            }
-            result += paragraph
-            if fence { insideFence.toggle() }
-        }
-        return result
     }
 
     private func dock(_ page: ResultPage, target: WriteTarget) -> some View {
@@ -440,7 +444,16 @@ struct Conversation: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                dockAction(pending.retryLabel) { submit("retry", pending.target) }
+                if mode.isLive {
+                    dockAction("Check delivery") { submit("check", nil) }
+                }
+                if session.thread.replyOutcomeUnknown {
+                    dockAction("I checked the Mac. Edit draft") { submit("edit", pending.target) }
+                } else if pending.matches(page, mode: mode) {
+                    dockAction(pending.retryLabel) { submit("retry", pending.target) }
+                } else if pending.request.images != nil && page.attachments != true {
+                    dockAction("Edit draft") { submit("edit", pending.target) }
+                }
             } else if showsComposer {
                 composer(page, target: target)
             }
@@ -468,38 +481,50 @@ struct Conversation: View {
 
     private func composer(_ page: ResultPage, target: WriteTarget) -> some View {
         let blocked = mode.isLive && page.blocked != nil
-        let canSend = !controlsDisabled && !blocked &&
-            !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = !controlsDisabled && !blocked && session.composer.canSend &&
+            (page.attachments == true || session.composer.items.isEmpty)
         let prompt = dynamicTypeSize.isAccessibilitySize ? "Message" :
             (mode.isLive ? "Message the session" : "Message the test agent")
         let maximumLines = dynamicTypeSize.isAccessibilitySize ? (composing ? 2 : 3) : 5
 
-        return HStack(alignment: .bottom, spacing: 8) {
-            TextField(prompt, text: $session.draft, axis: .vertical)
-                .font(.body)
-                .lineLimit(1...maximumLines)
-                .textFieldStyle(.plain)
-                .focused($composing)
-                .disabled(session.busy)
-                .padding(.leading, 12)
-                .padding(.vertical, 11)
-                .frame(minHeight: 44)
-                .accessibilityLabel("Message")
-            Button {
-                composing = false
-                submit("reply", target)
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(canSend ? canvas : .secondary)
-                    .frame(width: 34, height: 34)
-                    .background(canSend ? accent : surface, in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(prompt, text: $session.draft, axis: .vertical)
+                    .font(.body)
+                    .lineLimit(1...maximumLines)
+                    .textFieldStyle(.plain)
+                    .focused($composing)
+                    .disabled(session.busy)
+                    .padding(.leading, 12)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Message")
+                Button {
+                    composing = false
+                    submit("reply", target)
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(canSend ? canvas : .secondary)
+                        .frame(width: 34, height: 34)
+                        .background(canSend ? accent : surface, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send message")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("Send message")
+            if page.attachments == true || !session.composer.items.isEmpty {
+                AttachmentComposer(draft: session.composer, disabled: controlsDisabled, canAttach: page.attachments == true)
+                    .id(ObjectIdentifier(session.composer))
+                    .padding(.horizontal, 12)
+            }
+            if let warning = page.attachments != true && !session.composer.items.isEmpty
+                ? "Update Orbit on your Mac to send attachments." : session.composer.textWarning {
+                Text(verbatim: warning).font(.footnote).foregroundStyle(.orange)
+                    .padding(.horizontal, 12).padding(.bottom, 6)
+            }
         }
         .padding(4)
         .background(surface, in: RoundedRectangle(cornerRadius: 21))
@@ -550,7 +575,7 @@ struct Conversation: View {
             if let page = session.page {
                 let target = WriteTarget(page)
                 let focus: ScrollFocus = page.command == nil
-                    ? .latest(session: page.session, messageCount: page.messages?.count ?? 0, last: page.messages?.last)
+                    ? .latest(session: page.session, messageCount: page.messages?.count ?? 0, last: page.lastMessage ?? page.messages?.last)
                     : .approval(target)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: page.title ?? "Session").font(.title2.bold()).lineLimit(2)
@@ -600,7 +625,14 @@ struct Conversation: View {
                     Button("Refresh session") { submit("refresh", nil) }.disabled(controlsDisabled)
                 } else if let pending = session.pending {
                     if !pending.isDecision {
-                        Button(pending.retryLabel) { submit("retry", pending.target) }.disabled(controlsDisabled)
+                        if mode.isLive {
+                            Button("Check delivery") { submit("check", nil) }.disabled(controlsDisabled)
+                        }
+                        if session.thread.replyOutcomeUnknown {
+                            Button("I checked the Mac. Edit draft") { submit("edit", pending.target) }.disabled(controlsDisabled)
+                        } else if pending.matches(page, mode: mode) {
+                            Button(pending.retryLabel) { submit("retry", pending.target) }.disabled(controlsDisabled)
+                        }
                     }
                 } else if page.command == nil {
                     HStack {
@@ -626,7 +658,7 @@ struct Conversation: View {
     private func messages(_ page: ResultPage) -> some View {
         ForEach(Array((page.messages ?? []).enumerated()), id: \.offset) { index, message in
             let user = mode.isLive ? page.roles?[index] == "user" : index.isMultiple(of: 2)
-            Text(verbatim: message).padding(12)
+            TranscriptContent(message: message, detail: page.detail(at: index)).padding(12)
                 .background(user ? Color(red: 0.09, green: 0.23, blue: 0.34) : Color(white: 0.16),
                             in: RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)

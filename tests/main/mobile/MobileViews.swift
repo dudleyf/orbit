@@ -385,9 +385,8 @@ private struct StartComposer: View {
 
     private var locked: Bool { device.navigating || device.pendingStart != nil }
     private var warning: String? {
-        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if draft.text.utf16.count > 1000 { return "Shorten your message to 1,000 characters." }
-        if text.hasPrefix("/") || text.hasPrefix("!") { return "Use your Mac for commands starting with / or !." }
+        if let warning = draft.message.textWarning { return warning }
+        if !draft.message.items.isEmpty && !draft.choices.attachments { return "Update Orbit on your Mac to send attachments." }
         if !draft.hasApprovedSelection { return "Review the project, model and effort before starting." }
         return nil
     }
@@ -400,7 +399,7 @@ private struct StartComposer: View {
                 Label("Home", systemImage: "chevron.left").frame(minHeight: 44)
             }.disabled(device.navigating || !device.canLeaveComposer)
             Spacer()
-            if !editing && !draft.text.isEmpty && !locked {
+            if !editing && draft.message.hasContent && !locked {
                 Button("Discard draft", systemImage: "trash", role: .destructive) { discarding = true }
                     .labelStyle(.iconOnly).frame(width: 44, height: 44)
                     .confirmationDialog("Discard this draft?", isPresented: $discarding, titleVisibility: .visible) {
@@ -415,13 +414,17 @@ private struct StartComposer: View {
             VStack(alignment: .leading, spacing: editing ? 12 : 18) {
                 Text("New session").font(editing ? .title2.bold() : .largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
-                    TextField("What would you like to work on?", text: $draft.text, axis: .vertical)
+                    TextField("What would you like to work on?", text: Binding(get: { draft.message.text }, set: { draft.message.text = $0 }), axis: .vertical)
                         .focused($editing).lineLimit(3...10).padding(16)
                         .accessibilityLabel("Message")
-                    if draft.text.utf16.count >= 850 {
-                        Text("\(draft.text.utf16.count) / 1,000").font(.caption.monospacedDigit())
+                    if draft.message.text.utf16.count >= 850 {
+                        Text("\(draft.message.text.utf16.count) / 1,000").font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.horizontal).padding(.bottom, 8)
+                    }
+                    if draft.choices.attachments || !draft.message.items.isEmpty {
+                        AttachmentComposer(draft: draft.message, disabled: locked, canAttach: draft.choices.attachments)
+                            .padding(.horizontal, 16)
                     }
                     Divider()
                     Button {
@@ -529,7 +532,7 @@ private struct StartComposer: View {
             }
         } else {
             startButton("Start session", retryID: nil)
-                .disabled(warning != nil || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(warning != nil || !draft.message.canSend)
         }
     }
 

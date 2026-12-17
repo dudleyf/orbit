@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFile } from 'node:fs/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { makeGroup, setPinned } from '../../../src/main/store/board'
@@ -36,27 +37,42 @@ async function setup(provider: CliProvider = 'claude') {
 
 it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s card across reconnects', async provider => {
   const h = await setup(provider)
-  const created = await h.send(h.start)
+  const bytes = Buffer.alloc(24_000, 42)
+  const file = { mediaType: 'text/plain', name: 'input.txt', data: bytes.toString('base64') }
+  const initial = { ...h.start, text: '', images: [file] }
+  const created = await h.send(initial)
   expect(created).toMatchObject({ status: 'accepted', session: expect.any(String) })
   const again = h.connect()
-  expect(await again('phone', h.start)).toEqual(created)
+  expect(await again('phone', initial)).toEqual(created)
   expect(await again('phone', { action: 'receipt', id: 'first' })).toEqual(created)
-  expect(await h.send({ ...h.start, text: 'different' })).toEqual({ status: 'conflict' })
+  expect(await h.send({ ...initial, images: [{ ...file, data: 'Zm9v' }] })).toEqual({ status: 'conflict' })
   if (!('session' in created) || typeof created.session !== 'string') throw new Error('Missing card')
   const { session } = created
   const agent = provider === 'claude' ? h.agent : h[provider]
-  const id = agent.callsOf('start').at(-1)!.cfg.runId
+  const first = agent.callsOf('start').at(-1)!
+  const id = first.cfg.runId
+  expect(first.firstMessage).toBe('')
+  const stored = first.images![0]!
+  expect(stored).toMatchObject({ mediaType: 'text/plain', name: 'input.txt' })
+  expect(await readFile(stored.path)).toEqual(bytes)
   expect(listBoardRuns(h.deps.db)).toHaveLength(2)
   expect(getRun(h.deps.db, id)).toMatchObject({ provider, folder: h.root, permissionProfile: 'auto' })
   expect((await h.board()).cards.map(c => c.session)).toContain(session)
   const read = { action: 'read', session }
-  expect(await h.send(read)).toMatchObject({ status: 'ok', session, messages: [h.start.text] })
-  const reply = { action: 'reply', text: 'one more', session, id: 'second' }
+  const page = await h.send(read)
+  expect(page).toMatchObject({ status: 'ok', session, attachments: true, messages: [''],
+    details: [{ files: ['input.txt'], images: 0 }] })
+  expect(JSON.stringify(page)).not.toContain(stored.path)
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/q0cAAAAASUVORK5CYII='
+  const reply = { action: 'reply', text: 'one more', session, id: 'second', images: [{ mediaType: 'image/png', data: png }] }
   expect(await h.send(reply)).toEqual({ status: 'busy' })
   agent.emit(id, { type: 'turn.completed' })
   expect(await h.send(reply)).toEqual({ status: 'accepted' })
   expect(await again('phone', reply)).toEqual({ status: 'accepted' })
   expect(agent.callsOf('send')).toHaveLength(1)
+  const sent = agent.callsOf('send')[0]!
+  expect(sent).toMatchObject({ runId: id, text: 'one more', images: [{ mediaType: 'image/png' }] })
+  expect(await readFile(sent.images![0]!.path, 'base64')).toBe(png)
   expect(await h.send({ action: 'receipt', session: h.page.cards[0]!.session, id: 'second' })).toEqual({ status: 'missing' })
   agent.emit(id, { type: 'request.opened', providerRequestId: 'q', kind: 'approval', prompt: {} })
   expect(await h.send(read)).toMatchObject({ blocked: 'Review this request on your Mac.' })

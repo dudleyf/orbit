@@ -8,6 +8,8 @@ Home shows active and recent single-folder Auto sessions started in Orbit with C
 
 Search the current Home page by title, project, group or status. Tap a section heading to collapse it. Pull down to refresh. From a conversation, tap **Latest** to catch up after scrolling back. Returning Home keeps your draft. Use **Resume draft** to reopen a new session draft or the trash button to discard it.
 
+In a reply or new session, tap **Attach** to choose Photos (including screenshots) or Files. The paste control accepts images and file URLs supplied by iOS. Use the remove button on a preview to take it out of the draft. You can send attachments on their own. A message can carry up to 10 attachments and 10 MB total, with up to 5 MB per inline image. Both the iPhone app and Mac gateway need the attachment-capable build.
+
 If delivery is uncertain, check the Mac before sending again. Pending request IDs and drafts on the phone last while the app remains open. The Mac keeps receipts across restarts. The phone authenticates after backgrounding and before a decision.
 
 A saved test pairing offers **Scan QR code** on launch. Scan a live code from Orbit and confirm on the Mac to replace the test connection. Canceling the scan or entering an invalid code keeps the test pairing. If the first read is interrupted after approval, **Finish pairing** retries the saved candidate after unlocking. The **Test session** menu lets you reconnect to a running trial or forget it.

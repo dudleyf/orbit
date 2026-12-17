@@ -93,7 +93,7 @@ struct Credential: Codable {
 
 @MainActor @Observable final class StartDraft {
     private(set) var choices: HomePage
-    var text = ""
+    let message = MobileDraft()
     var project: String?
     private(set) var model: String?
     var effort: String?
@@ -163,7 +163,7 @@ struct Credential: Codable {
     var canRetryStart: Bool {
         guard startDelivery == .missing, let pendingStart, let home, let startDraft,
               let revision = pendingStart.revision, revision.utf8.elementsEqual(home.revision.utf8),
-              startDraft.hasApprovedSelection else { return false }
+              startDraft.hasApprovedSelection, pendingStart.images == nil || home.attachments else { return false }
         return pendingStart.project == startDraft.project && pendingStart.model == startDraft.model &&
             pendingStart.effort == startDraft.effort
     }
@@ -463,15 +463,7 @@ struct Credential: Codable {
         guard mode.isLive, let pending = session.pending else { return }
         let request = Request(action: "receipt", id: pending.request.id, session: pending.request.session)
         let receipt = try await send(request, via: phone)
-        if ["accepted", "answered", "stale", "unknown"].contains(receipt.status) {
-            session.pending = nil
-            if !pending.isDecision && receipt.status == "accepted" { session.draft = "" }
-            if mode == .home && pending.isDecision && ["accepted", "answered"].contains(receipt.status) {
-                session.decided = pending.target
-            }
-            session.notice = ["accepted", "answered"].contains(receipt.status)
-                ? "" : "Check the previous request on the Mac before trying again."
-        }
+        session.applyReceipt(receipt.status, mode: mode)
     }
 
     func reconnect() async {
@@ -604,12 +596,12 @@ struct Credential: Codable {
         startNotice = ""
     }
 
-    var hasStartDraft: Bool { startDraft?.text.isEmpty == false }
+    var hasStartDraft: Bool { startDraft?.message.hasContent == true }
 
     func draftStatus(for card: HomeCard) -> String? {
         guard let state = threadStates[card.id] else { return nil }
         if state.pending != nil { return "Check delivery" }
-        return state.draft.isEmpty ? nil : "Draft"
+        return state.composer.hasContent ? "Draft" : nil
     }
 
     var canCompose: Bool {
@@ -630,9 +622,9 @@ struct Credential: Codable {
             guard previous == nil, let home, home.revision.utf8.elementsEqual(revision.utf8),
                   draft.hasApprovedSelection, let project = draft.selectedProject, let model = draft.selectedModel,
                   let effort = draft.effort,
-                  !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            request = Request(action: "start", id: UUID().uuidString, text: draft.text,
-                              project: project.id, model: model.id, effort: effort, revision: revision)
+                  draft.message.canSend, draft.message.items.isEmpty || home.attachments else { return }
+            request = Request(action: "start", id: UUID().uuidString, text: draft.message.text,
+                              project: project.id, model: model.id, effort: effort, revision: revision, images: draft.message.images)
         }
         session.busy = true
         defer { session.busy = false }
@@ -669,7 +661,7 @@ struct Credential: Codable {
             return
         }
         switch result.status {
-        case "invalid": startNotice = "Enter up to 1,000 characters of plain text. Commands require the Mac."
+        case "invalid": startNotice = "The Mac rejected the message or its attachments."
         case "failed": startNotice = "The Mac couldn’t start the session."
         case "stale": startNotice = "The Mac’s options changed. Review them before starting again."
         case "denied": startNotice = "The Mac denied this request."
@@ -763,23 +755,35 @@ struct Credential: Codable {
         }
 
         let previous = session.pending
+        if action == "check", mode.isLive, previous?.isDecision == false {
+            do {
+                try await checkThreadReceipt(via: phone)
+                await refreshAfterReceipt(phone, notice: session.notice)
+            } catch {
+                connectionLost(phone)
+            }
+            return
+        }
+        if action == "edit", let previous, !previous.isDecision, previous.target == shown,
+           session.thread.replyOutcomeUnknown || (page.attachments != true && previous.request.images != nil) {
+            session.pending = nil
+            session.thread.replyOutcomeUnknown = false
+            return
+        }
         let write: PendingWrite
         if action == "retry" {
-            guard let previous, previous.target == shown else { return }
+            guard let previous, previous.target == shown, !session.thread.replyOutcomeUnknown else { return }
             write = previous
         } else {
             guard previous == nil, !session.refreshNeeded,
                   ["reply", "allow", "deny"].contains(action), WriteTarget(page) == shown else { return }
-            let text = action == "reply" ? session.draft : nil
-            if let text {
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                guard text.utf16.count <= 1000 else {
-                    session.notice = "Please shorten this reply to 1,000 characters."
-                    return
-                }
+            let draft = action == "reply" ? session.composer : nil
+            if let draft {
+                guard draft.canSend, draft.items.isEmpty || page.attachments == true else { return }
             }
             write = PendingWrite(request: Request(action: action, id: UUID().uuidString,
-                                                  session: page.session, text: text, generation: page.generation),
+                                                  session: page.session, text: draft?.text, generation: page.generation,
+                                                  images: draft?.images),
                                  target: WriteTarget(page))
         }
         guard write.matches(page, mode: mode),
@@ -839,12 +843,16 @@ struct Credential: Codable {
         let notice: String
         switch receipt.status {
         case "accepted", "answered":
-            if write.request.action == "reply" { session.draft = "" }
+            if write.request.action == "reply" { session.clearDraft() }
             if mode.isLive && write.isDecision { session.decided = write.target }
             notice = ""
         case "unknown", "conflict":
-            if !write.isDecision { session.draft = "" }
             notice = "Delivery is uncertain. Check the session on your Mac before sending again."
+            if !write.isDecision {
+                session.thread.replyOutcomeUnknown = true
+                session.notice = notice
+                return
+            }
         case "invalid": notice = "The Mac rejected this request."
         case "stale":
             if mode.isLive && write.isDecision { session.decided = write.target }

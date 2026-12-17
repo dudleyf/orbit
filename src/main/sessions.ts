@@ -25,7 +25,7 @@ import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
-import { acceptMessage, discardAttachments, isRecorded, savedBytes, savedIds, sendOrDiscard } from './attachments'
+import { acceptMessage, discardAttachments, isRecorded, markRecorded, savedBytes, savedIds, sendOrDiscard } from './attachments'
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
@@ -366,7 +366,7 @@ export async function startSession(
       if (scratch && !created) rmSync(scratch, { recursive: true, force: true })
       throw err
     }
-  })
+  }, isRecorded)
 }
 
 // Append the interview instructions only on the first turn. The provider transcripts hide Orbit context.
@@ -871,7 +871,8 @@ export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMes
       type: 'delivery.uncertain', text: message.text, messageSeq: err.messageSeq,
       ...(beforeDelivery?.requiresFreshInputs ? { resend: 'none' } : {}),
     })
-    throw new HeldElsewhereError()
+    const held = new HeldElsewhereError()
+    throw err.messageSeq !== undefined || isRecorded(err) ? markRecorded(held) : held
   }
 }
 

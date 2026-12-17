@@ -45,7 +45,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
     if (action === 'reconnect' && state === 'offline') return host.start()
     if (action === 'pair' && state === 'off') {
       const detail = [
-        'This phone can read and reply to current and future single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It can answer supported one-time Claude requests.',
+        'This phone can read and reply to current and future single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It can send attachments with messages and answer supported one-time Claude requests.',
         'It can also start Auto sessions in those projects or Scratch. Agents may run commands without asking.',
         network,
       ].join('\n\n')
@@ -85,7 +85,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
       const title = mobileTitle(run)
       items.push({ label: title.replace(/\s+/g, ' '), click: async () => {
         const detail = [title, target.folder,
-          'The phone can read recent messages, send replies and answer one-time Bash requests. Claude can act with this session’s current permissions.',
+          'The phone can read recent messages, send replies with attachments and answer one-time Bash requests. Claude can act with this session’s current permissions.',
           network,
         ].join('\n\n')
         if (await confirm(shown, 'Pair an iPhone with this Claude session?', detail, 'Show QR code')) host.start(target)

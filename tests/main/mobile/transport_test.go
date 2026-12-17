@@ -1,16 +1,16 @@
 // The test parent owns stdin and stdout. Only Tailcat's authenticated peer
 // identity and a bounded request cross into the Orbit fixture.
-package mobile
+package main
 
 import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/netip"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,9 +21,30 @@ import (
 	"tailscale.com/types/logger"
 )
 
+func TestRequestLimits(t *testing.T) {
+	upload := `{"action":"reply","images":[{"data":"` + strings.Repeat("A", 40*1024) + `"}]}`
+	for _, c := range []struct {
+		name, frame     string
+		paired, allowed bool
+	}{
+		{"small read", `{"action":"read"}`, false, true},
+		{"paired upload", upload, true, true},
+		{"bootstrap upload", upload, false, false},
+		{"large read", strings.Replace(upload, "reply", "read", 1), true, false},
+		{"oversized upload", upload + strings.Repeat(" ", pairedRequestLimit), true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := readRequest(strings.NewReader(c.frame), c.paired); (got != nil) != c.allowed {
+				t.Fatal("unexpected request admission")
+			}
+		})
+	}
+}
+
 func TestGateway(t *testing.T) {
 	s := &tailcat.Server{Region: region(t), Logf: logger.Discard}
-	if peer := os.Getenv("PILOT_PEER"); peer != "" {
+	peer := os.Getenv("PILOT_PEER")
+	if peer != "" {
 		s.AllowClient = func(k key.NodePublic) bool { return k.String() == peer }
 	}
 	ln, err := s.Listen(t.Context(), "tcp", ":8642")
@@ -55,7 +76,7 @@ func TestGateway(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stop, err := exchange(s, c, input, out)
+		stop, err := exchangeFixture(s, c, input, out, peer != "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +86,7 @@ func TestGateway(t *testing.T) {
 	}
 }
 
-func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Encoder) (bool, error) {
+func exchangeFixture(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Encoder, paired bool) (bool, error) {
 	defer c.Close()
 	peer, ok := s.PeerKey(c.RemoteAddr())
 	if !ok {
@@ -74,8 +95,8 @@ func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Enco
 	if err := c.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		return false, err
 	}
-	data, err := io.ReadAll(io.LimitReader(c, 8193))
-	if err != nil || len(data) > 8192 || !json.Valid(data) {
+	data := readRequest(c, paired)
+	if data == nil {
 		return false, nil
 	}
 	if err := out.Encode(struct {

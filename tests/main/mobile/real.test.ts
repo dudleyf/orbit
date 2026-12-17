@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { readFile, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -63,9 +65,106 @@ it('rejects stale and unsupported approvals and never repeats a decision', async
 it('rechecks access immediately before delivery and keeps uncertain writes reserved', async () => {
   const h = await fixture()
   h.agent.beforeResume = async () => h.revoke()
-  expect((await h.send(h.reply)).status).toBe('denied')
+  const images = [{ mediaType: 'text/plain', name: 'keep.txt', data: 'dGVzdA==' }]
+  expect((await h.send({ ...h.reply, images })).status).toBe('denied')
   expect(h.agent.callsOf('send')).toHaveLength(0)
+  // The message was recorded before resume. Its saved attachment still belongs to that record.
+  expect(await readdir(join(h.root, 'attachments'))).toHaveLength(1)
   expect(h.deps.db.prepare('SELECT status FROM mobile_receipts').get()?.status).toBe('unknown')
+})
+
+it('validates mobile uploads before reserving a receipt or reading any Mac file', async () => {
+  const h = await fixture()
+  const file = { mediaType: 'text/plain', name: '/phone/folder/report.txt', data: 'dGVzdA==' }
+  for (const images of [
+    [{ mediaType: 'text/plain', path: '/private/host.txt' }],
+    [{ ...file, path: '/private/host.txt' }],
+    [{ ...file, data: 'bad!!' }],
+    [{ ...file, mediaType: 'image/png', data: '' }],
+    [{ ...file, mediaType: 'application/pdf' }],
+    [{ mediaType: 'image/png', data: Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64') }],
+    [file, { ...file, data: Buffer.alloc(10 * 1024 * 1024).toString('base64') }],
+    Array.from({ length: 11 }, () => file),
+  ]) {
+    expect(await h.send({ ...h.reply, images })).toEqual({ status: 'invalid' })
+  }
+  expect(await h.handle('elsewhere', { ...h.reply, images: [file] })).toEqual({ status: 'denied' })
+  expect(await h.send({ ...h.reply, text: '/command', images: [file] })).toEqual({ status: 'invalid' })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  await expect(readdir(join(h.root, 'attachments'))).rejects.toHaveProperty('code', 'ENOENT')
+  const request = { ...h.reply, text: '', images: [file] }
+  expect(await h.send(request)).toEqual({ status: 'accepted' })
+  expect(await h.open()('peer', request)).toEqual({ status: 'accepted' })
+  const [send] = h.agent.callsOf('send')
+  expect(send?.images).toMatchObject([{ name: 'report.txt', mediaType: 'text/plain' }])
+  expect(await readFile(send!.images![0]!.path, 'utf8')).toBe('test')
+  expect(h.agent.callsOf('send')).toHaveLength(1)
+  h.agent.emit(h.session, { type: 'turn.completed' })
+  const first = await h.send({ action: 'read' })
+  expect(first).toMatchObject({ lastMessage: expect.any(String) })
+  expect(await h.send({ ...request, id: 'two' })).toEqual({ status: 'accepted' })
+  const second = await h.send({ action: 'read' })
+  expect(second).toMatchObject({ lastMessage: expect.any(String), messages: [expect.any(String), expect.any(String), '', ''] })
+  expect(second).not.toMatchObject({ lastMessage: 'lastMessage' in first ? first.lastMessage : undefined })
+})
+
+it('bounds assistant formatting in snapshots while leaving the original text available to copy', async () => {
+  const h = await fixture()
+  const rich = '# Heading\n\n3. Outer\n   - **nested**\n\n> Quote\n\n| Col | Value |\n| --- | :---: |\n| a | `b` |\n\n```ts\nx()\n```\n\n<script>alert(1)</script> [Web](https://example.test)'
+  h.agent.emit(h.session, { type: 'message', role: 'assistant', text: rich, final: true })
+  const page = await h.send({ action: 'read' })
+  expect(page).toMatchObject({ messages: [expect.any(String), expect.any(String), rich],
+    details: [null, expect.any(Object), { markdown: [
+      { t: 'h', level: 1 }, { t: 'list', start: 3, items: [[{ t: 'p' }, { t: 'list' }]] }, { t: 'quote' },
+      { t: 'table', align: [null, 'center'] }, { t: 'code', lang: 'ts', v: 'x()' },
+      { t: 'p', c: [{ t: 'text', v: '<script>alert(1)</script> ' }, { t: 'link', href: 'https://example.test' }] },
+    ] }] })
+  const wideTable = 'a|'.repeat(300) + '\n' + '-|'.repeat(300) + ('\nx|').repeat(500)
+  h.agent.emit(h.session, { type: 'message', role: 'assistant', text: wideTable, final: true })
+  expect(await h.send({ action: 'read' })).toMatchObject({
+    messages: [expect.any(String), expect.any(String), rich, wideTable],
+    details: [null, expect.any(Object), expect.any(Object), null],
+  })
+  for (let i = 0; i < 12; i++) {
+    h.agent.emit(h.session, { type: 'message', role: 'assistant', text: '**a** '.repeat(1_000) + i, final: true })
+  }
+  const bounded = await h.send({ action: 'read' })
+  expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThan(64_000)
+  if (!('messages' in bounded && 'roles' in bounded && 'details' in bounded) ||
+      !Array.isArray(bounded.messages) || !Array.isArray(bounded.roles) || !Array.isArray(bounded.details)) throw new Error('Missing thread')
+  expect(bounded.messages).toHaveLength(bounded.roles.length)
+  expect(bounded.messages).toHaveLength(bounded.details.length)
+})
+
+it('keeps the newest text and aligns the cut to a Markdown block outside a fence', async () => {
+  const h = await fixture()
+  const conclusion = '# Conclusion\n\n' + 'Result '.repeat(810) + 'Done.'
+  const text = 'Opening\n\n```ts\n' + 'x'.repeat(8_000) + '\n\ninside code\n```\n\n' + conclusion
+  h.agent.emit(h.session, { type: 'message', role: 'assistant', text, final: true })
+  expect(await h.send({ action: 'read' })).toMatchObject({
+    messages: [expect.any(String), expect.any(String), '…\n\n' + conclusion],
+    details: [null, expect.any(Object), { markdown: [{ t: 'p' }, { t: 'h', level: 1 }, { t: 'p' }] }],
+  })
+})
+
+it('keeps the conclusion formatted when the excerpt starts in a long code block', async () => {
+  const h = await fixture()
+  const text = '~~~ts\n' + 'code line\n'.repeat(800) + '~~~\n\n## Result\n\nDone.'
+  h.agent.emit(h.session, { type: 'message', role: 'assistant', text, final: true })
+  expect(await h.send({ action: 'read' })).toMatchObject({
+    messages: [expect.any(String), expect.any(String), expect.stringMatching(/## Result\n\nDone\.$/)],
+    details: [null, expect.any(Object), { markdown: [{ t: 'p' }, { t: 'code' }, { t: 'h', level: 2 }, { t: 'p' }] }],
+  })
+})
+
+it('does not split a grapheme when there is no nearby Markdown boundary', async () => {
+  const h = await fixture()
+  const tail = 'x'.repeat(5_992) + 'END'
+  const text = 'old'.repeat(50) + '👩🏽‍💻' + tail
+  h.agent.emit(h.session, { type: 'message', role: 'assistant', text, final: true })
+  expect(await h.send({ action: 'read' })).toMatchObject({
+    messages: [expect.any(String), expect.any(String), '…\n\n' + tail],
+  })
 })
 
 function pipe() {

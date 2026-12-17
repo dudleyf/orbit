@@ -3,11 +3,13 @@ import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
 import { isObserved } from '../../shared/outside'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
+import { isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
 import { heldElsewhere, sendInOrbit, type SessionsDeps } from '../sessions'
 import { stmt } from '../store/db'
 import { getRun, listOpenPendingForRun, openDelivery } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
+import { attachmentHashInput, messageDetail, messageExcerpt, mobileAttachmentSupport, mobileMessage, type MessageDetail } from './message'
 
 export interface Target {
   id: string
@@ -58,33 +60,38 @@ function approval({ db, claude }: MobileDeps, run: Run) {
   return { id: pending.id, generation: live.generation, command, path }
 }
 
-function snapshot(db: DatabaseSync, run: Run, ask: ReturnType<typeof approval>, busy: boolean) {
+function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean) {
   const messages: string[] = []
   const roles: string[] = []
+  const details: (MessageDetail | null)[] = []
   const page = {
-    status: 'ok', session: run.id, title: mobileTitle(run), messages, roles,
+    status: 'ok' as const, session, title: mobileTitle(run), messages, roles, details,
+    lastMessage: null as string | null, ...mobileAttachmentSupport,
     folder: ask?.path ? run.folder + '\nRequested path: ' + ask.path : run.folder,
     ...(ask ? { command: ask.command, generation: ask.generation }
       : ask === undefined ? { blocked: 'Review this request on your Mac.' }
       : busy ? { blocked: 'Waiting for the Mac to finish.' } : {}),
   }
-  let remaining = 64_000 - Buffer.byteLength(JSON.stringify(page))
-  if (remaining < 0) return { status: 'denied' }
-  const rows = stmt(db, `SELECT payload FROM events WHERE run_id = ? AND type = 'message' ORDER BY seq DESC LIMIT 12`)
+  // Leave room for the latest SQLite sequence number once a message fits.
+  let remaining = 64_000 - Buffer.byteLength(JSON.stringify(page)) - 24
+  if (remaining < 0) return { status: 'denied' as const }
+  const rows = stmt(db, `SELECT seq, payload FROM events WHERE run_id = ? AND type = 'message' ORDER BY seq DESC LIMIT 12`)
   for (const row of rows.iterate(run.id)) {
-    const { role, text } = JSON.parse(String(row.payload))
-    if ((role !== 'user' && role !== 'assistant') || typeof text !== 'string' || !text) continue
-    const message = text.length > 6000 ? '…' + text.slice(-6000) : text
-    remaining -= Buffer.byteLength(JSON.stringify(message)) + 24
-    if (remaining < 0) break
+    const { role, text, images } = JSON.parse(String(row.payload))
+    if ((role !== 'user' && role !== 'assistant') || typeof text !== 'string' || (!text && !images?.length)) continue
+    const { message, markdown } = messageExcerpt(text, role === 'assistant')
+    const baseBytes = Buffer.byteLength(JSON.stringify(message)) + 24
+    if (remaining < baseBytes) break
+    const detail = messageDetail(role, markdown, images)
+    const detailBytes = detail ? Buffer.byteLength(JSON.stringify(detail)) : 0
+    const fits = detailBytes <= Math.min(12_000, remaining - baseBytes)
+    remaining -= baseBytes + (fits ? detailBytes : 0)
+    page.lastMessage ??= String(row.seq)
     messages.unshift(message)
     roles.unshift(role)
+    details.unshift(fits ? detail : null)
   }
   return page
-}
-
-export function validMessage(text: unknown): text is string {
-  return typeof text === 'string' && text.length <= 1000 && !!text.trim() && !/^[!/]/.test(text.trimStart()) && !text.includes('\0')
 }
 
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
@@ -101,18 +108,17 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const busy = run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || !!openDelivery(db, run.id)
     const ask = approval(deps, run)
     const session = card ?? run.id
-    if (action === 'read') {
-      const page = snapshot(db, run, ask, busy)
-      return page.status === 'ok' ? { ...page, session } : page
-    }
+    if (action === 'read') return snapshot(db, run, session, ask, busy)
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation
-    const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation])).digest('hex')
     const prior = stmt(db, 'SELECT hash, status FROM mobile_receipts WHERE id = ?').get(id)
     if (action === 'receipt') return { status: prior ? String(prior.status) : 'missing' }
+    const message = action === 'reply' ? mobileMessage(text, raw.images) : undefined
+    if (action === 'reply' && !message) return { status: 'invalid' }
+    const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation,
+      ...(message ? attachmentHashInput(message.images) : [])])).digest('hex')
     if (prior) return { status: prior.hash === hash ? String(prior.status) : 'conflict' }
-    if (action === 'reply') {
-      if (!validMessage(text)) return { status: 'invalid' }
+    if (message) {
       if (ask !== null || busy) return { status: 'busy' }
     } else if (action === 'allow' || action === 'deny') {
       if (!ask || ask.generation !== generation) return { status: 'stale' }
@@ -120,11 +126,15 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     stmt(db, "INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,'unknown')").run(id, hash)
     let status = 'unknown'
     try {
-      if (action === 'reply') {
+      if (message) {
         const guard = Object.assign(() => {
           if (!current() || listOpenPendingForRun(db, run.id).length) throw new Error('Mobile session unavailable')
         }, { existingSessionOnly: true })
-        await sendInOrbit(deps, run, { text: text as string, images: [] }, guard)
+        const stored = { text: message.text, images: await saveAttachments(message.images) }
+        await sendOrDiscard(stored, () => {
+          guard()
+          return sendInOrbit(deps, run, stored, guard)
+        }, isRecorded)
         status = 'accepted'
       } else if (ask) {
         const result = await supervisor.answer(ask.id, { kind: 'approval', decision: action === 'allow' ? 'accept' : 'decline' }, {

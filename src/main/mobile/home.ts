@@ -13,7 +13,8 @@ import { stmt } from '../store/db'
 import { externalSessionsOfRuns } from '../store/external'
 import { getRun, listBoardRuns } from '../store/runs'
 import { getSetting } from '../store/settings'
-import { type MobileDeps, mobileRun, selected, targetOf, validMessage } from './run'
+import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
+import { type MobileDeps, mobileRun, selected, targetOf } from './run'
 
 const sections = { needs_you: 'Needs you', working: 'Working', recent: 'Recent · Idle', previous: 'Previous work' }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url')
@@ -102,7 +103,7 @@ function board(deps: MobileDeps, offset: unknown = 0) {
     .sort((a, b) => lanes.indexOf(a.section) - lanes.indexOf(b.section) || Number(b.pinned) - Number(a.pinned))
   const { models, revision } = choices(deps)
   const available = projects(deps, [...byId.values()]).map(({ id, label }) => ({ id, label }))
-  const page = { status: 'ok', projects: available, models, revision, permissions, cards: cards.slice(offset, offset + 30), more: false }
+  const page = { status: 'ok', ...mobileAttachmentSupport, projects: available, models, revision, permissions, cards: cards.slice(offset, offset + 30), more: false }
   while (Buffer.byteLength(JSON.stringify(page)) > 64_000) {
     if (page.cards.length < 2) return unavailable
     page.cards.pop()
@@ -123,8 +124,9 @@ function startReceipt(deps: MobileDeps, id: string, hash?: string) {
 // card in one transaction. A crash mid-launch never creates a second card.
 async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string, active: () => boolean) {
   const { text, model, project, effort, revision } = raw
-  if (!validMessage(text) || typeof effort !== 'string') return { status: 'invalid' }
-  const hash = digest([text, model, project, effort, revision])
+  const message = mobileMessage(text, raw.images)
+  if (!message || typeof effort !== 'string') return { status: 'invalid' }
+  const hash = digest([text, model, project, effort, revision, ...attachmentHashInput(message.images)])
   const prior = startReceipt(deps, id, hash)
   if (prior) return prior
   const choicesNow = choices(deps)
@@ -146,7 +148,7 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
   try {
     const run = await startSession(deps, {
       provider: option.provider, model: option.model, fast: option.fast, effort: effort && effort !== 'Default' ? effort : null,
-      folder: place.folder, permissionProfile: 'auto', text, images: [],
+      folder: place.folder, permissionProfile: 'auto', ...message,
     }, undefined, run => {
       guard()
       stmt(db, 'UPDATE mobile_starts SET run_id=? WHERE id=?').run(run.id, id)

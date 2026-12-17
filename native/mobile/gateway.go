@@ -18,6 +18,12 @@ import (
 	"tailscale.com/types/logger"
 )
 
+const (
+	smallRequestLimit = 8 * 1024
+	// Base64 expands the desktop's 10 MiB attachment budget. Leave space for JSON and text.
+	pairedRequestLimit = 14 * 1024 * 1024
+)
+
 type identity struct {
 	Key    key.NodePrivate
 	PSK    tailcat.PresharedKey
@@ -81,7 +87,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		err = exchange(s, c, input, out)
+		err = exchange(s, c, input, out, config.Peer != "")
 		c.Close()
 		if err != nil {
 			return err
@@ -89,16 +95,20 @@ func run() error {
 	}
 }
 
-func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Encoder) error {
+func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Encoder, paired bool) error {
 	peer, ok := s.PeerKey(c.RemoteAddr())
 	if !ok {
 		return nil
 	}
-	if err := c.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+	timeout := 15 * time.Second
+	if paired {
+		timeout = 90 * time.Second
+	}
+	if err := c.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(c, 8193))
-	if err != nil || len(data) > 8192 || !json.Valid(data) {
+	data := readRequest(c, paired)
+	if data == nil {
 		return nil
 	}
 	if err := out.Encode(map[string]any{"peer": peer.String(), "request": json.RawMessage(data)}); err != nil {
@@ -106,4 +116,23 @@ func exchange(s *tailcat.Server, c net.Conn, input <-chan string, out *json.Enco
 	}
 	_, _ = io.WriteString(c, <-input) // A lost receipt can be looked up by operation ID.
 	return nil
+}
+
+// Larger frames are for uploads from an enrolled peer only.
+func readRequest(r io.Reader, paired bool) json.RawMessage {
+	limit := smallRequestLimit
+	if paired {
+		limit = pairedRequestLimit
+	}
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit+1)))
+	if err != nil || len(data) > limit || !json.Valid(data) {
+		return nil
+	}
+	if len(data) > smallRequestLimit {
+		var header struct{ Action string }
+		if json.Unmarshal(data, &header) != nil || (header.Action != "reply" && header.Action != "start") {
+			return nil
+		}
+	}
+	return data
 }

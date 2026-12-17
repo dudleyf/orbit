@@ -1,5 +1,5 @@
-import { parseMarkdown } from '../thread/parseMarkdown'
-import type { Block, Inline } from '../thread/parseMarkdown'
+import { parseMarkdown } from '../../shared/parseMarkdown'
+import type { Block, Inline } from '../../shared/parseMarkdown'
 
 /** A spoken reply holds at most this many characters before the closing line, cut at a word boundary. */
 export const SPOKEN_MAX = 300
