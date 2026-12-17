@@ -764,7 +764,7 @@ export interface OrbitBridge {
      * Sends from the thread view: continues the session in place, or into the live process that holds it. Resolves to the
      * ref the view shows next (a run ref once Orbit drives it); rejects with the reason when it may not reply now.
      */
-    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string): Promise<SessionRef>
+    reply(ref: SessionRef, text: string, images?: Attachment[], command?: string, liveCodex?: boolean): Promise<SessionRef>
     /**
      * Runs a shell command (`!cmd`) in the session's folder through Chad's login shell; starts no turn. It shows in the
      * thread as it runs, and his next reply carries it and its output to the agent. Rejects when the folder is unknown.

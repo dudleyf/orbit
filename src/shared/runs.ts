@@ -50,7 +50,7 @@ const RESUME: Record<Provider, { program: string; resume: string } | null> = {
 }
 
 /** A program path as one shell word: as is when it has no character a shell treats specially, else single-quoted. */
-const shellWord = (s: string): string => (/^[\w/.+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
+export const shellWord = (s: string): string => (/^[\w/.+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
 
 /**
  * The terminal command that resumes the run's provider session by hand; null for an id that is not a plain token, and for

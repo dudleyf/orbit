@@ -85,6 +85,24 @@ function holdStepAside() {
 const spawns = () => posted.filter((m) => m.type === 'spawn')
 
 describe('SessionTerminals agent start', () => {
+  it('attaches to the exact Codex daemon and refuses a lost thread without a local resume', async () => {
+    const nativeRef = '019a0000-0000-7000-8000-0000000000bc'
+    const { id } = upsertExternalSession(db, {
+      provider: 'codex', nativeRef, folder: root, title: null, firstMessage: 'Hello', lastActivityAt: Date.now(), startedIn: 'terminal',
+    })
+    const ref = { type: 'outside' as const, id }
+    const socket = vi.fn().mockResolvedValueOnce(null).mockResolvedValue('/tmp/verified.sock')
+    const panel = new SessionTerminals({ db, supervisor: sup, terminals, codexTerminal: { socket, state: async () => 'readonly' } })
+    await expect(panel.open(ref, 'attach', SIZE)).rejects.toThrow(/session changed/)
+    expect(spawns()).toEqual([])
+    await panel.open(ref, 'attach', SIZE)
+    expect(socket).toHaveBeenCalledWith(nativeRef)
+    const runRef = await idleRun(codex)
+    await expect(panel.open(runRef, 'agent', SIZE)).rejects.toThrow(/session changed/)
+    expect(spawns()[0]).toMatchObject({ args: ['resume', nativeRef, '--remote', 'unix:///tmp/verified.sock'], cwd: root })
+    expect(codex.terminalsLaunched).toEqual([])
+  })
+
   it('attaches directly to an outside job and never resumes it if the holder changes', async () => {
     const nativeRef = 'acdb1234-0000-4000-8000-000000000022'
     const { id } = upsertExternalSession(db, {

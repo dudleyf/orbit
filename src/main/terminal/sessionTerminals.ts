@@ -11,6 +11,8 @@ import type { SessionRef } from '../../shared/thread'
 import type { Run } from '../../shared/types'
 import { claudeSessionEnv, resolveClaudeBin } from '../providers/claude/binary'
 import { type LiveSessions, agentTerminalRefusal, resolveSession, sessionFolder, TERMINAL_HELD_ELSEWHERE } from '../sessions'
+import { codexBinPath } from '../providers/codex/binary'
+import { CODEX_MOVED, type SharedCodex } from '../providers/codex/sharedTerminal'
 import { loginShell } from '../shell'
 import { externalSessionOfRun } from '../store/external'
 import { assertFolder, type RunSupervisor } from '../supervisor'
@@ -31,6 +33,7 @@ export interface SessionTerminalsDeps {
    * when it could not be read. Absent: only the last stored reading is checked.
    */
   liveHolder?: LiveSessions['holderNow']
+  codexTerminal?: Pick<SharedCodex, 'socket' | 'state'>
 }
 
 export class SessionTerminals {
@@ -67,6 +70,14 @@ export class SessionTerminals {
       try {
         if (kind === 'attach') {
           const target = 'run' in resolved ? resolved.run : resolved.outside
+          if (target.provider === 'codex' && target.nativeRef && this.deps.codexTerminal) {
+            const socket = await unlessAborted(this.deps.codexTerminal.socket(target.nativeRef), signal)
+            if (!socket) throw new Error(CODEX_MOVED)
+            return terminals.open(key, kind, {
+              file: codexBinPath(), args: ['resume', target.nativeRef, '--remote', `unix://${socket}`],
+              cwd: sessionFolder(this.deps, ref), env: ptyEnv(process.env),
+            }, size)
+          }
           if (target.provider !== 'claude' || !target.nativeRef) throw new Error(TERMINAL_NO_AGENT)
           if (!this.deps.liveHolder) throw new Error(TERMINAL_HOLDER_UNKNOWN)
           const file = await resolveClaudeBin()
@@ -99,6 +110,8 @@ export class SessionTerminals {
     const { db, terminals, supervisor, liveHolder } = this.deps
     if (!PROVIDER_TRAITS[run.provider].local) throw new Error(TERMINAL_NOT_LOCAL)
     const filed = externalSessionOfRun(db, run.id)
+    if (run.provider === 'codex' && run.nativeRef && this.deps.codexTerminal &&
+        await unlessAborted(this.deps.codexTerminal.state(run.nativeRef), signal)) throw new Error(CODEX_MOVED)
     const refused = agentTerminalRefusal(filed)
     if (refused) throw new Error(refused)
     // The stored reading can be a scan old: a Claude terminal opened since, writing nothing yet, shows only in a read now.

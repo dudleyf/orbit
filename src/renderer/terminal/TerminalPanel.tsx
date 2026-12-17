@@ -46,7 +46,7 @@ export interface TerminalPanelProps {
   terminalKey: string
   /** The session's agent TUI by name ("Codex"), when it can open one; null offers only the shell. */
   agent: string | null
-  /** Connect to a live Claude job. This panel never starts a replacement CLI. */
+  /** Connect to a shared terminal. This panel never starts a replacement CLI. */
   attach?: boolean
   onHide(): void
 }

@@ -303,7 +303,7 @@ export interface IpcOptions {
   /** The launch's start (see registerIpc). Without one nothing waits, and no window is told anything at its end. */
   ready?: Promise<unknown>
   /** `readUsage`: reads named sessions' usage up to now (SessionWatcher.readUsage), for session_cost. */
-  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'>; readUsage: ReadUsage }
+  outside?: { scan(): Promise<unknown>; sources: SessionSource[]; replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries' | 'codexTerminal' | 'codexResume'>; readUsage: ReadUsage }
   forYou?: () => Pick<ForYouRunner, 'tell' | 'status' | 'resume'> | undefined
   /** The Agents tab's hub, once the launch has made it; before that the tab lists nothing. */
   standing?: () => StandingHub | undefined
@@ -958,7 +958,7 @@ export function registerIpc(
   // Refusals that need nothing saved come first; a reply refused before anything recorded it removes its images.
   // A reply carries the shell commands Chad ran since his last one (ShellRuns.carry); replyToSession puts them ahead of
   // his words. A slash command carries none: they wait for the next message that is not one.
-  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
+  handle('orbit:sessions:reply', (_e, ref: unknown, text: unknown, images: unknown, command: unknown, liveCodex: unknown) => oneDiscoveryPerAction(async () => {
     const from = parseSessionRef(ref)
     try {
       refuseReplyEarly(sessions, from)
@@ -969,7 +969,7 @@ export function registerIpc(
         message,
         async () => {
           const reply = await typed({ session: from }, message, picked)
-          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried })
+          const send = (carried: ShellRun[]) => replyToSession(sessions, from, { ...reply, shells: carried }, liveCodex === true)
           return await (shells && !reply.command ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
         },
         recorded,

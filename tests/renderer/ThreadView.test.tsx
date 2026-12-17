@@ -215,6 +215,15 @@ describe('ThreadView', () => {
     expect(fake.runs.setFast).not.toHaveBeenCalled()
   })
 
+  it('keeps a live Codex reply bound to its terminal', async () => {
+    const t = thread({ ref: OUTSIDE_REF, provider: 'codex', run: null, codexTerminal: 'external' })
+    const { fake } = show(t)
+    const input = await screen.findByRole('combobox', { name: 'Message' })
+    fireEvent.change(input, { target: { value: 'Try tea' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Try tea', [], undefined, true))
+  })
+
   it('a model switch that fails says why beside the menu, and the box still sends', async () => {
     const { fake } = show(thread())
     fake.runs.setModel.mockRejectedValueOnce(new Error('Gemini model gemini-9 is not available on this account'))

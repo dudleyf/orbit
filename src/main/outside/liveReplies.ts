@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
+import { sharedCodex } from '../providers/codex/sharedTerminal'
 import type { CodexAdapter } from '../providers/codex/adapter'
 import type { ChangeEvent } from '../../shared/types'
 import { LiveDeliveries } from '../sessions'
@@ -50,7 +51,7 @@ function keepPoster(db: DatabaseSync, self: Omit<OrbitPoster, 'end'>, at: number
 
 export interface LiveRepliesDeps {
   db: DatabaseSync
-  codex: Pick<CodexAdapter, 'queueMessage'>
+  codex: Pick<CodexAdapter, 'queueMessage'> & Partial<Pick<CodexAdapter, 'sharedResumeCommand'>>
   /** Opens a link in its app (shell.openExternal). */
   openExternal: (url: string) => Promise<void>
   /** A Claude session's liveness changed in the store (the board and thread view should follow). */
@@ -74,7 +75,7 @@ export interface LiveRepliesDeps {
  */
 export function liveReplies(deps: LiveRepliesDeps): {
   liveness: ClaudeLiveness
-  replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries'>
+  replies: Pick<SessionsDeps, 'live' | 'codexQueue' | 'deliveries' | 'codexTerminal' | 'codexResume'>
   /** Orbit is quitting: its window as a poster ends now. */
   quit: () => void
   /**
@@ -118,6 +119,8 @@ export function liveReplies(deps: LiveRepliesDeps): {
     },
     liveness,
     replies: {
+      codexTerminal: sharedCodex(),
+      codexResume: async (id) => (await deps.codex.sharedResumeCommand?.(id)) ?? null,
       deliveries: new LiveDeliveries(deps.broadcast),
       live: {
         backgroundJob: (ref) => backgroundJob(liveness.holder(ref)),

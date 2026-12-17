@@ -13,6 +13,14 @@ See the [README](../README.md#install) for installation and the [feature table](
 
 Use **←** and **→** beside the pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 
+## Share a Codex session with a terminal
+
+Open a running terminal session in Orbit. When the composer says **Shared with your Codex terminal**, you can reply there immediately. **Answer in Codex** opens the same terminal question inside Orbit. If Codex is already working, the composer tells you when your reply will steer that turn.
+
+For a live session started in Orbit, copy **Join from a terminal** at the top of the thread and run it in your terminal. Keep Orbit open while using that connection. Copy a fresh command after restarting Orbit.
+
+If Orbit cannot verify a shared connection, continue in the original window. Sessions running without the shared Codex server still use the usual handoff after the turn ends and the session has been quiet for two minutes.
+
 ## Watch a check or open a local preview
 
 Type a command starting with `!` in a session, then choose **Watch**. You can also choose **Watch** on a runnable shell snippet. The command runs in the session folder. Home shows running checks and failures. Passing output folds up. Expand a result to read it or choose **Dismiss** to remove it. A newer result for the same command replaces the previous one on Home.

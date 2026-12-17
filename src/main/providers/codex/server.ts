@@ -3,7 +3,7 @@
  * its turns outlive an Orbit quit, recorded in $ORBIT_HOME/codex-server.json. See the detached runs spec. Electron-free.
  */
 import { type ChildProcess, execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { OPENROUTER_ENV_KEY } from '../../../shared/openrouter'
 import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -99,7 +99,12 @@ export function codexTerminalSocket(): string {
 let terminalSockets = 0
 
 /** A terminal relay socket's name (codexTerminalSocket). */
-const TERMINAL_SOCKET_RE = /^t\d{1,4}\.sock$/
+const TERMINAL_SOCKET_RE = /^(?:t\d{1,4}|x[\w-]{16})\.sock$/
+
+/** A command can stay on the clipboard across launches. Never reuse its destination for another thread. */
+export function externalTerminalSocket(): string {
+  return unixSocketPath(join(orbitHome(), 'run', `x${randomBytes(12).toString('base64url')}.sock`), 'Shared terminal socket')
+}
 
 /**
  * Removes the terminal relay sockets in Orbit's run folder that nothing answers on (a crash left them), but those in
@@ -619,7 +624,7 @@ const serverCommand = (sock: string): string[] => ['app-server', listenArgs(sock
 const listenArgs = (sock: string): string[] => ['--listen', `unix://${sock}`]
 
 /** An initialized JSON-RPC connection to the server on `sock`, or null when it does not answer in time. */
-async function checkConnection(sock: string): Promise<{ rpc: JsonRpcClient; close(): void } | null> {
+export async function checkConnection(sock: string): Promise<{ rpc: JsonRpcClient; close(): void } | null> {
   const lines = await connectCodexServer(sock, CHECK_TIMEOUT_MS).catch(() => null)
   if (!lines) return null
   const rpc = new JsonRpcClient(lines.stdout, lines.stdin, 'codex app-server')

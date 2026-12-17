@@ -60,11 +60,11 @@ export const RELAY_HIGH_WATER = 8 * 1024 * 1024
  * frames pass both ways as they are. A request `gate` names waits for `gate.run`, and frames the terminal sends after it
  * wait behind it, so the server gets them in the order they were sent. Null when something already answers at `path`.
  */
-export async function startTerminalRelay(path: string, upstream: () => string, gate: RelayGate): Promise<TerminalRelay | null> {
+export async function startTerminalRelay(path: string, upstream: () => string, gate: RelayGate, connected?: (ended: AbortSignal) => void): Promise<TerminalRelay | null> {
   const http = createHttpServer()
   const wss = new WebSocketServer({ noServer: true, ...WS_OPTIONS })
   const ends = new Set<() => void>()
-  http.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head, (client) => relay(client, upstream, gate, ends)))
+  http.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head, (client) => relay(client, upstream, gate, ends, connected)))
   const server = await listenUnixSocket(
     path,
     (socket) => http.emit('connection', socket),
@@ -86,7 +86,7 @@ export async function startTerminalRelay(path: string, upstream: () => string, g
 }
 
 /** Relays one terminal connection to the server until either side closes, in `ends` (what ends it) until then. */
-function relay(client: WebSocket, upstream: () => string, gate: RelayGate, ends: Set<() => void>): void {
+function relay(client: WebSocket, upstream: () => string, gate: RelayGate, ends: Set<() => void>, connected?: (ended: AbortSignal) => void): void {
   let target: string
   try {
     target = upstream()
@@ -108,6 +108,7 @@ function relay(client: WebSocket, upstream: () => string, gate: RelayGate, ends:
     server.terminate()
   }
   ends.add(end)
+  connected?.(ended.signal)
   let open = false
   const opened = new Promise<void>((resolve) => server.once('open', resolve)).then(() => void (open = true))
   server.on('error', (err) => {

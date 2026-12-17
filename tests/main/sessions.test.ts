@@ -1638,6 +1638,23 @@ describe('replyToSession', () => {
     return { deps: withHeld, held, events }
   }
 
+  it('replies natively to a live Codex CLI during the quiet period, and never takes over on disconnect', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000bc'
+    const id = outsideSession('codex', ref, { startedIn: 'terminal', quietMs: 0, lastTurn: 'in_progress' })
+    const target = { type: 'outside' as const, id }
+    const send = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+    const state = vi.fn().mockResolvedValueOnce('active').mockResolvedValueOnce('waiting').mockResolvedValue(null)
+    const shared = { ...deps, codexTerminal: { send, state, socket: vi.fn() } }
+    expect(await sessionThread(shared, target)).toMatchObject({ codexTerminal: 'external', reply: { mode: 'continue' } })
+    expect(await replyToSession(shared, target, msg('Try tea'), true)).toEqual(target)
+    expect(send).toHaveBeenCalledWith(ref, msg('Try tea'))
+    expect(await sessionThread(shared, target)).toMatchObject({ codexTerminal: 'waiting', reply: { mode: 'blocked' } })
+    await expect(replyToSession(shared, target, msg('Try again'), true)).rejects.toThrow(/session changed/)
+    expect((await sessionThread(shared, target)).reply.mode).toBe('hold')
+    expect(getExternalSession(db, id)?.runId).toBeNull()
+    expect(codex.calls).toEqual([])
+  })
+
   it('distinguishes a relayed reply from a shared prompt and refuses stale sends into the latter', async () => {
     const ref = '01234567-0000-4000-8000-0000000000b9'
     finished(ref)

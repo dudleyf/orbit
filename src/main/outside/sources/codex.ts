@@ -102,7 +102,7 @@ export async function listCodexSessions(
         firstMessage: previewMessage(t.preview),
         lastActivityAt: t.updatedAt * 1000,
         startedAt: t.createdAt * 1000,
-        startedIn: startedIn('codex', undefined, kind),
+        startedIn: t.originator === 'codex-tui' ? 'terminal' : startedIn('codex', undefined, kind),
         excluded: exclusion(t, kind),
         parentRef: byDot[i] ? DOT_PARENT_REF : t.parentThreadId,
       })

@@ -649,6 +649,31 @@ describe("the Codex terminal's relay", () => {
       .filter((m) => m.method === 'skills/extraRoots/set' || shown.includes(m.method))
       .map((m) => (m.method === 'skills/extraRoots/set' ? `set ${(m.params['extraRoots'] as string[]).join(',') || '[]'}` : m.method))
 
+  it('shares a live thread through one external relay across opens and removes it on quit', async () => {
+    const adapter = adapterWith()
+    const cfg = runCfg()
+    expect(await adapter.sharedResumeCommand(cfg.nativeRef)).toBeNull()
+    await thread(adapter, cfg.nativeRef, cfg.folder)
+    started.add(readCodexServerRecord()!.pid)
+    await adapter.resume(cfg)
+    const [command, again] = await Promise.all([adapter.sharedResumeCommand(cfg.nativeRef), adapter.sharedResumeCommand(cfg.nativeRef)])
+    expect(command).toContain(" resume thr-a --remote 'unix://")
+    expect(again).toBe(command)
+    const socket = command!.split('unix://')[1]!.slice(0, -1)
+    expect(socket).not.toBe(codexServerSocket())
+    const lines = await connectWsLines(socket)
+    const rpc = new JsonRpcClient(lines.stdout, lines.stdin, 'external tui')
+    await expect(rpc.request('thread/resume', { threadId: 'thr-b' })).rejects.toThrow(/only for the Codex thread/)
+    await ask(rpc, 'turn/start', { threadId: cfg.nativeRef, input: [] })
+    expect(await trail(adapter, ['turn/start'])).toContain('turn/start')
+    rpc.close(new Error('done'))
+    lines.close()
+    await lines.closed
+    expect(await adapter.sharedResumeCommand(cfg.nativeRef)).toBe(command)
+    await adapter.dispose()
+    expect(existsSync(socket)).toBe(false)
+  })
+
   it("runs the terminal's turn under its own folder's skills, whichever folder's roots the server had", async () => {
     const adapter = adapterWith()
     const { launch, remote, rpc } = await tui(adapter, runCfg())

@@ -314,7 +314,9 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   // The session's terminal panel, open across leaving the session and coming back; offered once its folder is known.
   const [, redraw] = useReducer((n: number) => n + 1, 0)
   const shared = data?.claudeTerminal === 'shared'
-  const panelKey = shared ? `attach:${key}` : key
+  const liveCodex = data?.codexTerminal === 'external' || data?.codexTerminal === 'waiting'
+  const attach = shared || liveCodex
+  const panelKey = attach ? `attach:${key}` : key
   const terminalOpen = openTerminals.has(panelKey)
   const setTerminalOpen = (open: boolean) => {
     if (open) openTerminals.add(panelKey)
@@ -360,7 +362,9 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
 
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {
-    const next = await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
+    const next = liveCodex
+      ? await bridge.sessions.reply(sessionRef, text, images, command, true)
+      : await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
     followEnd()
     // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
     if (sessionKey(next) !== key) moveTo(next)
@@ -670,7 +674,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
             >
               <DeliveryActions
                 canResend={data.delivery.canResend}
-                inTerminal={!!data.claudeTerminal}
+                inTerminal={!!data.claudeTerminal || liveCodex}
                 onResolve={(action) => bridge.runs.resolveDelivery(data.run!.id, action, data.delivery!.seq)}
               />
             </PendingUserMessage>
@@ -723,6 +727,11 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
               </section>
             )}
             {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
+            {data?.codexTerminal === 'waiting' && terminalReady && !child && !terminalOpen && !data.approvals.length && (
+              <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
+                Answer in Codex
+              </Button>
+            )}
             {shared && terminalReady && !child && !terminalOpen && (
               <HStack gap="gap-sm" align="center" wrap>
                 <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
@@ -740,11 +749,11 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
       {terminalOpen && terminalReady && data && (
         <TerminalPanel
           key={panelKey}
-          attach={shared}
+          attach={attach}
           bridge={bridge}
           sessionRef={sessionRef}
           terminalKey={terminalKey(data.run?.id ?? null, sessionRef)}
-          agent={(shared || data.run?.nativeRef) && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
+          agent={(attach || data.run?.nativeRef) && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
           onHide={() => setTerminalOpen(false)}
         />
       )}
@@ -842,7 +851,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
       {command && (
         <ResumeCommand
           command={command}
-          lead={data.claudeTerminal === 'relay' ? 'Copy this first, then exit Claude and run it to share the prompt' : data.claudeTerminal === 'shared' ? 'Join from a terminal' : 'Resume it in a terminal:'}
+          lead={data.claudeTerminal === 'relay' ? 'Copy this first, then exit Claude and run it to share the prompt' : data.claudeTerminal === 'shared' || data.codexTerminal ? 'Join from a terminal' : 'Resume it in a terminal:'}
         />
       )}
       {error && (

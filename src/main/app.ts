@@ -799,7 +799,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   closeReplies = quitReplies
   // A Claude session's TUI opens in Orbit's terminal only when the registry, read now, shows no other process holding it.
   const liveHolder = replies.live?.holderNow
-  registerTerminalIpc(ready, new SessionTerminals({ db, supervisor, terminals, ...(liveHolder ? { liveHolder } : {}) }), terminals)
+  registerTerminalIpc(ready, new SessionTerminals({ db, supervisor, terminals, ...(replies.codexTerminal ? { codexTerminal: replies.codexTerminal } : {}), ...(liveHolder ? { liveHolder } : {}) }), terminals)
   // Session rename, Orbit to app: a rename goes to Codex over Orbit's app-server, or into the live Claude desktop
   // session's inbox as one request to call the desktop's own rename tool (its approval allowed unseen above).
   const renamePush = new RenamePush({ db, codex, liveness: live, broadcast, remember: rememberPost })

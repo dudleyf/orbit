@@ -1,4 +1,5 @@
 import type { OutgoingMessage } from '../types'
+import { resumeCommand, shellWord } from '../../../shared/runs'
 import { withoutDelegation } from '../../../shared/orbitContext'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
@@ -29,6 +30,7 @@ import {
   codexServerLogSize,
   codexServerSocket,
   codexTerminalSocket,
+  externalTerminalSocket,
   connectCodexServer,
   ensureCodexServer,
   NO_THREAD_RE,
@@ -368,6 +370,8 @@ interface Landing {
 }
 
 interface Session {
+  /** One private listener for this live thread, created only when the thread view needs a terminal command. */
+  externalRelay?: Promise<TerminalRelay | null>
   runId: string
   threadId: string
   /**
@@ -541,7 +545,7 @@ interface Connection {
  * saved paths for Codex to read from disk, ahead of the text (the part left out when both are empty and images carry
  * the message).
  */
-const userInput = (message: UserMessage): UserInput[] => {
+export const userInput = (message: UserMessage): UserInput[] => {
   const { images } = message
   const said = withFileLines(message.text, images)
   return [
@@ -881,6 +885,55 @@ export class CodexAdapter implements ProviderAdapter {
   /** The relays of the terminals open now (terminalLaunch); each closed when its terminal ends or Orbit quits. */
   private readonly relays = new Set<TerminalRelay>()
 
+  /** Only share threads Orbit has actually joined. Reading a thread must never start or resume a provider. */
+  async sharedResumeCommand(threadId: string): Promise<string | null> {
+    const session = this.sessions.get(this.threadToRun.get(threadId) ?? '')
+    if (!session || this.opts.spawn || !this.conn?.up || session.tools === 'none') return null
+    const command = resumeCommand({ provider: 'codex' }, threadId, this.opts.binPath ?? codexBinPath(this.env))
+    if (!command) return null
+    const relay = await (session.externalRelay ??= this.externalTerminal(session).catch(() => null))
+    if (!relay) delete session.externalRelay
+    return relay && this.sessions.get(session.runId) === session ? `${command} --remote ${shellWord('unix://' + relay.path)}` : null
+  }
+
+  private async externalTerminal(session: Session): Promise<TerminalRelay | null> {
+    await removeStaleTerminalSockets(new Set([...this.relays].map((r) => r.path)))
+    const id = session.threadId
+    const target = trustedCodexSocket(codexServerSocket())
+    const gate = this.terminalGate({ nativeRef: id, folder: session.folder })
+    const relay = await startTerminalRelay(externalTerminalSocket(), () => {
+      if (this.sessions.get(session.runId) !== session || trustedCodexSocket(codexServerSocket()) !== target) {
+        throw new Error('This Codex session has ended')
+      }
+      return target
+    }, {
+      gated: (method, params) => method === 'thread/resume' || gate.gated(method, params),
+      run: async (method, params, send, ended) => {
+        if (method !== 'thread/resume') return gate.run(method, params, send, ended)
+        if (!isRecord(params) || params['threadId'] !== id || params['history'] != null || params['path']) {
+          throw new Error('Use this command only for the Codex thread that shared it')
+        }
+        await send()
+      },
+    }, (ended) => {
+      this.terminalThreads.set(id, (this.terminalThreads.get(id) ?? 0) + 1)
+      ended.addEventListener('abort', () => this.terminalEnded(id), { once: true })
+    })
+    if (!relay) return null
+    if (this.sessions.get(session.runId) !== session) {
+      relay.close()
+      return null
+    }
+    this.relays.add(relay)
+    return relay
+  }
+
+  private endExternalTerminal(session: Session): void {
+    void session.externalRelay?.then((relay) => {
+      if (relay && this.relays.delete(relay)) relay.close()
+    })
+  }
+
   /**
    * The Codex TUI on the run's thread, as a client of Orbit's own app-server (`--remote`), never a server of its own:
    * two servers writing one thread's rollout would diverge. The server is started first when it is not running. The
@@ -941,7 +994,7 @@ export class CodexAdapter implements ProviderAdapter {
    * nothing more is sent or connected for it. A skills/extraRoots/set of its own is refused: the roots are Orbit's to
    * set (withRoots), and one it set would leave Orbit's record of them wrong.
    */
-  private terminalGate(cfg: RunConfig & { nativeRef: string }): RelayGate {
+  private terminalGate(cfg: Pick<RunConfig, 'folder' | 'tools'> & { nativeRef: string }): RelayGate {
     return {
       gated: (method, params) => method === 'skills/list' || method === 'skills/extraRoots/set' || startsTurn(method, params),
       run: async (method, params, send, ended) => {
@@ -978,7 +1031,7 @@ export class CodexAdapter implements ProviderAdapter {
    * environment's, else its cwd: a turn's folder stays for the turns after it), read from Codex. Of a thread Orbit runs,
    * or the run's own, a tool-less run's load none (skillsFolder). A read Codex refuses refuses the turn.
    */
-  private async threadFolder(thread: string, p: Record<string, unknown>, cfg: RunConfig & { nativeRef: string }, ended: AbortSignal): Promise<string | null> {
+  private async threadFolder(thread: string, p: Record<string, unknown>, cfg: Pick<RunConfig, 'folder' | 'tools'> & { nativeRef: string }, ended: AbortSignal): Promise<string | null> {
     const env = Array.isArray(p['environments']) && isRecord(p['environments'][0]) ? p['environments'][0]['cwd'] : undefined
     const named = typeof env === 'string' ? env : p['cwd']
     let folder: string
@@ -2131,6 +2184,7 @@ export class CodexAdapter implements ProviderAdapter {
   /** Drops the run's session (and its open requests) if it is still this one; true when it was. */
   private dropSession(session: Session): boolean {
     if (this.sessions.get(session.runId) !== session) return false
+    this.endExternalTerminal(session)
     this.sessions.delete(session.runId)
     this.threadToRun.delete(session.threadId)
     this.dropRequests(session.runId)
@@ -2480,6 +2534,7 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private clearSessions(): void {
+    for (const session of this.sessions.values()) this.endExternalTerminal(session)
     this.sessions.clear()
     this.threadToRun.clear()
     this.abandoned.clear()

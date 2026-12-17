@@ -331,6 +331,8 @@ export interface SessionThread {
   resumeCommand: string | null
   /** A foreground terminal receives relayed text. A background session lets Orbit attach to the native prompt. */
   claudeTerminal?: 'relay' | 'shared'
+  /** An external Codex terminal on its daemon, or an Orbit thread with a live terminal link. */
+  codexTerminal?: 'external' | 'waiting' | 'orbit'
   reply: ReplyMode
   /**
    * What waits for this session, shown under its thread in the order it goes, each entry its own (a failed one with

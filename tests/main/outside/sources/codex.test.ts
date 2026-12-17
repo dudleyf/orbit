@@ -99,6 +99,12 @@ describe('codexSource', () => {
     expect(make().listingVersion).toBe(3)
   })
 
+  it('identifies a daemon-backed terminal even when its source is vscode', async () => {
+    const codex = fakeCodex()
+    codex.threads.push({ ...thread('terminal', 2_000), source: 'vscode' }, { ...thread('app', 1_000), originator: 'Codex Desktop', source: 'vscode' })
+    expect((await make(codex).list(0, {})).map((s) => s.startedIn)).toEqual(['terminal', 'codex_app'])
+  })
+
   it('a thread a ChatGPT dot created names the dot as its parent', async () => {
     const codex = fakeCodex()
     codex.threads.push({ ...thread('made-by-dot', 2_000), threadSource: DOT_THREAD_SOURCE }, { ...thread('typed', 1_000), threadSource: 'user' })
