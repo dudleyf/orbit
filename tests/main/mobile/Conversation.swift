@@ -1,4 +1,8 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+import UniformTypeIdentifiers
+#endif
 
 struct WriteTarget: Equatable {
     let session: String?
@@ -122,7 +126,11 @@ struct Conversation: View {
 
     private enum ScrollFocus: Equatable {
         case approval(WriteTarget)
+        #if os(iOS)
+        case transcript(count: Int, last: Data?)
+        #else
         case latest(session: String?, messageCount: Int, last: String?)
+        #endif
     }
 
     @Bindable var session: Session
@@ -130,6 +138,408 @@ struct Conversation: View {
     let checking: Bool
     let submit: @MainActor (String, WriteTarget?) -> Void
 
+    #if os(iOS)
+    @FocusState private var composing: Bool
+    @State private var nearLatest = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private enum TranscriptSpace: Hashable { case scroll }
+
+    private struct LatestEdge: PreferenceKey {
+        static let defaultValue: CGFloat? = nil
+
+        static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let page = session.page {
+                let target = WriteTarget(page)
+                header(page)
+                Divider()
+                transcript(page, target: target)
+                    .id([page.session, page.folder].map { $0.map { Data($0.utf8) } })
+                dock(page, target: target)
+                    .layoutPriority(1)
+            } else {
+                ProgressView("Opening session…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { canvas.ignoresSafeArea(.container, edges: .bottom) }
+        .tint(accent)
+        .preferredColorScheme(.dark)
+    }
+
+    private func header(_ page: ResultPage) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: page.title ?? "Session")
+                .font(.headline)
+                .lineLimit(composing && dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+                .accessibilityAddTraits(.isHeader)
+            if mode == .pilot {
+                Text("Pilot · Simulated agent · No commands run")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if let folder = page.folder, !folder.isEmpty {
+                Text(verbatim: folder)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+    }
+
+    private func transcript(_ page: ResultPage, target: WriteTarget) -> some View {
+        let messages = page.messages ?? []
+        let focus: ScrollFocus = page.command == nil
+            ? .transcript(count: messages.count, last: messages.last.map { Data($0.utf8) })
+            : .approval(target)
+
+        return GeometryReader { viewport in
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let command = page.command {
+                            approval(command, page: page, target: target)
+                                .padding(16)
+                                .background(surface, in: RoundedRectangle(cornerRadius: 16))
+                                .padding(.bottom, 20)
+                                .id(ScrollPoint.approval)
+                            if !messages.isEmpty {
+                                Text("Conversation history")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .padding(.bottom, 16)
+                            }
+                        } else if messages.isEmpty {
+                            emptyTranscript
+                                .frame(minHeight: max(0, viewport.size.height - 32))
+                        }
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            ForEach(Array(messages.enumerated()), id: \.offset) { index, message in
+                                let isUser = mode.isLive
+                                    ? page.roles?[index] == "user" : index.isMultiple(of: 2)
+                                messageRow(message, isUser: isUser)
+                            }
+                        }
+                        Color.clear.frame(height: 1)
+                            .padding(.top, messages.isEmpty ? 0 : 16)
+                            .id(ScrollPoint.latest)
+                            .background {
+                                GeometryReader { edge in
+                                    Color.clear.preference(
+                                        key: LatestEdge.self,
+                                        value: edge.frame(in: .named(TranscriptSpace.scroll)).maxY
+                                    )
+                                }
+                            }
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                }
+                .coordinateSpace(name: TranscriptSpace.scroll)
+                .scrollDismissesKeyboard(.interactively)
+                .onPreferenceChange(LatestEdge.self) { edge in
+                    guard let edge else { return }
+                    nearLatest = edge <= viewport.size.height + 56
+                }
+                .onAppear {
+                    nearLatest = true
+                    reveal(focus, with: scroll)
+                }
+                .onChange(of: focus) { previous, current in
+                    switch (previous, current) {
+                    case (_, .approval), (.approval, .transcript):
+                        reveal(current, with: scroll)
+                    case (.transcript, .transcript):
+                        if nearLatest { reveal(current, with: scroll) }
+                    }
+                }
+                .onChange(of: viewport.size.height) { _, _ in
+                    if nearLatest, page.command == nil {
+                        scroll.scrollTo(ScrollPoint.latest, anchor: .bottom)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if page.command == nil, !nearLatest, !messages.isEmpty {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                scroll.scrollTo(ScrollPoint.latest, anchor: .bottom)
+                            }
+                        } label: {
+                            Label("Latest", systemImage: "arrow.down")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background { Capsule().fill(canvas).overlay { Capsule().fill(surface) } }
+                                .overlay { Capsule().strokeBorder(.white.opacity(0.14)) }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(accent)
+                        .accessibilityLabel("Jump to latest message")
+                        .padding([.trailing, .bottom], 12)
+                    }
+                }
+            }
+        }
+    }
+
+    private func reveal(_ focus: ScrollFocus, with scroll: ScrollViewProxy) {
+        switch focus {
+        case .approval:
+            scroll.scrollTo(ScrollPoint.approval, anchor: .top)
+        case .transcript:
+            scroll.scrollTo(ScrollPoint.latest, anchor: .bottom)
+        }
+    }
+
+    private var emptyTranscript: some View {
+        VStack(spacing: 6) {
+            Text("No messages yet")
+                .font(.headline)
+            if !session.busy, !session.refreshNeeded, session.pending == nil,
+               !(mode.isLive && session.page?.blocked != nil) {
+                Text("Send a message to start the conversation.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func messageRow(_ message: String, isUser: Bool) -> some View {
+        if isUser {
+            HStack(alignment: .top, spacing: 0) {
+                Spacer(minLength: 36)
+                Text(verbatim: message)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 17))
+                    .accessibilityLabel(Text("You. ") + Text(verbatim: message))
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("Assistant")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    CopyMessageButton(message: message)
+                        .id(Data(message.utf8))
+                }
+                Text(styledTranscript(message))
+                    .font(.body)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private struct CopyMessageButton: View {
+        let message: String
+        @State private var copyEvent: UUID?
+
+        var body: some View {
+            Button {
+                UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: message]], options: [.localOnly: true])
+                copyEvent = UUID()
+                AccessibilityNotification.Announcement("Message copied").post()
+            } label: {
+                Image(systemName: copyEvent == nil ? "doc.on.doc" : "checkmark")
+                    .font(.subheadline.weight(copyEvent == nil ? .regular : .semibold))
+                    .foregroundStyle(copyEvent == nil ? .secondary : accent)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(copyEvent == nil ? "Copy assistant message" : "Assistant message copied")
+            .task(id: copyEvent) {
+                guard copyEvent != nil else { return }
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+                copyEvent = nil
+            }
+        }
+    }
+
+    private func styledTranscript(_ message: String) -> AttributedString {
+        // Style literal text, retaining delimiters and every URL without creating links.
+        var result = AttributedString()
+        var insideFence = false
+        for (index, line) in message.components(separatedBy: "\n").enumerated() {
+            if index > 0 { result += AttributedString("\n") }
+            let fence = line.trimmingCharacters(in: .whitespaces).hasPrefix("```")
+            var paragraph = AttributedString(line)
+            if fence || insideFence {
+                paragraph.font = .system(.callout, design: .monospaced)
+                paragraph.foregroundColor = fence ? .secondary : accent
+            } else if line.hasPrefix("# ") || line.hasPrefix("## ") || line.hasPrefix("### ") {
+                paragraph.font = .headline
+            } else {
+                for code in line.matches(of: #/`[^`]+`/#) {
+                    let start = AttributedString.Index(code.range.lowerBound, within: paragraph)
+                    let end = AttributedString.Index(code.range.upperBound, within: paragraph)
+                    if let start, let end { paragraph[start..<end].font = .system(.body, design: .monospaced) }
+                }
+            }
+            result += paragraph
+            if fence { insideFence.toggle() }
+        }
+        return result
+    }
+
+    private func dock(_ page: ResultPage, target: WriteTarget) -> some View {
+        let showsComposer = page.command == nil && !session.refreshNeeded && session.pending == nil
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if session.busy {
+                ProgressView("Working…")
+                    .font(.footnote)
+            }
+            if !session.notice.isEmpty {
+                Text(verbatim: session.notice)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+            }
+            if let blocked = page.blocked, mode.isLive {
+                Text(verbatim: blocked.isEmpty ? "The Mac is blocking new messages." : blocked)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+            }
+            if session.refreshNeeded {
+                if session.notice.isEmpty && !session.busy {
+                    Text("Could not refresh the session.")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                dockAction("Refresh session") { submit("refresh", nil) }
+            } else if let pending = session.pending, !pending.isDecision {
+                if session.notice.isEmpty && !session.busy {
+                    Text("Waiting for confirmation from the Mac.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                dockAction(pending.retryLabel) { submit("retry", pending.target) }
+            } else if showsComposer {
+                composer(page, target: target)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(alignment: .top) { Divider() }
+        .onChange(of: showsComposer) { _, visible in
+            if !visible { composing = false }
+        }
+    }
+
+    private func dockAction(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(controlsDisabled ? .secondary : accent)
+        .disabled(controlsDisabled)
+    }
+
+    private func composer(_ page: ResultPage, target: WriteTarget) -> some View {
+        let blocked = mode.isLive && page.blocked != nil
+        let canSend = !controlsDisabled && !blocked &&
+            !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let prompt = dynamicTypeSize.isAccessibilitySize ? "Message" :
+            (mode.isLive ? "Message the session" : "Message the test agent")
+        let maximumLines = dynamicTypeSize.isAccessibilitySize ? (composing ? 2 : 3) : 5
+
+        return HStack(alignment: .bottom, spacing: 8) {
+            TextField(prompt, text: $session.draft, axis: .vertical)
+                .font(.body)
+                .lineLimit(1...maximumLines)
+                .textFieldStyle(.plain)
+                .focused($composing)
+                .disabled(session.busy)
+                .padding(.leading, 12)
+                .padding(.vertical, 11)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Message")
+            Button {
+                composing = false
+                submit("reply", target)
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(canSend ? canvas : .secondary)
+                    .frame(width: 34, height: 34)
+                    .background(canSend ? accent : surface, in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel("Send message")
+        }
+        .padding(4)
+        .background(surface, in: RoundedRectangle(cornerRadius: 21))
+        .overlay {
+            RoundedRectangle(cornerRadius: 21)
+                .strokeBorder(composing ? accent.opacity(0.55) : .white.opacity(0.10))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func approvalActions(_ target: WriteTarget) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+
+        return layout {
+            approvalAction("Deny", emphasized: false) { submit("deny", target) }
+            approvalAction("Allow once", emphasized: true) { submit("allow", target) }
+        }
+        .disabled(controlsDisabled)
+    }
+
+    private func approvalAction(_ title: String, emphasized: Bool, action: @escaping () -> Void) -> some View {
+        let highlighted = emphasized && !controlsDisabled
+        return Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(highlighted ? canvas : (controlsDisabled ? .secondary : .primary))
+                .background(highlighted ? accent : surface, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    #else
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -213,8 +623,6 @@ struct Conversation: View {
         .preferredColorScheme(.dark)
     }
 
-    private var controlsDisabled: Bool { session.busy || checking }
-
     private func messages(_ page: ResultPage) -> some View {
         ForEach(Array((page.messages ?? []).enumerated()), id: \.offset) { index, message in
             let user = mode.isLive ? page.roles?[index] == "user" : index.isMultiple(of: 2)
@@ -225,6 +633,10 @@ struct Conversation: View {
                 .accessibilityLabel(Text(user ? "User" : "Assistant") + Text(". ") + Text(verbatim: message))
         }
     }
+
+    #endif
+
+    private var controlsDisabled: Bool { session.busy || checking }
 
     private func approval(_ command: String, page: ResultPage, target: WriteTarget) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -243,14 +655,22 @@ struct Conversation: View {
             } else if !session.refreshNeeded {
                 if let pending = session.pending {
                     if pending.isDecision && pending.target == target {
+                        #if os(iOS)
+                        dockAction(pending.retryLabel) { submit("retry", target) }
+                        #else
                         Button(pending.retryLabel) { submit("retry", target) }.disabled(controlsDisabled)
+                        #endif
                     }
                 } else {
+                    #if os(iOS)
+                    approvalActions(target)
+                    #else
                     HStack {
                         Button("Deny") { submit("deny", target) }.buttonStyle(.bordered)
                         Spacer()
                         Button("Allow once") { submit("allow", target) }.buttonStyle(.borderedProminent)
                     }.controlSize(.large).disabled(controlsDisabled)
+                    #endif
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

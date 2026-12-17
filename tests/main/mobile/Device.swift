@@ -112,7 +112,8 @@ struct Credential: Codable {
     var code = ""
     var error = ""
     var online = false
-    var checking = false
+    private(set) var poll: Task<Void, Never>?
+    var checking: Bool { poll != nil }
 
     private(set) var home: HomePage?
     private(set) var homeOffsets = [0]
@@ -300,6 +301,8 @@ struct Credential: Codable {
         }
         if let threadID {
             let result = try await send(Request(action: "read", session: threadID), via: phone)
+            // Home can cancel a background read while its response is in flight.
+            try Task.checkCancellation()
             if result.status != "unavailable" {
                 try session.apply(result, mode: mode, requestedSession: threadID)
                 return
@@ -395,15 +398,19 @@ struct Credential: Codable {
         #endif
         guard online, !navigating, composer == nil, session.pending == nil, !session.refreshNeeded,
               let phone = session.phone, permits(phone) else { return }
-        checking = true
-        defer { checking = false }
-        do {
-            try await refresh(phone)
-        } catch {
-            guard !Task.isCancelled, permits(phone) else { return }
-            disconnect()
-            self.error = "Connection lost. Reconnect to refresh the session."
+        // Navigation can wait for the current read without dimming or dropping taps every two seconds.
+        let read = Task {
+            defer { poll = nil }
+            do {
+                try await refresh(phone)
+            } catch {
+                guard !Task.isCancelled, permits(phone) else { return }
+                disconnect()
+                self.error = "Connection lost. Reconnect to refresh the session."
+            }
         }
+        poll = read
+        await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
     }
 
     func openThread(_ id: String) async {
@@ -423,9 +430,12 @@ struct Credential: Codable {
     }
 
     func backToHome() {
-        guard mode == .home, online, !navigating, canLeaveComposer,
+        guard mode == .home, online, !connecting, !session.busy, canLeaveComposer,
               let phone = session.phone, permits(phone) else { return }
-        if threadID != nil { selectThread(nil) }
+        if threadID != nil {
+            poll?.cancel()
+            selectThread(nil)
+        }
         if showingComposer {
             if startDelivery == .missing { resumeStartEditing() }
             showingComposer = false
@@ -461,6 +471,22 @@ struct Credential: Codable {
         if startDraft == nil { startDraft = StartDraft(home) }
         showingComposer = true
         homeNotice = ""
+    }
+
+    func discardDraft() {
+        guard online, !navigating, composer != nil, pendingStart == nil else { return }
+        backToHome()
+        guard !showingComposer else { return }
+        startDraft = nil
+        startNotice = ""
+    }
+
+    var hasStartDraft: Bool { startDraft?.text.isEmpty == false }
+
+    func draftStatus(for card: HomeCard) -> String? {
+        guard let state = threadStates[card.id] else { return nil }
+        if state.pending != nil { return "Check delivery" }
+        return state.draft.isEmpty ? nil : "Draft"
     }
 
     var canCompose: Bool {
@@ -773,12 +799,15 @@ struct Credential: Codable {
 
 struct DeviceView: View {
     @State private var device = Device()
+    #if os(iOS)
+    @State private var browsing = HomeBrowsing()
+    #endif
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
             #if os(iOS)
-            if phase == .active { content }
+            if phase == .active { MobileRoot(device: device, browsing: $browsing) }
             else { Color.black.ignoresSafeArea().accessibilityHidden(true) }
             #else
             content
@@ -794,6 +823,10 @@ struct DeviceView: View {
                     guard device.scanning else { return }
                     device.scanning = false
                     Task { await device.pair(payload) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    Button("Cancel") { device.scanning = false }
+                        .buttonStyle(.borderedProminent).tint(.black.opacity(0.7)).padding()
                 }
             } else {
                 Color.black.ignoresSafeArea()
@@ -819,18 +852,13 @@ struct DeviceView: View {
         }
     }
 
+    #if os(macOS)
     private var content: some View {
         VStack(spacing: 18) {
             if device.online {
-                #if os(iOS)
-                if device.mode == .home {
-                    homeContent
-                } else {
-                    conversation
-                }
-                #else
-                conversation
-                #endif
+                Conversation(session: device.session, mode: device.mode, checking: device.checking) { action, target in
+                    Task { await device.submit(action, shown: target) }
+                }.disabled(phase != .active)
             } else if !device.code.isEmpty {
                 Text("Confirm on your Mac").font(.title2.bold())
                 Text(verbatim: device.code).font(.system(size: 42, weight: .semibold, design: .monospaced)).tracking(4)
@@ -841,316 +869,17 @@ struct DeviceView: View {
                 Image(systemName: "laptopcomputer").font(.largeTitle).foregroundStyle(.mint)
                 Text("Orbit Mobile").font(.title.bold())
                 if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(.orange) }
-                if device.mode == .home && device.composer != nil && !device.startNotice.isEmpty {
-                    Text(verbatim: device.startNotice).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center).padding(.horizontal)
-                }
                 if device.credential != nil {
                     Button("Reconnect") { Task { await device.reconnect() } }
                         .buttonStyle(.borderedProminent).disabled(device.checking || device.session.busy)
                 }
-                #if os(iOS)
-                scanButton
-                #endif
             }
-            #if os(iOS)
-            if device.credential != nil && !device.connecting && !(device.online && device.mode == .home) {
-                Button("Forget Mac", role: .destructive) { device.forget() }
-                    .disabled(device.checking || device.session.busy)
-            }
-            #endif
-        }
-        .padding(.vertical)
-    }
-
-    private var conversation: some View {
-        Conversation(session: device.session, mode: device.mode, checking: device.checking) { action, target in
-            Task { await device.submit(action, shown: target) }
-        }.disabled(phase != .active)
-    }
-
-    #if os(iOS)
-    @ViewBuilder private var homeContent: some View {
-        if let draft = device.composer {
-            StartComposer(device: device, draft: draft)
-        } else if let threadID = device.threadID {
-            VStack(spacing: 0) {
-                Button("Home", systemImage: "chevron.left") { device.backToHome() }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 22)
-                    .disabled(device.navigating)
-                if device.session.page == nil {
-                    Spacer()
-                    ProgressView("Opening session…")
-                    Spacer()
-                } else {
-                    conversation.id(Data(threadID.utf8))
-                }
-            }
-        } else if let home = device.home {
-            HomeList(device: device, page: home)
-        }
-    }
-
-    @ViewBuilder var scanButton: some View {
-        if device.credential == nil {
-            Button("Scan Mac QR code") {
-                Task {
-                    guard await AVCaptureDevice.requestAccess(for: .video),
-                          DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
-                        device.error = "Camera unavailable. Check camera access in Settings."
-                        return
-                    }
-                    device.scanning = true
-                }
-            }.buttonStyle(.borderedProminent).controlSize(.large)
-        }
+        }.padding(.vertical)
     }
     #endif
 }
 
 #if os(iOS)
-private struct HomeList: View {
-    let device: Device
-    let page: HomePage
-
-    private var sections: [[HomeCard]] {
-        var sections: [[HomeCard]] = []
-        for card in page.cards {
-            if sections.last?.first?.section.utf8.elementsEqual(card.section.utf8) == true {
-                sections[sections.count - 1].append(card)
-            } else {
-                sections.append([card])
-            }
-        }
-        return sections
-    }
-
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("Orbit Home").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Menu("Mac", systemImage: "ellipsis.circle") {
-                    Button("Forget Mac", role: .destructive) { device.forget() }
-                }
-                .labelStyle(.iconOnly)
-                .disabled(device.navigating)
-            }.padding(.horizontal)
-            if !device.homeNotice.isEmpty {
-                Text(verbatim: device.homeNotice).foregroundStyle(.orange).padding(.horizontal)
-            }
-            let groups = sections
-            List {
-                if groups.isEmpty {
-                    Text("No sessions").foregroundStyle(.secondary)
-                }
-                ForEach(groups.indices, id: \.self) { index in
-                    let cards = groups[index]
-                    Section {
-                        ForEach(cards) { card in
-                            Button { Task { await device.openThread(card.session) } } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(verbatim: card.title).font(.headline)
-                                        if !card.folder.isEmpty {
-                                            Text(verbatim: card.folder).font(.subheadline).foregroundStyle(.secondary)
-                                        }
-                                        if !card.detail.isEmpty {
-                                            Text(verbatim: card.detail).font(.subheadline)
-                                        }
-                                        if let group = card.group, !group.isEmpty {
-                                            Label(group, systemImage: "rectangle.3.group").font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    if card.pinned {
-                                        Image(systemName: "pin.fill").accessibilityLabel("Pinned")
-                                    }
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                                        .accessibilityHidden(true)
-                                }.contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(device.navigating)
-                        }
-                    } header: {
-                        if let section = cards.first?.section, !section.isEmpty {
-                            Text(verbatim: section).textCase(nil)
-                        }
-                    }
-                }
-            }
-            .id(device.homeOffsets.last ?? 0)
-
-            if device.homeOffsets.count > 1 || (page.more && !page.cards.isEmpty) {
-                HStack {
-                    if device.homeOffsets.count > 1 {
-                        Button("Previous page") { Task { await device.changeHomePage(next: false) } }
-                    }
-                    Spacer()
-                    if page.more && !page.cards.isEmpty {
-                        Button("Next page") { Task { await device.changeHomePage(next: true) } }
-                    }
-                }.disabled(device.navigating)
-                    .padding(.horizontal)
-            }
-            Button { device.compose() } label: {
-                Label("New session", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.horizontal)
-            .disabled(device.navigating || !device.canCompose)
-        }
-    }
-}
-
-private struct StartComposer: View {
-    let device: Device
-    @Bindable var draft: StartDraft
-    @State private var projectsExpanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button("Home", systemImage: "chevron.left") { device.backToHome() }
-                .disabled(device.navigating || !device.canLeaveComposer)
-                .padding(.horizontal)
-            Text("New session").font(.title.bold()).padding(.horizontal)
-                .accessibilityAddTraits(.isHeader)
-            Form {
-                Section {
-                    TextField("Message", text: $draft.text, axis: .vertical).lineLimit(3...8)
-                    projectSelection
-                    modelAndEffort
-                }.disabled(device.navigating || device.pendingStart != nil)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Effective permissions").fontWeight(.semibold)
-                Text(verbatim: draft.choices.permissions).textSelection(.enabled)
-                if !device.startNotice.isEmpty {
-                    Text(verbatim: device.startNotice).foregroundStyle(.orange)
-                }
-                if device.startDelivery == .missing && !device.canRetryStart {
-                    Text("Edit the draft to review the Mac’s current options.").foregroundStyle(.orange)
-                } else if device.pendingStart == nil && !draft.hasApprovedSelection {
-                    Text("Review the Mac’s current project, model, and effort before starting.")
-                        .foregroundStyle(.orange)
-                }
-            }
-            .font(.footnote)
-            .padding(.horizontal)
-            deliveryActions
-        }
-    }
-
-    private var projectSelection: some View {
-        DisclosureGroup(isExpanded: $projectsExpanded) {
-            if draft.choices.projects.isEmpty {
-                Text("No approved projects").foregroundStyle(.secondary)
-            }
-            ForEach(draft.choices.projects, id: \.id) { project in
-                Button {
-                    draft.project = project.id
-                    projectsExpanded = false
-                } label: {
-                    HStack {
-                        Text(verbatim: project.label).fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if project.id == draft.project {
-                            Image(systemName: "checkmark").accessibilityHidden(true)
-                        }
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(project.id == draft.project ? .isSelected : [])
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Project")
-                if let project = draft.selectedProject {
-                    Text(verbatim: project.label).fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled).foregroundStyle(.secondary)
-                } else {
-                    Text("Select a project").foregroundStyle(.orange)
-                }
-            }
-        }
-    }
-
-    private var modelAndEffort: some View {
-        DisclosureGroup {
-            Picker("Model", selection: Binding(get: { draft.model }, set: { draft.selectModel($0) })) {
-                if draft.model == nil { Text("Select a model").tag(nil as String?) }
-                ForEach(draft.choices.models, id: \.id) { model in
-                    Text(verbatim: model.label).tag(Optional(model.id))
-                }
-            }
-            if let model = draft.selectedModel, !model.efforts.isEmpty || draft.effort == nil {
-                let efforts = model.efforts.contains(model.effort) ? model.efforts : [model.effort] + model.efforts
-                Picker("Effort", selection: $draft.effort) {
-                    if draft.effort == nil { Text("Select an effort").tag(nil as String?) }
-                    ForEach(efforts, id: \.self) { effort in
-                        effortLabel(effort).tag(Optional(effort))
-                    }
-                }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Model and effort")
-                if let model = draft.selectedModel {
-                    Text(verbatim: model.label).foregroundStyle(.secondary)
-                    if let effort = draft.effort {
-                        effortLabel(effort).foregroundStyle(.secondary)
-                    } else {
-                        Text("Select an effort").foregroundStyle(.orange)
-                    }
-                } else {
-                    Text("Select a model").foregroundStyle(.orange)
-                }
-            }
-        }
-    }
-
-    private func effortLabel(_ effort: String) -> Text {
-        effort.isEmpty ? Text("Default effort") : Text(verbatim: effort.capitalized)
-    }
-
-    private var deliveryActions: some View {
-        VStack(spacing: 8) {
-            if device.session.busy { ProgressView("Working…") }
-            if let pending = device.pendingStart {
-                Button("Check delivery") { Task { await device.checkStartDelivery() } }
-                if device.startDelivery == .unknown {
-                    Button("I checked the Mac. Edit draft") { device.resumeStartEditing() }
-                } else if device.startDelivery == .missing {
-                    Button("Edit draft") { device.resumeStartEditing() }
-                    if device.canRetryStart, let id = pending.id {
-                        startButton("Retry same request", retryID: id)
-                    }
-                }
-            } else {
-                startButton("Start session", retryID: nil)
-                    .disabled(!draft.hasApprovedSelection ||
-                              draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .controlSize(.large)
-        .disabled(device.navigating)
-        .padding(.horizontal)
-    }
-
-    private func startButton(_ title: LocalizedStringKey, retryID: String?) -> some View {
-        let revision = draft.choices.revision
-        return Button(title) {
-            Task { await device.startSession(draft, revision: revision, retryID: retryID) }
-        }
-        .buttonStyle(.borderedProminent)
-    }
-}
-
 struct Scanner: UIViewControllerRepresentable {
     let found: @MainActor (String) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(found) }

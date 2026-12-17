@@ -29,7 +29,7 @@
     100000000000000000000004 = {
       isa = PBXNativeTarget;
       buildConfigurationList = 100000000000000000000008;
-      buildPhases = (100000000000000000000009);
+      buildPhases = (100000000000000000000009, 100000000000000000000011);
       buildRules = ();
       dependencies = ();
       fileSystemSynchronizedGroups = (100000000000000000000006);
@@ -71,10 +71,17 @@
       files = ();
       runOnlyForDeploymentPostprocessing = 0;
     };
+    100000000000000000000011 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
     100000000000000000000010 = {
       isa = XCBuildConfiguration;
       name = Debug;
       buildSettings = {
+        ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
         GENERATE_INFOPLIST_FILE = YES;

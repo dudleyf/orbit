@@ -6,6 +6,8 @@ Build the iPhone project below and sign it with your development team. In a sour
 
 Home shows active and recent single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It includes future sessions too. Tap a card to read recent messages and reply while idle. Group members and side sessions open individually. Use **New session** to start in an eligible recent project or Scratch. Orbit uses your Mac’s default model when available. Expand the model controls to change the model or effort. Agents can act automatically under Auto permissions. Only supported one-time Claude Bash requests can be answered from the phone. Review other requests on the Mac.
 
+Search the current Home page by title, project, group or status. Tap a section heading to collapse it. Pull down to refresh. From a conversation, tap **Latest** to catch up after scrolling back. Returning Home keeps your draft. Use **Resume draft** to reopen a new session draft or the trash button to discard it.
+
 If delivery is uncertain, check the Mac before sending again. Pending request IDs and drafts on the phone last while the app remains open. The Mac keeps receipts across restarts. The phone authenticates after backgrounding and before a decision.
 
 Existing single-session pairings stay limited to that Claude session. To switch access, choose **Revoke iPhone access** in Orbit’s Mac menu, **Forget Mac** on the phone, then pair again. You can still select just one eligible Claude session instead of Home.

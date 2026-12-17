@@ -28,7 +28,8 @@ xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$he
 app="$out/iPhone"
 mkdir -p "$app/Sources" "$app/OrbitMobile.xcodeproj"
 cp "$here/project.pbxproj" "$app/OrbitMobile.xcodeproj/"
-cp "$here"/{Device,Conversation,Phone}.swift swift/Sources/TailcatKit/*.swift "$app/Sources/"
+cp "$here"/{Device,Conversation,Phone,MobileViews}.swift swift/Sources/TailcatKit/*.swift "$app/Sources/"
+cp -R "$here/Assets.xcassets" "$app/Sources/"
 cp -R "$out/include" "$app/"
 cp swift/build/libtailcat_ios.a LICENSE "$app/"
 xcodebuild -project "$app/OrbitMobile.xcodeproj" -scheme OrbitMobile -destination 'generic/platform=iOS' \
