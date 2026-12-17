@@ -23,7 +23,7 @@ The authoring model distills the investigation into a short rule and examples th
 write a definition for a different host. Orbit shows the proposed text before anything goes to that host.
 Only ask about choices that change behavior, exposure or cost. A time of day is irrelevant.
 
-The engineer can also start with **Agents → New agent**, describe the responsibility, or import a definition.
+The engineer can also start with **Agents → Orbit Managed → New agent**, describe the responsibility, or import a definition.
 All three paths open the same editable draft. A draft works offline once saved.
 
 ```text
@@ -133,13 +133,13 @@ These are candidate routes. No end-to-end deployment is certified by this propos
 
 ## What changes in Orbit
 
-Extend the [Agents tab](2026-12-04-agents-tab-design.md) with **My agents**. Only agents created or explicitly
+Extend the [Agents tab](2026-12-04-agents-tab-design.md) with **Orbit Managed**. Only agents created or explicitly
 linked here get management controls. Keep other discovered jobs read-only. Join a binding to a discovered row
 by account, workspace, source and remote ID when all are known. Never merge by name. Show one row for a proven
 match. Leave ambiguous matches separate.
 
 ```text
-My agents                                              + New agent
+Orbit Managed                                          + New agent
 Expired login links     Claude · Personal     Active r1 · Edited r2
 On PR open · example/web                      Checked 14 min ago
 Last run  #412 · Completed                    [Review changes] [Open run] [•••]
@@ -241,7 +241,7 @@ portable and report the gaps. Adding Orbit infrastructure would be a separate pr
 ## First proof results · 17 December 2026 · TOOL-666
 
 **Local authoring and transfer passed. Neither host qualified for deployment from Orbit.** The first version
-saves personal PR reviewer drafts. A user can ask an Orbit session to save one, choose **Agents → New agent**,
+saves personal PR reviewer drafts. A user can ask an Orbit session to save one, choose **Agents → Orbit Managed → New agent**,
 or import JSON. Test examples sends the instructions and synthetic inputs to the displayed housekeeping model
 only on request. The host comparison explains the manual checks and can copy instructions. It never creates
 a subscription. The concrete repository is entered at handoff and omitted from the export. Review free text

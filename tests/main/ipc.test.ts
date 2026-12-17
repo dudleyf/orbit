@@ -114,7 +114,7 @@ describe('registerIpc before the launch check finishes', () => {
       sessionTools: { server: { bind: (tools) => { bound = tools } }, waits: new TurnWaits(db, () => false) },
     })
     await expect(bound.draft!('unknown', {})).rejects.toThrow(/Unknown session/)
-    await expect(bound.draft!(session.id, { name, instructions, examples })).resolves.toContain('No deployment')
+    await expect(bound.draft!(session.id, { name, instructions, examples })).resolves.toContain('Agents → Orbit Managed. No deployment')
     const { drafts, model } = await call('orbit:portable:list') as import('../../src/shared/portableAgents').DraftList
     expect(model).toBeNull()
     expect(drafts).toHaveLength(1)

@@ -1,5 +1,5 @@
 import type { OrbitBridge } from '../../shared/types'
-import { MyAgents } from './MyAgents'
+import { ManagedAgents } from './ManagedAgents'
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { CalendarClock, Cloud, RefreshCw } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -96,7 +96,7 @@ export function Agents({ bridge, standing, errors, running, now, onRefresh, onOp
           />
         </HoverTooltip>
       </div>
-      {bridge?.portable && <MyAgents api={bridge.portable} onChange={bridge.onChange} />}
+      {bridge?.portable && <ManagedAgents api={bridge.portable} onChange={bridge.onChange} />}
       {errors.map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">
           {error}

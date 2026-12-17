@@ -1,6 +1,6 @@
 import { PortableAgents, readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
-import { parseAgentDefinition, type Revision } from '../shared/portableAgents'
+import { MANAGED_AGENTS_LABEL, parseAgentDefinition, type Revision } from '../shared/portableAgents'
 import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
@@ -1004,7 +1004,7 @@ export function registerIpc(
         ready.then(() => {
           if (!getRun(db, runId)) throw new Error('Unknown session.')
           const draft = saveAgent(reviewer(args))
-          return 'Saved local draft “' + draft.definition.name + '” in Agents → My agents. No deployment or subscription was created.'
+          return 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL + '. No deployment or subscription was created.'
         }),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
     })

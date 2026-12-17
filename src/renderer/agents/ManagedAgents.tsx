@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Button, Input, Text, Textarea } from '@orbit/design-system'
-import { FileUp, Plus, GitPullRequest, ArrowUpRight } from 'lucide-react'
+import { FileUp, Plus, GitPullRequest, ArrowUpRight, Orbit } from 'lucide-react'
 import {
   HOSTS,
+  MANAGED_AGENTS_LABEL,
   REVIEWER,
   hostChecks,
   unsupportedRequirements,
@@ -16,13 +17,14 @@ import {
 } from '../../shared/portableAgents'
 import { errorMessage } from '../../shared/errors'
 import type { OrbitBridge } from '../../shared/types'
+import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
-import styles from './MyAgents.module.css'
+import styles from './ManagedAgents.module.css'
 
 type Editing = { definition: AgentDefinition; current?: AgentDraft }
 type Panel = 'edit' | 'history' | 'export' | 'remove' | 'hosts'
 
-export function MyAgents({ api, onChange }: { api: PortableBridge; onChange: OrbitBridge['onChange'] }) {
+export function ManagedAgents({ api, onChange }: { api: PortableBridge; onChange: OrbitBridge['onChange'] }) {
   const [list, setList] = useState<DraftList>({ drafts: [], problems: [], model: null })
   const [editing, setEditing] = useState<Editing | null>(null)
   const [creating, setCreating] = useState(false)
@@ -57,13 +59,13 @@ export function MyAgents({ api, onChange }: { api: PortableBridge; onChange: Orb
   }
   const model = list.model
   return (
-    <section aria-label="My agents" className={styles.section}>
-      <div className={styles.actions}>
-        <Text variant="body-sm" as="strong">
-          My agents
-        </Text>
-        {!editing && !creating && (
-          <>
+    <section aria-label={MANAGED_AGENTS_LABEL} className={styles.section}>
+      <ColumnHead
+        icon={<Orbit size={14} aria-hidden />}
+        label={MANAGED_AGENTS_LABEL}
+        count={list.drafts.length}
+        action={!editing && !creating && (
+          <span className={styles.actions}>
             <Button hierarchy="secondary" size="xs" startIcon={<Plus />} disabled={busy} onClick={() => setCreating(true)}>
               New agent
             </Button>
@@ -81,9 +83,9 @@ export function MyAgents({ api, onChange }: { api: PortableBridge; onChange: Orb
             >
               Import
             </Button>
-          </>
+          </span>
         )}
-      </div>
+      />
       {list.problems.map((p) => (
         <Text variant="body-sm" role="alert" tone="system-destructive" key={p}>
           {p}

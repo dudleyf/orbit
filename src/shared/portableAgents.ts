@@ -1,5 +1,7 @@
 import { isRecord, isStrings } from './guards'
 
+export const MANAGED_AGENTS_LABEL = 'Orbit Managed'
+
 /** v1 deliberately describes private, event-driven reports only. The concrete repository stays on this Mac. */
 export interface AgentDefinition {
   schemaVersion: 1

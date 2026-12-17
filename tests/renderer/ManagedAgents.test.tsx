@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { MyAgents } from '../../src/renderer/agents/MyAgents'
+import { ManagedAgents } from '../../src/renderer/agents/ManagedAgents'
 import { REVIEWER, type PortableBridge, type AgentDraft } from '../../src/shared/portableAgents'
 import type { ChangeEvent } from '../../src/shared/types'
 
@@ -22,7 +22,7 @@ function mount() {
     ]),
   }
   render(
-    <MyAgents
+    <ManagedAgents
       api={api}
       onChange={(cb) => {
         change = cb
@@ -42,8 +42,12 @@ const click = async (text: string) => fireEvent.click(await screen.findByText(te
 
 it('opens a chat draft, sends only on request, clears stale results and keeps the host mapping out of exports', async () => {
   const { api, chatDraft } = mount()
+  const section = within(screen.getByRole('region', { name: 'Orbit Managed' }))
+  expect(section.getByRole('heading', { name: 'Orbit Managed' })).toBeInTheDocument()
+  expect(section.getByText('0')).toBeInTheDocument()
   await chatDraft()
-  await click(REVIEWER.name)
+  expect(section.getByText('1')).toBeInTheDocument()
+  fireEvent.click(section.getByText(REVIEWER.name))
   expect(api.preview).not.toHaveBeenCalled()
   await click('Test examples')
   await screen.findByText(/Mismatch/)
