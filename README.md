@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://jinkxed.github.io/orbit/"><strong>Website</strong></a> ·
-  <a href="https://github.com/Jinkxed/orbit/releases/latest"><strong>Download for Mac</strong></a> ·
+  <a href="https://github.com/Jinkxed/orbit/releases/latest/download/Orbit.dmg"><strong>Download for Mac</strong></a> ·
   <a href="https://jinkxed.github.io/orbit/features.html">Features</a> ·
   <a href="docs/using-orbit.md">User guide</a> ·
   <a href="https://jinkxed.github.io/orbit/themes.html">Themes</a> ·
@@ -63,8 +63,8 @@ Browse [themes](https://jinkxed.github.io/orbit/themes.html) to customize the ap
   | Gemini | Google's Antigravity CLI, `agy` | the first `agy` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_GEMINI_BIN` |
 
   On first launch Orbit shows which ones it found and can install any that are missing: Claude Code and `agy` from
-  their own installers, the ChatGPT app from OpenAI. Setup also lets you review defaults for navigation, sessions,
-  housekeeping and Tasks.
+  their own installers, the ChatGPT app from OpenAI. Choose the agents to use and a default for new sessions.
+  Setup also lets you review defaults for navigation, sessions, housekeeping and Tasks.
 
   Optionally, an OpenRouter key runs Codex sessions on OpenRouter's Auto and Auto Code models: paste it in
   Settings › Providers (Orbit keeps it in the macOS Keychain) or set `OPENROUTER_API_KEY` in your shell. Codex still
@@ -72,10 +72,12 @@ Browse [themes](https://jinkxed.github.io/orbit/themes.html) to customize the ap
 
 ## Install
 
-Download the `.dmg` from the [latest release](https://github.com/Jinkxed/orbit/releases/latest), open it, and drag
-Orbit to Applications. Orbit updates itself from this repository's releases: it downloads an update in the background
-and shows a green up arrow beside the Settings gear to restart into it. Orbit asks for no permissions up front; macOS
-asks the first time a session needs a protected folder or you dictate.
+[Download Orbit for Mac](https://github.com/Jinkxed/orbit/releases/latest/download/Orbit.dmg), open the disk image,
+and drag Orbit to Applications. When the copy finishes, open Orbit from Applications.
+
+Orbit updates itself from this repository's releases. It downloads an update in the background and shows a green
+up arrow beside the Settings gear to restart into it. Orbit asks for no permissions up front. macOS asks the first
+time a session needs a protected folder or you dictate.
 
 ### Verify your download
 

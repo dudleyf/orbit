@@ -54,6 +54,19 @@ const block = (text: string, open: string, close: string) => {
 const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html' }
 
 describe('website', () => {
+  it('every Download action goes directly to the latest installer built for Mac', () => {
+    const config = readFileSync(join(__dirname, '../../electron-builder.yml'), 'utf8')
+    const filename = config.match(/^dmg:\n(?:  .*\n)*?  artifactName: (\S+\.dmg)$/m)?.[1]
+    expect(filename).toBe('Orbit.dmg')
+    const url = `https://github.com/Jinkxed/orbit/releases/latest/download/${filename}`
+    for (const name of Object.keys(PAGES)) {
+      const links = [...page(name).matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/gs)]
+      const downloads = links.filter(([, , label]) => label?.includes('Download'))
+      expect(downloads.length, name).toBeGreaterThan(0)
+      for (const link of downloads) expect(link[1], name).toBe(url)
+    }
+  })
+
   // The pages share one header and footer, written into each (the site has no build step).
   it('every page has the same header and footer, with only its own link marked current', () => {
     const headers = Object.entries(PAGES).map(([name, href]) => {
