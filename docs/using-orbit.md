@@ -58,9 +58,16 @@ Side sessions stay under their parent card and have their own done checks. Use t
 
 Your own to-dos appear in the main Tasks list. Work an agent can take waits in **Agent backlog**, and follow-up checks appear in **Checks**, grouped by session. Use a task's play button to draft its prompt without leaving Tasks. Drag one task onto another to group related work, then screen and send the ready tasks to start sessions for them.
 
-Use **Add to a shift** from a prompt box to queue project work for Night shift. Shift tasks need a git project, so pick a project folder for the work. In **Shifts**, queue individual tasks, organize them into groups and start a group by hand. Set Night shift's days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
+Use **Add to a shift** from a prompt box to queue project work for Night shift. Pick a folder for the work. In **Shifts**, queue individual tasks, organize them into groups and start a group by hand. Set Night shift's days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
 
-Each shift task runs in a separate git worktree on its own local branch. Add an optional check such as a test command. A failed check gets one repair attempt. Open the shift's morning brief to see requests that need you, failed checks and completed work. A week after the run, Orbit removes the task's worktree and check logs. Unclaimed work is saved to its branch before cleanup, and the branch stays until the work is merged.
+Night shift uses your default model unless you choose one for the shift or the individual task. Each task gets its own conversation. If you add a check such as a test command and it fails, Orbit asks the same session to try one repair.
+
+- **ChatGPT** tasks, including those using Astra, automatically share one local connection to Codex.
+- **Claude Code** keeps a separate process running for each active task. After 10 minutes of inactivity, Orbit can stop the process and resume the conversation on your next message.
+
+If your folder is in a Git repository and the current checkout has a commit, each task runs in a separate worktree on its own local branch. Otherwise, tasks work directly in the folder you chose.
+
+Open the shift's morning brief to see requests that need you, failed checks and completed work. Starting a week after the shift finishes, Orbit can remove idle worktrees and check logs. Before removing a worktree, Orbit commits changes to tracked files and adds new files that Git doesn't ignore. It keeps the branch while it holds the only copy of the work.
 
 ## Read the agent hours ratio
 
