@@ -294,6 +294,15 @@ describe('searchSessions', () => {
     expect(ids('qq')).toEqual([])
   })
 
+  it('keeps literal substring and ASCII case rules when a longer word narrows a short query', () => {
+    const named = add({ title: 'Go 100% CAFÉ', folder: `${HOME}/ui`, lastActivityAt: NOW - 1_000 })
+    const body = add({ title: 'Other', firstMessage: 'go 100% CAFÉ', folder: `${HOME}/ui`, lastActivityAt: NOW })
+    add({ title: 'Go 100x CAFÉ', folder: '/elsewhere' })
+    expect(ids('go 100 %')).toEqual([named, body])
+    expect(ids('go 100 café')).toEqual([])
+    expect(ids(`go 100 ${HOME}/ui`)).toEqual([body, named])
+  })
+
   it('letter case folds in any script for a word of three characters or more', () => {
     const cafe = add({ title: 'CAFÉ menu redesign', firstMessage: 'm' })
     const greek = add({ title: 'Οδός Αθηνάς', firstMessage: 'm' })

@@ -71,15 +71,15 @@ export function setScan(
   ).run(provider, nativeRef, path, scannedTo, at, ...(usage ? [stateJson] : []))
   const moved =
     !prior || prior.scanned_to !== scannedTo || prior.reader_state !== stateJson || (prior.scanned_at === 0) !== (at === 0)
-  if (moved) scansChanged(db, table, 1)
+  if (moved) scansChanged(db, table, 1, { provider, nativeRef })
 }
 
 /**
  * How many scan rows went or changed; usage scans take their usage with them, and say whether a cost is so far
  * (SessionCost.partial), so the priced costs are stale.
  */
-function scansChanged(db: DatabaseSync, table: ScanTable, rows: number): number {
-  if (rows > 0 && table === 'usage_scans') usageChanged(db)
+function scansChanged(db: DatabaseSync, table: ScanTable, rows: number, session?: SessionRef): number {
+  if (rows > 0 && table === 'usage_scans') usageChanged(db, session)
   return rows
 }
 
@@ -90,7 +90,7 @@ function scansChanged(db: DatabaseSync, table: ScanTable, rows: number): number 
 export function keepScans(db: DatabaseSync, table: ScanTable, provider: Provider, nativeRef: string, at: number): void {
   const kept = stmt(db, `UPDATE ${table} SET scanned_at = ? WHERE provider = ? AND native_ref = ?`).run(at, provider, nativeRef)
   if (Number(kept.changes) === 0) setScan(db, table, provider, nativeRef, '', 0, at)
-  else scansChanged(db, table, Number(kept.changes))
+  else scansChanged(db, table, Number(kept.changes), { provider, nativeRef })
 }
 
 /**
@@ -103,7 +103,7 @@ export function forgetScans(db: DatabaseSync, table: ScanTable, provider: Provid
     nativeRef,
     JSON.stringify(paths),
   )
-  return scansChanged(db, table,Number(changes))
+  return scansChanged(db, table, Number(changes), { provider, nativeRef })
 }
 
 /**

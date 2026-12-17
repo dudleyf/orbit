@@ -16,7 +16,6 @@ import type { ShiftLink } from '../../shared/shifts'
 import { modelRoute } from '../../shared/models'
 import type { ModelRoute } from '../../shared/openrouter'
 import type { BackgroundJob, CheckRef, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
-import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
 import { dropCard } from '../store/board'
@@ -45,8 +44,7 @@ export const FIRST_LINE_READ = FIRST_MESSAGE_MAX * 4
 
 /** The session's first message as one plain line, at most FIRST_MESSAGE_MAX code points (cut with an ellipsis). */
 export function firstLine(text: string): string {
-  const line = outsideLine(text)
-  return Array.from(line).length <= FIRST_MESSAGE_MAX ? line : cap(line, FIRST_MESSAGE_MAX - 1)
+  return outsideLine(text, FIRST_MESSAGE_MAX)
 }
 
 export interface FileDeps {
@@ -250,6 +248,7 @@ export function runRows(
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
     const step = runStep(run, turn)
+    const firstMessage = firstLine(instruction)
     const { url, resume } = runOpenWays(sources, run)
     const activity = runActivity(run)
     const { lastActivityAt } = activity
@@ -265,10 +264,10 @@ export function runRows(
       kind: 'run',
       provider: run.provider,
       ...routeField(run),
-      title: boardRunTitle(run, instruction),
+      title: boardRunTitle(run, firstMessage),
       ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
-      firstMessage: firstLine(instruction),
+      firstMessage,
       ...folderFields(run.folder, home, 'background', at, run.extraFolders),
       lastActivityAt,
       lastTurn: LAST_TURN[run.status],
@@ -302,8 +301,8 @@ export function routeField(run: Pick<Run, 'provider'> & { model: string | null }
 }
 
 /** A run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
-export const boardRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, instruction: string): string =>
-  runDisplayTitle(run, firstLine(instruction) || run.title)
+export const boardRunTitle = (run: Pick<Run, 'sessionTitle' | 'generatedTitle' | 'title'>, firstMessage: string): string =>
+  runDisplayTitle(run, firstMessage || run.title)
 
 /** Whether boardRunTitle falls back to the instruction: the run has neither a session title nor a generated one. */
 export const boardRunUntitled = (run: Pick<Run, 'sessionTitle' | 'generatedTitle'>): boolean => (run.sessionTitle ?? run.generatedTitle ?? null) === null

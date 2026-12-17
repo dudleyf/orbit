@@ -5,20 +5,21 @@ import type { CliProvider, Provider, Run } from '../../shared/types'
 import { sessionCost } from '../cost/prices'
 import { hasTokens, type Tokens, type UsageBucket } from '../cost/types'
 import { groupBy, onRollback, stmt } from './db'
+import type { SessionRef } from './scans'
 
-/**
- * Each database's priced costs (costsBySession), dropped whenever its usage or usage scans change: the board builds its
- * rows twice per broadcast, and pricing every session's buckets each time is waste while nothing was read.
- */
-const priced = new WeakMap<DatabaseSync, ReadonlyMap<string, SessionCost>>()
+/** A board read publishes a snapshot. One scan usually changes only a few sessions between reads. */
+const priced = new WeakMap<DatabaseSync, { costs: ReadonlyMap<string, SessionCost>; changed: Map<string, SessionRef> }>()
 
-/**
- * Drops the database's priced costs after its record_usage rows changed (here, or through a usage scan's cascade) or
- * its usage_scans rows did (which sessions have a cost, and which read as so far), and again if the transaction that
- * changed them rolls back, so costs read meanwhile never outlive the writes.
- */
-export function usageChanged(db: DatabaseSync): void {
-  priced.delete(db)
+/** Bulk changes and rollbacks discard the snapshot. Never keep a price read inside a transaction that rolled back. */
+export function usageChanged(db: DatabaseSync, session?: SessionRef): void {
+  const cached = priced.get(db)
+  if (cached && session) {
+    cached.changed.set(sessionRefKey(session.provider, session.nativeRef), session)
+    // Fall back to the grouped read if a backlog builds up while the board is closed.
+    if (cached.changed.size > 32) priced.delete(db)
+  } else {
+    priced.delete(db)
+  }
   onRollback(db, () => priced.delete(db))
 }
 
@@ -29,7 +30,7 @@ export function usageChanged(db: DatabaseSync): void {
 export function resetRecordUsage(db: DatabaseSync, provider: Provider, nativeRef: string, path: string): boolean {
   const { changes } = stmt(db, 'DELETE FROM record_usage WHERE provider = ? AND native_ref = ? AND path = ?').run(provider, nativeRef, path)
   if (Number(changes) === 0) return false
-  usageChanged(db)
+  usageChanged(db, { provider, nativeRef })
   return true
 }
 
@@ -51,11 +52,10 @@ export function addRecordUsage(db: DatabaseSync, provider: Provider, nativeRef: 
     ).run(provider, nativeRef, path, model, variant, t.input, t.cacheWrite5m, t.cacheWrite1h, t.cacheRead, t.output, t.webSearches)
     added = true
   }
-  if (added) usageChanged(db)
+  if (added) usageChanged(db, { provider, nativeRef })
   return added
 }
 
-/** Every session's records' usage summed per model and variant: own and subagents' alike. */
 /** Usage summed per model and variant, before its filter and grouping (SESSION_USAGE for every session, costOfSession for one). */
 const SESSION_USAGE_OF = `SELECT provider, native_ref, model, variant, sum(input) AS input, sum(cache_write_5m) AS cacheWrite5m,
     sum(cache_write_1h) AS cacheWrite1h, sum(cache_read) AS cacheRead, sum(output) AS output, sum(web_searches) AS webSearches
@@ -64,6 +64,11 @@ const SESSION_USAGE = `${SESSION_USAGE_OF} GROUP BY provider, native_ref, model,
 
 /** A record_usage row: only the usage scan writes them, and it reads only the agent CLIs' records (CLI_PROVIDERS). */
 type UsageRow = Tokens & { provider: CliProvider; native_ref: string; model: string; variant: string }
+
+function priceUsage(rows: UsageRow[], partial: number): SessionCost {
+  const buckets = rows.map(({ provider, native_ref: _ref, model, variant, ...tokens }) => ({ provider, bucket: { model, variant, tokens } }))
+  return { ...sessionCost(buckets), partial: partial === 1 }
+}
 
 /** Every session a usage scan read, and whether any of its records is to be read again (scanned_at 0). */
 const SESSION_SCANS_OF = `SELECT provider, native_ref, max(scanned_at = 0) AS partial FROM usage_scans`
@@ -76,35 +81,49 @@ const SESSION_SCANS = `${SESSION_SCANS_OF} GROUP BY provider, native_ref`
  */
 export function costsBySession(db: DatabaseSync): ReadonlyMap<string, SessionCost> {
   const cached = priced.get(db)
-  if (cached) return cached
+  if (cached) {
+    if (!cached.changed.size) return cached.costs
+    const costs = new Map(cached.costs)
+    for (const [key, { provider, nativeRef }] of cached.changed) {
+      const cost = readCost(db, provider, nativeRef)
+      if (cost) costs.set(key, cost)
+      else costs.delete(key)
+    }
+    cached.costs = costs
+    cached.changed.clear()
+    return costs
+  }
   const rows = stmt(db, SESSION_USAGE).all() as unknown as UsageRow[]
   const bySession = groupBy(rows, (r) => sessionRefKey(r.provider, r.native_ref))
   const scanned = stmt(db, SESSION_SCANS).all() as { provider: Provider; native_ref: string; partial: number }[]
   const costs = new Map(
     scanned.map(({ provider, native_ref, partial }) => {
       const key = sessionRefKey(provider, native_ref)
-      const buckets = (bySession.get(key) ?? []).map(({ provider, native_ref: _ref, model, variant, ...tokens }) => ({ provider, bucket: { model, variant, tokens } }))
-      return [key, { ...sessionCost(buckets), partial: partial === 1 }]
+      return [key, priceUsage(bySession.get(key) ?? [], partial)]
     }),
   )
-  priced.set(db, costs)
+  priced.set(db, { costs, changed: new Map() })
   return costs
 }
 
 /**
  * Session `nativeRef`'s entry as costsBySession has it, read from that map once priced, else for this session alone, so
- * a thread read between two scan commits never prices every session for one: the board's next build prices them all.
+ * a thread read between two scan commits never prices every session for one. A stale map never leaves the store.
  */
 export function costOfSession(db: DatabaseSync, provider: Provider, nativeRef: string): ReadonlyMap<string, SessionCost> {
   const cached = priced.get(db)
-  if (cached) return cached
   const key = sessionRefKey(provider, nativeRef)
+  if (cached && !cached.changed.size) return cached.costs
+  const cost = cached && !cached.changed.has(key) ? cached.costs.get(key) : readCost(db, provider, nativeRef)
+  return cost ? new Map([[key, cost]]) : new Map()
+}
+
+function readCost(db: DatabaseSync, provider: Provider, nativeRef: string): SessionCost | undefined {
   // An aggregate over no rows still answers one row, its partial NULL: a session not read yet.
   const scanned = stmt(db, `${SESSION_SCANS_OF} WHERE provider = ? AND native_ref = ?`).get(provider, nativeRef) as { partial: number | null } | undefined
-  if (!scanned || scanned.partial === null) return new Map()
+  if (!scanned || scanned.partial === null) return undefined
   const rows = stmt(db, `${SESSION_USAGE_OF} WHERE provider = ? AND native_ref = ? GROUP BY model, variant`).all(provider, nativeRef) as unknown as UsageRow[]
-  const buckets = rows.map(({ provider: p, native_ref: _ref, model, variant, ...tokens }) => ({ provider: p, bucket: { model, variant, tokens } }))
-  return new Map([[key, { ...sessionCost(buckets), partial: scanned.partial === 1 }]])
+  return priceUsage(rows, scanned.partial)
 }
 
 /**

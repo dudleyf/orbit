@@ -6,7 +6,7 @@ import type { AppState, OutsideSession } from '../outside/sources/types'
 import { ACTIVE_STATUSES, isActive, liveBackgroundJobs, needsYouReason } from '../../shared/status'
 import { parseJsonObject } from '../jsonl'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
-import { iso, sqlList, stmt, transaction } from './db'
+import { iso, OBSERVE_ORDER, sqlList, stmt, transaction } from './db'
 import type { SyncState } from './sessionTitles'
 
 export type ExternalState = 'new' | 'filed' | 'dismissed'
@@ -357,12 +357,6 @@ export interface ObservedRecord {
   /** The latest step of the record's running turn, as stored (stepText); null when none. */
   stepText: string | null
 }
-
-/**
- * Records to read first: those whose listed activity differs from the signature last read (moved, or never read), then
- * the rest, each most recently active first. listedSignature's text, in SQL.
- */
-const OBSERVE_ORDER = "coalesce(record_sig = 'listed:' || last_activity_at, 0), max(coalesce(record_activity_at, 0), last_activity_at) DESC, id"
 
 /** The signature of a record as listed: its listed activity (OBSERVE_ORDER builds the same text in SQL). */
 export const listedSignature = (listedActivity: number): string => `listed:${listedActivity}`

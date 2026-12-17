@@ -664,6 +664,31 @@ describe('ThreadView', () => {
     ])
   })
 
+  it('keeps transcript order through tail edits, inserts, moves and removals', async () => {
+    const snapshot = (...texts: string[]) => thread({
+      thread: { items: texts.map((text) => ({ kind: 'user', id: text[0]!, text, at: null })) },
+    })
+    const { set, emit } = show(snapshot('Alpha', 'Beta'))
+    const list = await screen.findByRole('list', { name: 'Thread' })
+    for (const texts of [['Alpha', 'Bravo'], ['Alpha', 'Bravo', 'Charlie'], ['Charlie', 'Alpha', 'Bravo'], ['Charlie']]) {
+      set(snapshot(...texts))
+      await act(async () => { emit({ kind: 'sessions' }) })
+      expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(texts)
+    }
+  })
+
+  it('replaces attachments even when the item ID, text and attachment counts stay the same', async () => {
+    const snapshot = (name: string, base64: string) => thread({
+      thread: { items: [{ kind: 'user', id: 'u', text: 'Review', at: null, files: [name], images: [`data:image/png;base64,${base64}`] }] },
+    })
+    const { set, emit } = show(snapshot('before.txt', 'AAAA'))
+    await screen.findByText('before.txt')
+    set(snapshot('after.txt', 'BBBB'))
+    act(() => emit({ kind: 'sessions' }))
+    expect(await screen.findByText('after.txt')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Attached image 1' })).toHaveAttribute('src', 'data:image/png;base64,BBBB')
+  })
+
   it('says how many images a message had that the thread leaves out, and keeps an image-only message', async () => {
     show(
       thread({

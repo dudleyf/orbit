@@ -238,7 +238,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   useEffect(() => {
     if (onScreen && !lastSeen()) setLeftOff(seen.current)
   }, [onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
-  const markAt = markBefore(leftOff, items)
+  const markAt = useMemo(() => markBefore(leftOff, items), [leftOff, items])
   // Why the run failed, at the thread's end where Chad is looking: the header's Failed is at the top.
   const failure = run?.status === 'failed' && run.error ? run.error : null
 
@@ -573,12 +573,16 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
           )}
           {data && (data.thread || data.shells.length > 0 || failure || data.step) && (
             <ol className={styles.items} aria-label="Thread">
-              {data.thread?.items.map((item) => (
-                <Fragment key={item.id}>
-                  {item.id === markAt && <LeftOffMark />}
-                  <Item item={item} provider={data.provider} folder={pathsFolder} onOpenLink={openLink} onRunCommand={data.shell ? runCommand : undefined} />
-                </Fragment>
-              ))}
+              {data.thread && (
+                <RecordedItems
+                  items={data.thread.items}
+                  markAt={markAt}
+                  provider={data.provider}
+                  folder={pathsFolder}
+                  onOpenLink={openLink}
+                  onRunCommand={data.shell ? runCommand : undefined}
+                />
+              )}
               {failure && (
                 <li>
                   <Text variant="body-sm" tone="system-destructive" as="p" className={styles.failure}>
@@ -884,11 +888,21 @@ function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: str
  */
 function reconcile(prev: SessionThread | null, next: SessionThread): SessionThread {
   if (!prev?.thread || !next.thread) return next
-  const shown = new Map(prev.thread.items.map((item) => [item.id, item]))
-  const items = next.thread.items.map((item) => {
-    const old = shown.get(item.id)
-    return old && sameItem(old, item) ? old : item
-  })
+  const previous = prev.thread.items
+  const incoming = next.thread.items
+  // Most reads change only the tail. Reuse the matching prefix and index by ID only if an item moved.
+  let items = previous
+  let shown: Map<string, ThreadItem> | undefined
+  for (let i = 0; i < incoming.length; i++) {
+    const item = incoming[i]!
+    const prior = previous[i]
+    if (prior && prior.id !== item.id) shown ??= new Map(previous.map((entry) => [entry.id, entry]))
+    const old = shown ? shown.get(item.id) : prior
+    const kept = old && sameItem(old, item) ? old : item
+    if (items === previous && kept !== previous[i]) items = previous.slice(0, i)
+    if (items !== previous) items.push(kept)
+  }
+  if (items.length > incoming.length) items = items.slice(0, incoming.length)
   return { ...next, thread: { ...next.thread, items } }
 }
 
@@ -909,39 +923,49 @@ function keepShells(prev: ShellRun[], next: ShellRun[]): ShellRun[] {
   })
 }
 
+const sameStrings = (a?: string[], b?: string[]): boolean =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((value, i) => value === b[i]))
+
 function sameItem(a: ThreadItem, b: ThreadItem): boolean {
   if (a.kind === 'tools' || b.kind === 'tools') {
     return a.kind === 'tools' && b.kind === 'tools' && sameCalls(a.calls, b.calls)
   }
   if (a.kind === 'shell' || b.kind === 'shell') {
-    return a.kind === 'shell' && b.kind === 'shell' && a.command === b.command && a.stdout === b.stdout && a.stderr === b.stderr
+    return a.kind === 'shell' && b.kind === 'shell' && a.at === b.at && a.command === b.command && a.stdout === b.stdout && a.stderr === b.stderr
   }
   if (a.kind === 'user' && b.kind === 'user') {
-    if ((a.images?.length ?? 0) !== (b.images?.length ?? 0) || a.imagesOmitted !== b.imagesOmitted) return false
-    if ((a.files?.length ?? 0) !== (b.files?.length ?? 0)) return false
+    if (a.imagesOmitted !== b.imagesOmitted || !sameStrings(a.images, b.images) || !sameStrings(a.files, b.files)) return false
   }
-  if (a.kind === 'assistant' && b.kind === 'assistant' && (a.files ?? []).join('\n') !== (b.files ?? []).join('\n')) return false
+  if (a.kind === 'assistant' && b.kind === 'assistant' && !sameStrings(a.files, b.files)) return false
   return a.kind === b.kind && a.text === b.text && a.at === b.at
 }
 
 const sameCalls = (a: ThreadToolCall[], b: ThreadToolCall[]): boolean =>
   a.length === b.length && a.every((c, i) => c.name === b[i]!.name && c.summary === b[i]!.summary)
 
-/** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
-const Item = memo(function Item({
-  item,
-  provider,
-  folder,
-  onOpenLink,
-  onRunCommand,
-}: {
+interface ItemProps {
   item: ThreadItem
   provider: Provider
   /** Where the session works now, where a relative file link in a message is (`src/a.ts`). */
   folder: string | null
   onOpenLink(href: string, folder: string | null): void
   onRunCommand?: ((command: string, watched?: boolean) => void) | undefined
-}) {
+}
+
+/** Shell output and header updates leave the recorded list alone, even in a long thread. */
+const RecordedItems = memo(function RecordedItems({
+  items, markAt, ...props
+}: Omit<ItemProps, 'item'> & { items: ThreadItem[]; markAt: string | null }) {
+  return items.map((item) => (
+    <Fragment key={item.id}>
+      {item.id === markAt && <LeftOffMark />}
+      <Item item={item} {...props} />
+    </Fragment>
+  ))
+})
+
+/** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
+const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} folder={folder} />
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {

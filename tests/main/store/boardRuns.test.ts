@@ -12,7 +12,7 @@ import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, upsertExternalSession } from '../../../src/main/store/external'
 import { approvalEvents, shownInThread } from '../../../src/main/approvals/wiring'
 import {
-  closePendingByProviderId, getRun, markOutputSeen, openPending, runInstruction,
+  closePendingByProviderId, getRun, markOutputSeen, openPending, reopenPending, runInstruction,
   drivenActiveCount, drivenNow, setGeneratedTitle, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
 import { isObserved } from '../../../src/shared/outside'
@@ -59,6 +59,30 @@ describe('runs in the store', () => {
 })
 
 describe('runRows', () => {
+  it('uses the same preview for the title and message, counting emoji after flattening command wrappers', () => {
+    const prompt = (n: number) => `<command-name>go</command-name>   ${'🔎'.repeat(n)}`
+    const exact = newRun({ instruction: prompt(496) })
+    const over = newRun({ instruction: prompt(497) })
+    const full = '/go ' + '🔎'.repeat(496)
+    const cut = '/go ' + '🔎'.repeat(495) + '…'
+    expect(row(exact.id)).toMatchObject({ title: full, firstMessage: full })
+    expect(row(over.id)).toMatchObject({ title: cut, firstMessage: cut })
+    expect(runInstruction(db, over.id)).toBe(prompt(497))
+  })
+
+  it('keeps approval insertion order for tied timestamps as requests close and reopen', () => {
+    const { id } = newRun()
+    const ask = (providerRequestId: string) => openPending(db, id, { providerRequestId, kind: 'approval', prompt: {} })
+    const first = ask('z')
+    const second = ask('a')
+    db.prepare('UPDATE pending_requests SET created_at = 10 WHERE run_id = ?').run(id)
+    expect(row(id).approval?.id).toBe(first.id)
+    closePendingByProviderId(db, id, 'z')
+    expect(row(id).approval?.id).toBe(second.id)
+    reopenPending(db, first.id)
+    expect(row(id).approval?.id).toBe(first.id)
+  })
+
   it('maps a working run with an open approval: needs you, in progress, kind run, folder home-relative', () => {
     const run = newRun({ instruction: 'Placeholder working ask\nwith a second line' })
     setRunStatus(db, run.id, 'running')

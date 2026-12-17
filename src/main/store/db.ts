@@ -267,6 +267,12 @@ function dropShiftsV1(db: DatabaseSync): void {
   })
 }
 
+/**
+ * Records to read first: those whose listed activity differs from the signature last read (moved, or never read), then
+ * the rest, each most recently active first. listedSignature's text, in SQL.
+ */
+export const OBSERVE_ORDER = "coalesce(record_sig = 'listed:' || last_activity_at, 0), max(coalesce(record_activity_at, 0), last_activity_at) DESC, id"
+
 export function migrate(db: DatabaseSync): void {
   dropGoalEra(db)
   dropShiftsV1(db)
@@ -294,6 +300,8 @@ export function migrate(db: DatabaseSync): void {
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
   // external_sessions shipped on build/outside before these columns; a database made then lacks them.
   addMissingColumns(db, 'external_sessions', ADDED_EXTERNAL_COLUMNS)
+  // The watcher takes only the first few records in each state. Older databases just gained the signature above.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_external_sessions_observe ON external_sessions(state, ${OBSERVE_ORDER})`)
   // todos shipped before task groups and sends.
   addMissingColumns(db, 'todos', [
     { column: 'group_id', decl: 'TEXT REFERENCES task_groups(id)' },

@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS pending_requests (
   UNIQUE (run_id, provider_request_id)
 );
 
+-- Each card checks for an open question and the oldest open approval. Rowid settles ties in creation time.
+CREATE INDEX IF NOT EXISTS idx_pending_open ON pending_requests(run_id, kind, created_at) WHERE state = 'open';
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT

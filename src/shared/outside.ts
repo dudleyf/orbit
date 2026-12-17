@@ -1,3 +1,4 @@
+import { oneLine } from './text'
 import { knownNames } from './jobs'
 import { PROVIDER_TRAITS } from './providerTraits'
 import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
@@ -11,7 +12,7 @@ export const LEADING_COMMAND_TAG = /^\s*<(command-name|command-message|command-a
  * (<command-message>, <command-name>/x</command-name>, <command-args>y</command-args>); those read as "/x y". Any
  * other text, markup included, is kept as written.
  */
-export function outsideLine(text: string): string {
+export function outsideLine(text: string, max = Infinity): string {
   const parts: Record<string, string> = {}
   let rest = text
   for (let m = LEADING_COMMAND_TAG.exec(rest); m; m = LEADING_COMMAND_TAG.exec(rest)) {
@@ -20,7 +21,7 @@ export function outsideLine(text: string): string {
   }
   const name = parts['command-name']
   const head = name ? [name.startsWith('/') ? name : `/${name}`, parts['command-args'] ?? ''].join(' ') : (parts['command-message'] ?? '')
-  return `${head} ${rest}`.replace(/\s+/g, ' ').trim()
+  return oneLine(`${head} ${rest}`, max)
 }
 
 /** A path written from ~ (`~`, `~/work`) as the absolute path; any other path as it is. homeRelative's inverse. */

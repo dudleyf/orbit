@@ -58,16 +58,18 @@ export function recordSent(text: string, store = STORE): void {
  * the replies still queued or held (their texts in `waiting`).
  */
 export function threadPrompts(items: readonly ThreadItem[], waiting: readonly string[] = []): string[] {
-  let prompts: string[] = []
+  const prompts = new Set<string>()
   const add = (prompt: string) => {
-    if (prompt) prompts = latestOnce(prompts, prompt)
+    if (!prompt) return
+    prompts.delete(prompt)
+    prompts.add(prompt)
   }
   for (const item of items) {
     if (item.kind === 'user') add(item.text.trim())
     else if (item.kind === 'shell' && item.command) add(shellText(item.command))
   }
   for (const text of waiting) add(text.trim())
-  return prompts
+  return [...prompts]
 }
 
 const onFirstLine = (el: HTMLTextAreaElement) => el.selectionStart === 0 || el.value.lastIndexOf('\n', el.selectionStart - 1) === -1

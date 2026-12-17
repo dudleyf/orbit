@@ -47,7 +47,7 @@ function line(m: SessionMatch, home: string): SessionLine {
       ? { recordActivityAt: iso(m.recordActivityAt), jobs: recordRead(m.drivenAt, m.status!) ? liveJobs(m.jobList, m.desktopRunning, m.drivenAt !== null) : [] }
       : null,
   }
-  return { id: m.id, kind: 'run', provider: m.provider, ...routeField(m), title: boardRunTitle(run, m.message ?? ''), firstMessage: '', folder, ...runActivity(run) }
+  return { id: m.id, kind: 'run', provider: m.provider, ...routeField(m), title: boardRunTitle(run, firstLine(m.message ?? '')), firstMessage: '', folder, ...runActivity(run) }
 }
 
 /** The longest search query Orbit takes (⌘K cuts one short; read_session refuses it). */
