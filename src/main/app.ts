@@ -507,6 +507,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onRemoteControlChange: () => broadcast({ kind: 'remoteControl', provider: 'claude' }),
     }),
     new CodexAdapter({
+      launchPending: (runId, caller) => supervisor.codexLaunchPending(runId, caller),
       storedItemIds: (runId) => storedItemIds(db, runId),
       lastUserTurn: (runId) => lastUserTurn(db, runId),
       injectSkills: skillInjector(db, 'codex'),

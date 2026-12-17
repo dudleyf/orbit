@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readLines } from '../../../src/main/lines'
-import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { sessionToolsFor, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { readFirstLine } from '../../../src/main/unixSocket'
@@ -34,12 +34,12 @@ afterEach(() => {
  * The instructions the relay `sessionToolsServer(runId)` names tells the model, asked initialize as a CLI asks it. Waits
  * on the relay, which ends once its stdin closes.
  */
-async function relayInstructions(runId: string): Promise<string> {
+async function relayInstructions(runId: string, provider: 'claude' | 'codex' = 'claude', chrome?: boolean): Promise<string> {
   const orbit = new SessionToolsServer({ version: '0.0.0-test', log: (m) => console.warn(m) })
   await orbit.open()
   try {
     expect(orbit.listening).toBe(true)
-    const { command, args } = sessionToolsServer(runId, 'claude')
+    const { command, args } = sessionToolsServer(runId, provider, chrome)
     const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] })
     const out = new Map<unknown, Record<string, unknown>>()
     readLines(child.stdout, (l) => {
@@ -104,6 +104,18 @@ describe('the relay envelope', () => {
 })
 
 describe('the orbit relay a launch names (TOOL-296)', () => {
+  it('only recommends native Chrome for enabled Codex launches with tools', async () => {
+    const enabled = await relayInstructions('run-7', 'codex', true)
+    expect(enabled).toContain(INSTRUCTIONS)
+    expect(enabled).toContain('The browser access host is unavailable')
+    expect(enabled).toContain('cua.getApp("Google Chrome")')
+    expect(enabled).toContain('Never switch after a denial')
+    expect(await relayInstructions('run-7', 'codex', false)).toBe(INSTRUCTIONS)
+    expect(await relayInstructions('run-7', 'codex')).toBe(INSTRUCTIONS)
+    expect(await relayInstructions('run-7', 'claude', true)).toBe(INSTRUCTIONS)
+    expect(sessionToolsFor({ runId: 'run-7', sessionTools: true, tools: 'none', chrome: true }, 'codex')).toBeNull()
+  })
+
   it('serves Orbit\'s instructions, the same text agy\'s launch appends to its system prompt', async () => {
     // Claude reads the instructions with its system prompt; Codex shows them as the server's tool namespace; agy never
     // shows them, so its adapter appends this same INSTRUCTIONS to the session's system prompt (tests/main/providers/gemini.test.ts).

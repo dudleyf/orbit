@@ -54,6 +54,8 @@ export interface CodexServerRecord {
   sock: string
   version: string
   args: string[]
+  /** The native executable at launch (binIdentity). Absent for scripts, unreadable binaries and older records. */
+  binIdentity?: string
   /**
    * Which OPENROUTER_API_KEY the server was started with (serverEnvKey: a short hash, never the key; empty for none):
    * Codex reads a shell key from its own environment (OpenRouter's route, TOOL-410), so a server started before the key
@@ -147,6 +149,7 @@ export function readCodexServerRecord(): CodexServerRecord | null {
     typeof r.sock === 'string' &&
     typeof r.version === 'string' &&
     Array.isArray(r.args) &&
+    (r.binIdentity === undefined || typeof r.binIdentity === 'string') &&
     (r.envKey === undefined || typeof r.envKey === 'string') &&
     (r.stopping === undefined || Number.isInteger(r.stopping))
   if (valid) return r as CodexServerRecord
@@ -159,9 +162,10 @@ export const recordedServerRunning = (record: CodexServerRecord): Promise<boolea
 
 /**
  * The recorded server, started first when there is none. The recorded one is reused when it is alive, answers on its
- * socket, and runs the same codex version with the same args. On a version or args mismatch it is restarted, unless a
- * thread it has loaded has a turn running: then this throws an error naming the mismatch, and the server is left
- * alone. A recorded server that no longer answers is stopped and replaced, once linking its socket back (only the
+ * socket, and matches the wanted version, args, executable identity (when known) and environment key. If only the
+ * identity or key differs, the server is kept while a turn runs and restarted once idle. On a version or args mismatch
+ * with a turn running this throws an error naming the mismatch, except for servers taken back at an unknown version.
+ * A recorded server that no longer answers is stopped and replaced, once linking its socket back (only the
  * link was lost) has not made it answer. One being stopped (the watcher stops an idle server) is never reused, even
  * when its stop starts while this checks it: this waits for it to exit and starts afresh. A server of Orbit's running
  * on the socket with no record is taken back rather than started over (adoptUnrecorded), and one answering there that
@@ -187,17 +191,18 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
     await untilStopped(record)
     return null
   }
+  const identity = binIdentity(opts.bin)
   // The wanted version, whether the recorded pid is the server, and a connection to the socket are read at once.
   const checking = checkConnection(sock)
   let version: string
   let ours: boolean
   try {
-    ;[version, ours] = await Promise.all([codexVersion(opts.bin, env, opts.env, opts.signal), record ? commandLineMatches(record.pid, serverCommand(sock)) : false])
+    ;[version, ours] = await Promise.all([readCodexVersion(opts.bin, identity, env, opts.env, opts.signal), record ? commandLineMatches(record.pid, serverCommand(sock)) : false])
   } catch (err) {
     void checking.then((c) => c?.close())
     throw err
   }
-  const want = { sock, version, args: opts.args, envKey: serverEnvKey(env) }
+  const want = { sock, version, args: opts.args, envKey: serverEnvKey(env), ...(identity ? { binIdentity: identity } : {}) }
   const check = await checking
   // A server answering on the socket that no record names is never started over: that would unlink its socket, and
   // codex refuses a second server on a path one still holds.
@@ -210,13 +215,12 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
     } else {
       try {
         const sameCommand = record.version === want.version && sameArgs(record.args, want.args)
-        // A record from before keys were recorded is read as started with none: reused while the shell has none, else
-        // treated as another key (restarted once idle; while busy, kept, and new work on the shell key refused), since
-        // what its environment held cannot be told.
-        if (sameCommand && (record.envKey ?? '') === want.envKey) return stillCurrent(record) ? record : null
+        // When the executable has an identity, an older record without one cannot tell which file is running.
+        const sameBinary = !identity || record.binIdentity === identity
+        const sameEnv = (record.envKey ?? '') === want.envKey
+        if (sameCommand && sameBinary && sameEnv) return stillCurrent(record) ? record : null
         const busy = await activeThreadIds(check.rpc)
-        // Only its OpenRouter key differs: kept while turns run (only a session on OpenRouter's shell key needs the new
-        // one, and it says so if it is missing), restarted once idle.
+        // A changed executable or environment key does not interrupt turns on a server with matching version and args.
         if (busy.length && sameCommand) return stillCurrent(record) ? record : null
         // One taken back is used while its turns run, so Orbit can follow them and answer what they ask.
         if (busy.length && record.version === UNKNOWN_VERSION) return stillCurrent(record) ? record : null
@@ -230,6 +234,7 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
       } finally {
         check.close()
       }
+      if (!stillCurrent(record)) return null
     }
     await stopRecorded(record)
   }
@@ -566,7 +571,10 @@ function rememberVersion(key: string, version: string): void {
  * runs it afresh.
  */
 export function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
-  const identity = binIdentity(bin)
+  return readCodexVersion(bin, binIdentity(bin), env, added, signal)
+}
+
+function readCodexVersion(bin: string, identity: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
   // Only what the added environment changes from Orbit's own can change what --version says, and it counts as a
   // digest: the key is written to a file, and that environment may hold keys or tokens. Orbit's own (all of it, as the
   // app passes it) differs every launch (launchd numbers its service, a boot changes SSH_AUTH_SOCK) and is left out.

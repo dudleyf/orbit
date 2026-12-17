@@ -59,11 +59,13 @@ export interface McpStdioServer {
 }
 
 /** The `orbit` MCP server of run `runId` on `provider`. Throws on a run id the relay would refuse. */
-export function sessionToolsServer(runId: string, provider: CliProvider): McpStdioServer {
+export function sessionToolsServer(runId: string, provider: CliProvider, chrome?: boolean): McpStdioServer {
   if (!isRunId(runId)) throw new Error(`Run id ${JSON.stringify(runId)} is not one the session tools take`)
-  return { command: '/usr/bin/perl', args: [sessionToolsRelayPath(), sessionToolsSocketPath(), runId, String(relayWaitS(provider))] }
+  const args = [sessionToolsRelayPath(), sessionToolsSocketPath(), runId, String(relayWaitS(provider))]
+  if (provider === 'codex' && chrome === true) args.push('codex-chrome')
+  return { command: '/usr/bin/perl', args }
 }
 
 /** The `orbit` MCP server a run on `provider` gets: its own when it asks for the session tools and has tools at all, else null. */
-export const sessionToolsFor = (cfg: Pick<RunConfig, 'runId' | 'sessionTools' | 'tools'>, provider: CliProvider): McpStdioServer | null =>
-  cfg.sessionTools && cfg.tools !== 'none' ? sessionToolsServer(cfg.runId, provider) : null
+export const sessionToolsFor = (cfg: Pick<RunConfig, 'runId' | 'sessionTools' | 'tools' | 'chrome'>, provider: CliProvider): McpStdioServer | null =>
+  cfg.sessionTools && cfg.tools !== 'none' ? sessionToolsServer(cfg.runId, provider, cfg.chrome) : null

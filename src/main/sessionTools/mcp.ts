@@ -248,10 +248,18 @@ interface McpServerSpec {
   call(name: unknown, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<string> | null
 }
 
+// The extension needs a turn-scoped host supplied by ChatGPT Desktop. The same Computer Use tool can
+// operate Chrome as a Mac app independently. Only suggest that route on an enabled Codex launch.
+const CHROME_FALLBACK =
+  'If Chrome reports "The browser access host is unavailable", use native Computer Use in cua_repl with ' +
+  'await cua.getApp("Google Chrome") and its window controls for permitted Chrome tasks. ' +
+  'Keep the same site and permission limits. Never switch after a denial or when the user requires the extension. ' +
+  'Use a new window for new work and leave existing tabs alone.'
+
 /** The `orbit` server of run `runId`: Orbit's session tools. */
-const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerSpec => ({
+const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome: boolean): McpServerSpec => ({
   name: SESSION_TOOLS_SERVER,
-  instructions: INSTRUCTIONS,
+  instructions: codexChrome ? CHROME_FALLBACK + ' ' + INSTRUCTIONS : INSTRUCTIONS,
   tools: TOOLS,
   call(name, args, signal) {
     if (name === START_TOOL) return tools.start(runId, args, signal)
@@ -269,8 +277,8 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerS
  * The answer to one MCP message from run `runId`'s CLI to its `orbit` server, or null for a notification (nothing is
  * sent back). A tool that fails answers with its reason as an error result the model reads, never a protocol error.
  */
-export function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
-  return answerMcpWith(sessionToolsSpec(runId, tools), message, version, signal, calls)
+export function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls, codexChrome = false): Promise<object | null> {
+  return answerMcpWith(sessionToolsSpec(runId, tools, codexChrome), message, version, signal, calls)
 }
 
 /** The answer to one MCP message to `spec`'s server, or null for a notification. */

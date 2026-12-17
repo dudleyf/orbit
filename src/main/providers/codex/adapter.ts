@@ -25,6 +25,7 @@ import { sameFolders } from '../../../shared/extraFolders'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
   CODEX_INITIALIZE,
+  binIdentity,
   codexServerBusyThreads,
   codexServerLogSince,
   codexServerLogSize,
@@ -149,6 +150,8 @@ export interface CodexAdapterOptions {
    * `spawn` and no steps given, nothing, since that child ends with its connection.
    */
   serverSteps?: CodexServerSteps
+  /** Another session can be between resume and send even when no turn has started yet. */
+  launchPending?: (runId: string, caller?: AbortSignal) => boolean
   /** Brings the folder's injection folder (the skills of other providers, as Codex skills) up to date, for skills/extraRoots/set. Required, so none skips the built-ins (skillInjector). */
   injectSkills: InjectSkills
   /**
@@ -511,6 +514,8 @@ interface Link {
   close(): void
   /** Orbit's app-server's OpenRouter key digest (serverEnvKey) once it is ensured; a child's: never set. */
   serverEnvKey?: string
+  /** Only a detached server may survive a replacement of its executable. */
+  binaryReplaced?(): boolean
 }
 
 interface Connection {
@@ -1133,6 +1138,23 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
+   * A ChatGPT update can move the running server out of the signed app bundle. Before new work, let
+   * ensureCodexServer recheck the process even if Orbit stayed open. Only let go of idle sessions:
+   * the supervisor resumes them before sending. The server also checks for turns we cannot see.
+   */
+  private refreshServer(caller?: AbortSignal): void {
+    const conn = this.conn
+    if (!conn?.up || conn.rpc.inFlight || this.waitingBeforeSession || this.resuming.size || this.turnStarts) return
+    if (this.landings.size || this.requests.size || this.relays.size || !conn.link.binaryReplaced?.()) return
+    for (const s of this.sessions.values()) {
+      if (s.activeTurnId || s.starting || s.held || s.realtime || s.ownTurn || s.goalActive || s.externalRelay) return
+      if (this.opts.launchPending?.(s.runId, caller)) return
+    }
+    this.drop(conn)
+    this.tellConnection(false)
+  }
+
+  /**
    * Starts a thread, or with cfg.forkFrom forks that thread into a new one (the app-server copies its history from
    * disk and never writes the original), then sends the first message as its first turn, or runs the Codex command it
    * calls.
@@ -1142,6 +1164,7 @@ export class CodexAdapter implements ProviderAdapter {
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     // A model on a route Orbit cannot take (OpenRouter with no key) is refused here, before any Codex call.
     const found = await this.modelRoute(cfg.model)
+    this.refreshServer(signal)
     const res = await this.beforeSession(
       signal,
       async () => {
@@ -1578,8 +1601,9 @@ export class CodexAdapter implements ProviderAdapter {
     this.unsubscribe(threadId)
   }
 
-  /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
+  /** Reuse a live session on the current server, and share any resume already in progress. */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
+    this.refreshServer(signal)
     const live = this.sessions.get(cfg.runId)
     if (live) {
       // A reattached thread takes no new turn on a route Orbit cannot take now (no key, or a shell key its server lacks).
@@ -2975,6 +2999,10 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
       const server = await ensureCodexServer({ bin, args, env, signal: stopping.signal })
       // An older record's key is unknown, read as none (ensureCodexServer does the same).
       link.serverEnvKey = server.envKey ?? ''
+      link.binaryReplaced = () => {
+        const current = binIdentity(bin)
+        return current !== '' && current !== server.binIdentity
+      }
       logFrom = codexServerLogSize()
       lines = await connectCodexServer(server.sock)
     } catch (err) {

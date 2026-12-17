@@ -2894,6 +2894,18 @@ describe('Chrome', () => {
     }
   })
 
+  it('passes Chrome availability to the session tools on start and resume', async () => {
+    const { adapter, server } = setup('simple')
+    const enabled = { chrome: true, sessionTools: true } as const
+    await adapter.start(cfg({ ...enabled, runId: 'r1' }), msg('hi'))
+    await adapter.resume({ ...cfg({ ...enabled, runId: 'r2' }), nativeRef: '019a0000-0000-7000-8000-00000000beef' })
+    for (const [method, id] of [['thread/start', 'r1'], ['thread/resume', 'r2']] as const) {
+      expect(server().sent(method)[0]!['params']).toMatchObject({
+        config: { mcp_servers: { orbit: sessionToolsServer(id, 'codex', true) } },
+      })
+    }
+  })
+
   it('Chrome off with no runtime that has chrome leaves the thread config alone', async () => {
     const { adapter, server } = setup('simple', {}, withRuntime('iab,mcpapps'))
     await adapter.start(cfg({ chrome: false }), msg('hi'))

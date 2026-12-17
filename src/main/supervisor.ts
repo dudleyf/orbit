@@ -360,6 +360,7 @@ export class RunSupervisor {
   private takingOver = new Set<string>()
   /** Runs whose session Orbit's terminal holds (openTerminal): no send of Orbit's goes there until it lets go. */
   private readonly terminalHeld = new Set<string>()
+  private sharedTerminalStarts = 0
   /**
    * Held runs whose TUI took a prompt its record does not show yet (terminalSubmitted): when, and how many reads looked
    * for it. Each counts at a quit (terminalTurnCount) until a read finds the record written since.
@@ -918,6 +919,11 @@ export class RunSupervisor {
     return runIdsOfSession(this.db, provider, nativeRef).some((id) => adapter.holdsLive?.(id) && !isTerminal(getRun(this.db, id)!.status))
   }
 
+  /** Keep subscriptions from the terminal's initial join through relay registration, and across resume/send. */
+  codexLaunchPending(runId: string, caller?: AbortSignal): boolean {
+    return this.sharedTerminalStarts > 0 || this.reattaching.has(runId) || this.outbox.sending(runId, caller)
+  }
+
   /** Whether Orbit's terminal holds the run's session (openTerminal): nothing of Orbit's is sent there until it ends. */
   terminalHolds(runId: string): boolean {
     return this.terminalHeld.has(runId)
@@ -1054,8 +1060,13 @@ export class RunSupervisor {
     if (adapter.terminalShares) {
       // Orbit joins the thread first (a run it drives), so it hears the TUI's turns and approvals as they come.
       // Only the wait is cancelled, never the resume: a send in the meantime joins the same one.
-      if (!isObserved(run)) await unlessAborted(adapter.resume(cfg), signal)
-      return this.terminalLaunch(adapter, cfg, signal)
+      this.sharedTerminalStarts++
+      try {
+        if (!isObserved(run)) await unlessAborted(adapter.resume(cfg), signal)
+        return await this.terminalLaunch(adapter, cfg, signal)
+      } finally {
+        this.sharedTerminalStarts--
+      }
     }
     if (this.terminalHeld.has(runId)) throw new Error(TERMINAL_ALREADY_HOLDS)
     // Held from the first check, so a send or a second open meanwhile is refused; dropped again on any refusal.

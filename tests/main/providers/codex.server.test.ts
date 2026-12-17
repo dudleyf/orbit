@@ -7,7 +7,7 @@ import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { CodexAdapter, SHELL_KEY_STALE, TERMINAL_ROOTS } from '../../../src/main/providers/codex/adapter'
 import { KEEPER_ANSWER_MS } from '../../../src/main/keeper/trust'
@@ -15,6 +15,8 @@ import { CODEX_DISPOSE_MS, QUIT_LET_GO_MS } from '../../../src/main/providers/ty
 import { codexOrbitsDir, orbitRunning } from '../../../src/main/keeper/codexWatch'
 import {
   type CodexServerRecord,
+  binIdentity,
+  checkConnection,
   codexServerBusyThreads,
   codexServerLogPath,
   connectCodexServer,
@@ -102,7 +104,137 @@ describe('ensureCodexServer', () => {
     const first = await ensure()
     const again = await ensure()
     expect(again).toEqual(first)
+    expect(first).not.toHaveProperty('binIdentity')
     expect(alive(first.pid)).toBe(true)
+  })
+
+  describe('native executable identity', () => {
+    const bin = () => join(home, 'codex')
+    let fixtureDir: string
+
+    beforeAll(async () => {
+      fixtureDir = shortOrbitHome()
+      const source = join(fixtureDir, 'codex.c')
+      // Build a native launcher once so each test can replace a real executable at the same path.
+      writeFileSync(source, `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        puts("codex-cli 1.0.0");
+        return 0;
+    }
+    const char *fake = getenv("ORBIT_TEST_FAKE_CODEX");
+    if (fake) execv(fake, argv);
+    return 1;
+}
+`)
+      await promisify(execFile)('/usr/bin/clang', [source, '-o', join(fixtureDir, 'codex')])
+    })
+
+    afterAll(() => rmSync(fixtureDir, { recursive: true, force: true }))
+
+    beforeEach(() => copyFileSync(join(fixtureDir, 'codex'), bin()))
+
+    async function ensureNative(env: Record<string, string> = {}): Promise<CodexServerRecord> {
+      const record = await ensureCodexServer({ bin: bin(), args: ARGS, env: { ORBIT_TEST_FAKE_CODEX: FAKE, ...env } })
+      started.add(record.pid)
+      return record
+    }
+
+    function replaceBinary(): void {
+      const replacement = join(home, 'replacement')
+      copyFileSync(bin(), replacement)
+      renameSync(replacement, bin())
+    }
+
+    it('reuses the server when the executable identity is unchanged', async () => {
+      const first = await ensureNative()
+      expect(first.binIdentity).toBe(binIdentity(bin()))
+      expect(first.binIdentity).toBeTruthy()
+      expect(readCodexServerRecord()).toEqual(first)
+      await expect(ensureNative()).resolves.toEqual(first)
+    })
+
+    it('restarts an idle server whose executable was replaced at the same path and version', async () => {
+      const first = await ensureNative({ FAKE_CODEX_LOADED: 't-idle' })
+      const oldInode = statSync(bin()).ino
+      replaceBinary()
+      expect(statSync(bin()).ino).not.toBe(oldInode)
+
+      const replaced = await ensureNative()
+      expect(replaced.version).toBe(first.version)
+      expect(replaced.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(replaced.binIdentity).toBe(binIdentity(bin()))
+      expect(replaced.binIdentity).not.toBe(first.binIdentity)
+      expect(readCodexServerRecord()).toEqual(replaced)
+    })
+
+    it('keeps the old executable while a turn is active and replaces it on the next idle ensure', async () => {
+      const first = await ensureNative({ FAKE_CODEX_LOADED: 't-busy', FAKE_CODEX_ACTIVE: 't-busy' })
+      replaceBinary()
+
+      await expect(ensureNative()).resolves.toEqual(first)
+      expect(readCodexServerRecord()).toEqual(first)
+      expect(alive(first.pid)).toBe(true)
+
+      const check = (await checkConnection(first.sock))!
+      try {
+        await check.rpc.request('fake/thread', { thread: { id: 't-busy', status: { type: 'idle' }, turns: [] } })
+      } finally {
+        check.close()
+      }
+      const replaced = await ensureNative()
+      expect(replaced.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(replaced.binIdentity).toBe(binIdentity(bin()))
+    })
+
+    it('refreshes a live adapter before the next idle resume, preserving another launch in progress', async () => {
+      let pending = true
+      const adapter = new CodexAdapter({
+        injectSkills: noSkills, binPath: bin(), env: { ORBIT_TEST_FAKE_CODEX: FAKE },
+        launchPending: (id) => pending && id === 'a',
+      })
+      const cfg = (id: string) => ({ runId: id, nativeRef: 'thread-' + id, folder: home, model: 'test', permissionProfile: 'auto' as const })
+      const first = await ensureNative()
+      try {
+        await adapter.resume(cfg('a'))
+        await adapter.call('fake/log', {})
+        replaceBinary()
+        await adapter.resume(cfg('b'))
+        await adapter.call('fake/log', {})
+        expect(adapter.connectionGen).toBe(1)
+        expect(alive(first.pid)).toBe(true)
+        pending = false
+        await adapter.resume(cfg('b'))
+        const next = readCodexServerRecord()!
+        started.add(next.pid)
+        expect(adapter.connectionGen).toBe(2)
+        expect(next.pid).not.toBe(first.pid)
+        expect(next.binIdentity).toBe(binIdentity(bin()))
+        expect(alive(first.pid)).toBe(false)
+      } finally {
+        await adapter.dispose()
+      }
+    })
+
+    it('restarts an idle native server from a legacy record once', async () => {
+      const first = await ensureNative({ FAKE_CODEX_LOADED: 't-idle' })
+      const { binIdentity: _identity, ...legacy } = first
+      writeFileSync(codexServerRecordPath(), JSON.stringify(legacy))
+
+      const replaced = await ensureNative()
+      expect(replaced.version).toBe(first.version)
+      expect(replaced.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(replaced.binIdentity).toBe(first.binIdentity)
+      await expect(ensureNative()).resolves.toEqual(replaced)
+    })
   })
 
   it('restarts on a version mismatch when no loaded thread has an active turn', async () => {
