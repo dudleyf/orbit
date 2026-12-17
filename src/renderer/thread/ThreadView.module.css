@@ -384,3 +384,21 @@
 .hiddenInPlace {
   visibility: hidden;
 }
+
+.history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-sm);
+}
+
+/* Anchor a visible message when earlier pages are inserted below these controls. */
+.scroll[data-partial-history] .header,
+.history {
+  overflow-anchor: none;
+}
+
+/* An explicit load keeps the controls in view so keyboard readers can continue into the new rows. */
+.scroll:has(.history:focus-within) {
+  overflow-anchor: none;
+}

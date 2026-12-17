@@ -1,6 +1,7 @@
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
-import { Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
 import { runAgent } from '../composer/RunSettings'
@@ -52,13 +53,15 @@ import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
 import { filePath, toolsSummary, toolView } from './toolViews'
 import type { ToolView } from './toolViews'
-import { LocalImageRow, RefreshImages } from './LocalImages'
+import { LocalImageRow, RefreshImages, ShowAllImageHistory } from './LocalImages'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
 import { useModels } from '../state/useModels'
 import type { ShiftLink } from '../../shared/shifts'
 import { ShiftStrip } from '../shifts/ShiftLinks'
+import { useThreadHistory } from './useThreadHistory'
+import { isTextField } from '../textField'
 
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
@@ -145,8 +148,6 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const refreshRevision = useRef(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const historyRef = useRef<Visit['threadStart']>(undefined)
-  const lastInput = useRef(-Infinity)
   const atBottom = useRef(true)
   // A reply that moves the view takes voice with it; any other move ends voice.
   const voiceFollow = useVoiceFollow()
@@ -256,6 +257,12 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const onScreen = useAttended() && !covered
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
   const items = data?.thread?.items ?? []
+  const history = useThreadHistory(data?.thread?.items, visit, scrollRef)
+  const refreshImages = useContext(RefreshImages)
+  const firstMounted = items[history.from]?.id
+  useLayoutEffect(() => {
+    refreshImages()
+  }, [firstMounted, refreshImages])
   const last = items.at(-1) ?? null
   const lastSize = last ? itemSize(last) : 0
   // The newest item, at its current size, counts as seen once Chad is at the end of the thread with it on screen.
@@ -311,13 +318,28 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     holdFirst.current ??= pendingRef.current !== null
     place()
   }, [data, place, visit])
+  // Save the offset with the layout it belongs to. Prepending at scrollTop zero resizes the
+  // content without a scroll event. An approval placed by the app is not a reader position.
+  const savePosition = useCallback(() => {
+    const el = scrollRef.current
+    if (!visit || !el || holdFirst.current !== false) return
+    if (atBottom.current) delete visit.scroll
+    else visit.scroll = el.scrollTop
+    const from = history.historyRef.current
+    if (!atBottom.current && from) visit.threadStart = from
+    else delete visit.threadStart
+  }, [visit, history.historyRef])
   // A size change with no read (an image arriving, the window resized) keeps the same place.
   const contentRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const observer = new ResizeObserver(place)
+    const observer = new ResizeObserver(() => {
+      place()
+      savePosition()
+      history.fillViewport()
+    })
     for (const el of [scrollRef.current, contentRef.current]) if (el) observer.observe(el)
     return () => observer.disconnect()
-  }, [place])
+  }, [place, savePosition, history.fillViewport])
   // What Chad sends shows at the end: the view follows it there, leaving the approvals it opened on.
   const followEnd = () => {
     followRequested.current = true
@@ -330,17 +352,30 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     const el = scrollRef.current
     if (!el) return
     atBottom.current = nearEnd(el)
-    if (visit) {
-      // Save the offset and the layout it belongs to together. The next prepend may precede its scroll event.
-      if (atBottom.current) delete visit.scroll
-      else visit.scroll = el.scrollTop
-      const from = historyRef.current
-      if (!atBottom.current && from) visit.threadStart = from
-      else delete visit.threadStart
-    }
     if (holdFirst.current && Math.abs(el.scrollTop - (heldAt.current ?? el.scrollTop)) > 1) holdFirst.current = false
+    savePosition()
     noteSeen()
   }
+
+  // An explicit request can be followed by Back before resize or scroll is delivered.
+  const expandHistory = useCallback((expand: () => void) => {
+    flushSync(expand)
+    savePosition()
+  }, [savePosition])
+  const hasEarlierHistory = history.from > 0
+  useEffect(() => {
+    if (!hasEarlierHistory || covered) return
+    // Chromium dispatches Select All on the body before computing the range, including
+    // from Electron's native menu. A drag starts on the text and an editor targets itself.
+    const onSelectStart = (event: Event) => {
+      if (event.defaultPrevented || event.target !== document.body) return
+      const active = document.activeElement
+      if (!active || !scrollRef.current?.contains(active) || isTextField(active) || active.closest('.xterm')) return
+      if (!document.querySelector('[role="dialog"]')) expandHistory(history.showAll)
+    }
+    document.addEventListener('selectstart', onSelectStart)
+    return () => document.removeEventListener('selectstart', onSelectStart)
+  }, [hasEarlierHistory, covered, history.showAll, expandHistory])
 
   // What turn-by-turn voice speaks; read once per thread read, not on every render.
   // Keyed on what it reads, so a shell command's streaming output does not redo it.
@@ -517,8 +552,8 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   // Another session's thread does not show this one's failed command.
   useEffect(() => setRunError(null), [key])
 
-  return (
-    // The viewer steps through every image on the page: the thread's, and those in the cards waiting on Chad.
+  const view = (
+    // The viewer steps through every mounted image on the page: the thread's, and those in the cards waiting on Chad.
     <div className={styles.view} data-image-scope="" data-wide={wide || undefined}>
       <div className={styles.bar}>
         <div className={styles.measure}>
@@ -597,7 +632,8 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
           )}
         </div>
       </div>
-      <div ref={scrollRef} className={styles.scroll} onScroll={onScroll}>
+      <div ref={scrollRef} className={styles.scroll} data-partial-history={history.from > 0 || undefined} onScroll={onScroll}
+        tabIndex={history.from > 0 ? 0 : -1} role="region" aria-label="Session transcript">
         <div ref={contentRef} className={styles.measure}>
           {loadError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
@@ -611,15 +647,27 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
               Orbit cannot read this session's record
             </Text>
           )}
+          {history.from > 0 && (
+            <div ref={history.controlsRef} className={styles.history}>
+              <Text as="span" variant="body-sm" tone="tertiary" role="status">
+                {`${history.from.toLocaleString()} earlier messages`}
+              </Text>
+              <Button hierarchy="secondary" size="xs" onClick={() => {
+                if (history.from <= PAGE_SIZE) scrollRef.current?.focus({ preventScroll: true })
+                expandHistory(history.loadEarlier)
+              }}>Load earlier messages</Button>
+              <Button hierarchy="ghost" size="xs" onClick={() => {
+                scrollRef.current?.focus({ preventScroll: true })
+                expandHistory(history.showAll)
+              }}>Show all messages</Button>
+            </div>
+          )}
           {data && (data.thread || data.shells.length > 0 || failure || data.step) && (
             <ol className={styles.items} aria-label="Thread">
               {data.thread && (
                 <RecordedItems
                   items={data.thread.items}
-                  historyRef={historyRef}
-                  lastInput={lastInput}
-                  visit={visit}
-                  hasPending={open.length > 0}
+                  from={history.from}
                   markAt={markAt}
                   provider={data.provider}
                   folder={pathsFolder}
@@ -748,7 +796,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
         </div>
       </div>
       {composerProps && (
-        <div className={styles.dock} onInputCapture={() => { lastInput.current = performance.now() }}>
+        <div className={styles.dock}>
           <div className={styles.measure}>
             {data && (data.approvals.length > 0 || nextStep) && (
               // What the session waits on where it runs, answered from here, right above the composer: its tool approvals,
@@ -807,6 +855,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
       )}
     </div>
   )
+  return <ShowAllImageHistory.Provider value={history.from > 0 ? history.showAll : undefined}>{view}</ShowAllImageHistory.Provider>
 }
 
 /** The sessions whose terminal panel is open in this window, so it stays open across leaving and coming back. */
@@ -972,64 +1021,15 @@ interface ItemProps {
   onRunCommand?: ((command: string, watched?: boolean) => void) | undefined
 }
 
-/** More than a screenful, so even a thread of short tool summaries fills the view on first paint. */
-const FIRST_MESSAGES = PAGE_SIZE
-const HISTORY_BATCH = 480
-const TYPING_PAUSE_MS = 150
-const HISTORY_FRAMES_WHILE_TYPING = 8
-
-/** Paint the newest messages first. Chromium anchors a reader who scrolls up while earlier rows mount above them.
- * The thread's resize observer keeps following the end. A saved pixel offset needs the layout it came from. */
 const RecordedItems = memo(function RecordedItems({
-  items, markAt, historyRef, lastInput, visit, hasPending, provider, folder, onOpenLink, onRunCommand
+  items, markAt, from, provider, folder, onOpenLink, onRunCommand
 }: Omit<ItemProps, 'item'> & {
   items: ThreadItem[]
   markAt: string | null
-  historyRef: MutableRefObject<Visit['threadStart']>
-  lastInput: MutableRefObject<number>
-  visit?: Visit
-  hasPending: boolean
+  from: number
 }) {
-  // Track the first mounted row by ID. A live record can drop entries above it or insert a notice.
-  // If that row disappears, show the whole replacement rather than risk evicting a focused row.
-  const [first, setFirst] = useState(() => {
-    if (visit?.scroll !== undefined) {
-      const saved = visit.threadStart
-      if (!saved) return null
-      // If the saved row was removed while away, restore near its successor, not the start of the transcript.
-      if (items.some((item) => item.id === saved.id)) return saved.id
-      return items[saved.index]?.id ?? items.at(-FIRST_MESSAGES)?.id ?? null
-    }
-    return hasPending || items.length <= HISTORY_BATCH ? null : items[items.length - FIRST_MESSAGES]!.id
-  })
-  const from = first === null ? 0 : Math.max(0, items.findIndex((item) => item.id === first))
-  if (first !== null && !from) setFirst(null)
-  const refreshImages = useContext(RefreshImages)
-  useLayoutEffect(() => {
-    const previous = historyRef.current
-    historyRef.current = first === null ? undefined : { id: first, index: from }
-    if (previous && previous.id !== first) refreshImages()
-  }, [first, from, historyRef, refreshImages])
-  const next = from > HISTORY_BATCH ? items[from - HISTORY_BATCH]!.id : null
-  const small = from > PAGE_SIZE ? items[from - PAGE_SIZE]!.id : null
-  useEffect(() => {
-    if (first === null) return
-    let frames = 0
-    let frame = requestAnimationFrame(prepend)
-    function prepend() {
-      // React can interrupt rendering, but committing the new DOM and laying it out block input.
-      // Keep making progress during sustained typing, then resume full batches between bursts.
-      const typing = performance.now() - lastInput.current < TYPING_PAUSE_MS
-      if (typing && ++frames < HISTORY_FRAMES_WHILE_TYPING) {
-        frame = requestAnimationFrame(prepend)
-        return
-      }
-      startTransition(() => setFirst(typing ? small : next))
-    }
-    return () => cancelAnimationFrame(frame)
-  }, [first, next, small, lastInput])
   // Bound both React reconciliation and Chromium flex layout on a streaming edit. Match against
-  // committed pages only: a background history render can be interrupted by the next update.
+  // committed pages only: React can interrupt a render.
   const committed = useRef<HistoryPage[]>([])
   const pages = useMemo(() => historyPages(items, committed.current), [items])
   useLayoutEffect(() => { committed.current = pages }, [pages])

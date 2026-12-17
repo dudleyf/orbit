@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { ImageViewer } from '../../src/renderer/thread/LocalImages'
 import { OpenExternal } from '../../src/renderer/openExternal'
@@ -8,6 +8,7 @@ import type { Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
+import { useThreadHistory } from '../../src/renderer/thread/useThreadHistory'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
 import { ThreadUpdates } from '../../src/shared/threadUpdates'
@@ -945,23 +946,25 @@ describe('ThreadView', () => {
     const replies = (length: number) =>
       Array.from({ length }, (_, i) => ({ id: 'id' + i, kind: 'assistant' as const, text: 'Reply ' + i, at: null }))
 
-    function controlFrames() {
-      const frames = new Map<number, FrameRequestCallback>()
-      let ticket = 0
-      vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
-        frames.set(++ticket, fn)
-        return ticket
+    function watchHistory() {
+      let latest: IntersectionObserverCallback
+      const disconnect = vi.fn()
+      vi.stubGlobal('IntersectionObserver', class {
+        constructor(callback: IntersectionObserverCallback) { latest = callback }
+        observe() {}
+        disconnect = disconnect
       })
-      vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-      return () => act(() => {
-        const ready = [...frames.values()]
-        frames.clear()
-        for (const fn of ready) fn(0)
+      const intersect = (isIntersecting = true) => act(() => {
+        latest([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver)
       })
+      const enter = () => {
+        intersect(false)
+        intersect()
+      }
+      return { intersect, enter, disconnect }
     }
 
     it.each([true, false])('keeps earlier images reachable after the opener disappears (duplicate remaining: %s)', async (duplicate) => {
-      const frame = controlFrames()
       const items = replies(500)
       items[0]!.text = '![first](out/first.png)'
       if (duplicate) items[498]!.text = '![last](out/last.png)'
@@ -975,12 +978,11 @@ describe('ThreadView', () => {
       act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
       await waitFor(() => expect(thumb).not.toBeInTheDocument())
       expect(screen.queryByAltText('first.png')).toBeNull()
-      frame()
+      fireEvent.click(screen.getByRole('button', { name: 'Show earlier images' }))
       expect(await screen.findByText('2 of 2')).toBeInTheDocument()
     })
 
     it('keeps the beginning of a shorter replacement mounted when it grows again', async () => {
-      controlFrames()
       const items = replies(500)
       const { set, emit } = show(thread({ thread: { items } }))
       await screen.findByText('Reply 499')
@@ -993,10 +995,11 @@ describe('ThreadView', () => {
     })
 
     it('preserves a focused first row through removals and notice insertions above it', async () => {
-      const frame = controlFrames()
+      const { intersect } = watchHistory()
       const items: ThreadItem[] = replies(500)
       items[420] = { kind: 'tools', id: 'tools', calls: [{ name: 'Read', summary: 'notes.md' }] }
       const { view, set, emit } = show(thread({ thread: { items } }))
+      layout(view)
       await screen.findByText('Reply 499')
       const fold = view.container.querySelector<HTMLButtonElement>('ol[aria-label="Thread"] button[aria-expanded]')!
       fireEvent.click(fold)
@@ -1005,7 +1008,9 @@ describe('ThreadView', () => {
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
       await screen.findByText('New tail')
       expect(fold).toHaveFocus()
-      frame()
+      intersect()
+      fireEvent.click(screen.getByRole('button', { name: 'Show all messages' }))
+      fold.focus()
       set(thread({ thread: { items: [{ kind: 'notice', id: 'slow', text: 'Changing speed', at: '2026-12-17T00:00:00Z' }, ...items] } }))
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
       await screen.findByText('Changing speed')
@@ -1030,7 +1035,6 @@ describe('ThreadView', () => {
     })
 
     it('restores the saved start when only a few messages remain after it', async () => {
-      controlFrames()
       const f = fakeBridge(thread({ thread: { items: replies(500) } }))
       const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id460', index: 460 } }
       const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
@@ -1041,7 +1045,6 @@ describe('ThreadView', () => {
     })
 
     it('restores near the saved row when that row has been removed while away', async () => {
-      controlFrames()
       const items = replies(500).filter((item) => item.id !== 'id420')
       const f = fakeBridge(thread({ thread: { items } }))
       const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id420', index: 420 } }
@@ -1052,41 +1055,35 @@ describe('ThreadView', () => {
       expect(size.scrollTop).toBe(500)
     })
 
-    it('yields history to edits, makes progress through continuous typing and catches up on a pause', async () => {
-      const frame = controlFrames()
+    it('keeps history bounded while typing and streaming, and catches up on request without disturbing the draft', async () => {
+      const { intersect, enter } = watchHistory()
       const { view, set, emit } = show(thread({ thread: { items: replies(1100) } }))
       layout(view)
       await screen.findByText('Reply 1099')
       const box = screen.getByRole('combobox', { name: 'Message' }) as HTMLTextAreaElement
       box.focus()
-      const now = vi.spyOn(performance, 'now').mockReturnValue(100)
-      try {
-        for (let i = 0; i < 8; i++) {
-          fireEvent.input(box, { target: { value: 'draft ' + i } })
-          box.setSelectionRange(2, 2)
-          if (i === 3) {
-            set(thread({ thread: { items: replies(1101) } }))
-            act(() => emit({ kind: 'thread', key: 'run:r1' }))
-            await screen.findByText('Reply 1100')
-          }
-          frame()
-          if (!i) expect(screen.queryByText('Reply 1019')).toBeNull()
+      for (let i = 0; i < 8; i++) {
+        fireEvent.input(box, { target: { value: 'draft ' + i } })
+        box.setSelectionRange(2, 2)
+        if (i === 3) {
+          set(thread({ thread: { items: replies(1101) } }))
+          act(() => emit({ kind: 'thread', key: 'run:r1' }))
+          await screen.findByText('Reply 1100')
         }
-        expect(screen.getByText('Reply 940')).toBeInTheDocument()
-        expect(screen.queryByText('Reply 939')).toBeNull()
-        now.mockReturnValue(500)
-        frame()
-        expect(screen.getByText('Reply 460')).toBeInTheDocument()
-        expect(box).toHaveFocus()
-        expect(box).toHaveValue('draft 7')
-        expect(box.selectionStart).toBe(2)
-      } finally {
-        now.mockRestore()
+        intersect(i === 7)
+        if (!i) expect(screen.queryByText('Reply 1019')).toBeNull()
       }
+      expect(screen.getByText('Reply 940')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 939')).toBeNull()
+      for (let i = 0; i < 6; i++) enter()
+      expect(screen.getByText('Reply 460')).toBeInTheDocument()
+      expect(box).toHaveFocus()
+      expect(box).toHaveValue('draft 7')
+      expect(box.selectionStart).toBe(2)
     })
 
     it('opens long history at the tail, keeps streamed items mounted and cancels pending batches on navigation', async () => {
-      const frame = controlFrames()
+      const { intersect, enter, disconnect } = watchHistory()
       const items = replies(1100)
       const t = thread({ thread: { items } })
       const f = fakeBridge(t)
@@ -1101,19 +1098,18 @@ describe('ThreadView', () => {
       expect(start).toEqual({ id: 'id1020', index: 1020 })
       await addItem(t, 'Streaming now', f.set, f.emit)
       expect(screen.getByText('Reply 1020')).toBeInTheDocument()
-      frame()
+      for (let i = 0; i < 6; i++) enter()
       expect(visit.threadStart).toBe(start) // No scroll event for the new layout yet.
       expect(screen.getByText('Reply 1099')).toBe(tail)
       scrollTo(1000)
       const partial = visit.threadStart
       expect(partial).toEqual({ id: 'id540', index: 540 })
-      frame()
+      for (let i = 0; i < 6; i++) enter()
       expect(screen.getByText('Reply 100')).toBeInTheDocument()
-      const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+      disconnect.mockClear()
       view.unmount()
-      expect(cancel).toHaveBeenCalled()
-      cancel.mockRestore()
-      frame()
+      expect(disconnect).toHaveBeenCalled()
+      intersect()
       expect(visit.threadStart).toBe(partial)
 
       const back = open()
@@ -1122,8 +1118,7 @@ describe('ThreadView', () => {
       expect(visit.threadStart).toBe(partial)
       expect(size.scrollTop).toBe(1000)
       expect(screen.queryByText('Reply 0')).toBeNull()
-      frame()
-      frame()
+      for (let i = 0; i < 7; i++) enter()
       scrollBack(1000)
       expect(visit.threadStart).toBeUndefined()
       expect(screen.getByText('Reply 0')).toBeInTheDocument()
@@ -1135,6 +1130,233 @@ describe('ThreadView', () => {
       const restoredLayout = layout(restored)
       await screen.findByText('Reply 0')
       expect(restoredLayout.size.scrollTop).toBe(1000)
+    })
+
+    it('bounds a 12,000-row thread and reveals a left-off marker without changing a mounted selection', async () => {
+      const { intersect } = watchHistory()
+      const items = replies(12_000)
+      saveLeftOff('run:r1', { item: 'id11917', size: items[11917]!.text.length })
+      const { view } = show(thread({ thread: { items } }))
+      layout(view)
+      const tail = await screen.findByText('Reply 11999')
+      const transcript = screen.getByRole('list', { name: 'Thread' })
+      expect(transcript.querySelectorAll('[role="listitem"]')).toHaveLength(80)
+      expect(screen.queryByRole('listitem', { name: 'Where you left off' })).toBeNull()
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      const range = document.createRange()
+      range.selectNodeContents(tail)
+      selection.addRange(range)
+      try {
+        expect(selection.toString()).toBe('Reply 11999')
+        intersect(false)
+        expect(transcript.querySelectorAll('[role="listitem"]')).toHaveLength(80)
+        intersect()
+        expect(transcript.querySelectorAll('[role="listitem"]')).toHaveLength(161)
+        expect(screen.getByRole('listitem', { name: 'Where you left off' })).toBeInTheDocument()
+        expect(screen.getByText('Reply 11999')).toBe(tail)
+        expect(selection.toString()).toBe('Reply 11999')
+      } finally {
+        selection.removeAllRanges()
+      }
+    })
+
+    it('restores an expanded page at the very top without another scroll event', async () => {
+      const { intersect } = watchHistory()
+      const f = fakeBridge(thread({ thread: { items: replies(500) } }))
+      const visit: Visit = { key: 'session:run:r1' }
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = open()
+      const { scrollTo } = layout(view)
+      const earlier = await screen.findByRole('button', { name: 'Load earlier messages' })
+      earlier.focus()
+      scrollTo(0)
+      intersect()
+      fireEvent.click(earlier)
+      expect(visit.threadStart).toEqual({ id: 'id340', index: 340 })
+      view.unmount()
+
+      const { size } = layout(open())
+      await screen.findByText('Reply 340')
+      intersect()
+      expect(screen.queryByText('Reply 339')).toBeNull()
+      expect(size.scrollTop).toBe(0)
+    })
+
+    it('holds the first approval through Back and resize until the reader moves', async () => {
+      const f = fakeBridge(thread({ thread: { items: replies(500) }, pending: [approval('p1', 'git push')] }))
+      const visit: Visit = { key: 'session:run:r1' }
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = open()
+      const first = layout(view)
+      await screen.findByText('git push')
+      expect(screen.getByText('Reply 420')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 419')).toBeNull()
+      first.scrollTo(first.size.scrollTop)
+      expect(visit.scroll).toBeUndefined()
+      view.unmount()
+
+      const { size, grow, scrollTo } = layout(open())
+      await screen.findByText('git push')
+      grow(60)
+      expect(size.scrollTop).toBe(2060)
+      scrollTo(1000)
+      expect(visit.scroll).toBe(1000)
+      grow(60)
+      expect(size.scrollTop).toBe(1000)
+    })
+
+    it('provides keyboard-accessible controls to load pages and reveal the beginning', async () => {
+      const { intersect } = watchHistory()
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      layout(view)
+      const earlier = await screen.findByRole('button', { name: 'Load earlier messages' })
+      earlier.focus()
+      intersect()
+      expect(screen.queryByText('Reply 419')).toBeNull()
+      fireEvent.click(earlier)
+      expect(earlier).toHaveFocus()
+      expect(screen.getByText('Reply 340')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 339')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Show all messages' }))
+      expect(screen.getByRole('region', { name: 'Session transcript' })).toHaveFocus()
+      expect(screen.getByText('Reply 0')).toBeInTheDocument()
+    })
+
+    it('loads once when the controls stay visible at the exact top and lets the reader load again', async () => {
+      const { intersect, enter, disconnect } = watchHistory()
+      const { view } = show(thread({ thread: { items: replies(12_000) } }))
+      const { size, grow, scrollTo } = layout(view)
+      await screen.findByText('Reply 11999')
+      scrollTo(0)
+      intersect()
+      expect(screen.getByText('Reply 11840')).toBeInTheDocument()
+      for (let i = 0; i < 10; i++) {
+        grow(10)
+        intersect()
+      }
+      expect(size.scrollTop).toBe(0)
+      expect(disconnect).not.toHaveBeenCalled()
+      expect(screen.queryByText('Reply 11839')).toBeNull()
+      enter()
+      expect(screen.getByText('Reply 11760')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }))
+      expect(screen.getByText('Reply 11680')).toBeInTheDocument()
+    })
+
+    it('leaves the scroll offset alone when Chromium can anchor the old rows', async () => {
+      const { intersect } = watchHistory()
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      const { size, grow, scrollTo } = layout(view)
+      await screen.findByText('Reply 499')
+      scrollTo(120)
+      intersect()
+      grow(1500)
+      expect(screen.getByText('Reply 340')).toBeInTheDocument()
+      expect(size.scrollTop).toBe(120)
+    })
+
+    it('fills an underfilled viewport a page at a time and stops once it can scroll', async () => {
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      const { size, grow } = layout(view)
+      size.clientHeight = 3500
+      await screen.findByText('Reply 499')
+      grow(0)
+      expect(screen.getByText('Reply 340')).toBeInTheDocument()
+      expect(screen.queryByText('Reply 339')).toBeNull()
+      grow(250)
+      expect(screen.getByText('Reply 260')).toBeInTheDocument()
+      grow(500)
+      expect(screen.queryByText('Reply 259')).toBeNull()
+      expect(size.scrollTop).toBe(250)
+    })
+
+    const selectStart = (target: Element) => fireEvent(target, new Event('selectstart', { bubbles: true, cancelable: true }))
+
+    it('reveals history before Chromium selects all from the keyboard or native menu, leaving drags alone', async () => {
+      show(thread({ thread: { items: replies(500) } }))
+      const tail = await screen.findByText('Reply 499')
+      const transcript = screen.getByRole('region', { name: 'Session transcript' })
+      transcript.focus()
+      expect(selectStart(tail)).toBe(true)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      const nextListener = vi.fn(() => screen.queryByText('Reply 0'))
+      window.addEventListener('selectstart', nextListener, { once: true })
+      try {
+        expect(selectStart(document.body)).toBe(true)
+        expect(nextListener).toHaveReturnedWith(screen.getByText('Reply 0'))
+        expect(transcript).toHaveFocus()
+      } finally {
+        window.removeEventListener('selectstart', nextListener)
+      }
+    })
+
+    it('leaves global search and Select All in editors, dialogs and terminals alone', async () => {
+      const { view } = show(thread({ thread: { items: replies(500) } }))
+      await screen.findByText('Reply 499')
+      const transcript = screen.getByRole('region', { name: 'Session transcript' })
+      const box = screen.getByRole('combobox', { name: 'Message' }) as HTMLTextAreaElement
+      box.focus()
+      fireEvent.input(box, { target: { value: 'Existing draft' } })
+      box.setSelectionRange(1, 6)
+      expect(fireEvent.keyDown(box, { key: 'a', metaKey: true })).toBe(true)
+      expect(selectStart(box)).toBe(true)
+      expect(fireEvent.keyDown(box, { key: 'f', metaKey: true })).toBe(true)
+      expect(box.selectionStart).toBe(1)
+      expect(box.selectionEnd).toBe(6)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+      transcript.focus()
+      expect(fireEvent.keyDown(transcript, { key: 'k', metaKey: true })).toBe(true)
+      expect(screen.queryByText('Reply 0')).toBeNull()
+
+      const editor = document.createElement('input')
+      transcript.append(editor)
+      const terminal = document.createElement('div')
+      terminal.className = 'xterm'
+      terminal.tabIndex = 0
+      transcript.append(terminal)
+      const dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      try {
+        for (const target of [editor, terminal]) {
+          target.focus()
+          expect(fireEvent.keyDown(target, { key: 'a', ctrlKey: true })).toBe(true)
+          expect(selectStart(document.body)).toBe(true)
+          expect(screen.queryByText('Reply 0')).toBeNull()
+        }
+        view.container.append(dialog)
+        transcript.focus()
+        expect(selectStart(document.body)).toBe(true)
+        expect(fireEvent.keyDown(transcript, { key: 'a', metaKey: true })).toBe(true)
+        expect(fireEvent.keyDown(transcript, { key: 'f', metaKey: true })).toBe(true)
+        expect(screen.queryByText('Reply 0')).toBeNull()
+      } finally {
+        editor.remove()
+        terminal.remove()
+        dialog.remove()
+      }
+    })
+
+    it('reuses the committed boundary index for tail updates and finds a shifted boundary once', () => {
+      const items = replies(12_000)
+      const scrollRef = { current: null }
+      const { result, rerender } = renderHook(({ rows }) => useThreadHistory(rows, undefined, scrollRef),
+        { initialProps: { rows: items } })
+      expect(result.current.from).toBe(11_920)
+      const append = (rows: typeof items, id: string) => [...rows, { ...items[0]!, id }]
+      const updated = append(items, 'live')
+      const updatedLookup = vi.spyOn(updated, 'findIndex')
+      rerender({ rows: updated })
+      expect(result.current.from).toBe(11_920)
+      expect(updatedLookup).not.toHaveBeenCalled()
+      const shifted = [{ ...items[0]!, id: 'inserted' }, ...updated]
+      rerender({ rows: shifted })
+      expect(result.current.from).toBe(11_921)
+      const later = append(shifted, 'later')
+      const laterLookup = vi.spyOn(later, 'findIndex')
+      rerender({ rows: later })
+      expect(result.current.from).toBe(11_921)
+      expect(laterLookup).not.toHaveBeenCalled()
     })
 
     it('with approvals waiting, opens on the first one, not the end, and keeps it there until Chad scrolls', async () => {

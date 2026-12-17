@@ -30,7 +30,7 @@ function workload({ count, full, busyHome }) {
   })
   const ids = ['p1', 'l2']
   const listeners = new Set()
-  const stats = window.stats = { tick: 0, keys: [], duringLoad: [], frames: [], recent: [], complete: [] }
+  const stats = window.stats = { tick: 0, keys: [], frames: [], recent: [] }
   // Clone at the simulated IPC boundary. Compare the same renderer and stream with full snapshots or updates.
   const transfers = stats.transfers = []
   const transfer = (payload, rows) => {
@@ -109,7 +109,7 @@ function workload({ count, full, busyHome }) {
     const row = outer?.hasAttribute('data-thread-page') ? outer.firstElementChild?.[edge] : outer
     return row?.getAttribute('aria-label') === 'Where you left off' ? row.nextElementSibling : row
   }
-  const complete = (list) => boundaryMessage(list, 'firstElementChild')?.textContent.includes('issue 0 ')
+  stats.complete = () => boundaryMessage(thread(), 'firstElementChild')?.textContent.includes('issue 0 ')
   stats.latestReplyText = (list = thread()) => boundaryMessage(list, 'lastElementChild')?.textContent.trim() ?? ''
   stats.mounted = () => {
     const list = thread()
@@ -143,17 +143,12 @@ function workload({ count, full, busyHome }) {
     const pin = event.target.closest('[data-pin]')?.dataset.pin
     if (!pin) return
     const id = ids[stats.pins.indexOf(pin)]
-    let shown = false
     const check = () => {
       const list = thread()
       if (stats.latestReplyText(list).includes('Latest ' + id + ' update')) {
         const scroller = stats.scroll()
         const bottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
-        if (!shown && bottom <= 1) {
-          shown = true
-          stats.recent.push(performance.now() - event.timeStamp)
-        }
-        if (shown && complete(list)) return stats.complete.push(performance.now() - event.timeStamp)
+        if (bottom <= 1) return stats.recent.push(performance.now() - event.timeStamp)
       }
       afterFrame(check)
     }
@@ -169,18 +164,13 @@ function workload({ count, full, busyHome }) {
   addEventListener('keydown', (event) => {
     if (event.target.tagName !== 'TEXTAREA' || event.key.length !== 1) return
     const list = thread()
-    const loading = list && !complete(list)
     // Sample rendered changes between keystrokes, excluding setup and frame waits.
     if (stats.trialLength && (list || busyHome)) {
       const progress = () => list ? stats.latestReplyText(list) : document.querySelector('li[aria-label^="Streaming card "]')?.ariaLabel
       if (!stats.handlers.length) stats.firstUpdate = progress()
       if (stats.handlers.length === stats.trialLength - 1) stats.lastUpdate = progress()
     }
-    afterFrame(() => {
-      const ms = performance.now() - event.timeStamp
-      stats.keys.push(ms)
-      if (loading) stats.duringLoad.push(ms)
-    })
+    afterFrame(() => stats.keys.push(performance.now() - event.timeStamp))
   }, true)
   stats.record = () => {
     let last
@@ -207,19 +197,18 @@ async function typingTrial(page, name) {
   await page.evaluate((trialLength) => {
     const box = document.querySelector('textarea[aria-label="Message"]')
     box.focus()
-    Object.assign(window.stats, { handlers: [], keys: [], duringLoad: [], trialLength, firstUpdate: null, lastUpdate: null })
+    Object.assign(window.stats, { handlers: [], keys: [], trialLength, firstUpdate: null, lastUpdate: null })
   }, input.length)
   await page.keyboard.type(input, { delay: 12 })
   await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
   const result = await page.evaluate(() => {
-    const { keys, handlers, duringLoad, firstUpdate, lastUpdate } = window.stats
-    return { keys, handlers, duringLoad, firstUpdate, lastUpdate, text: document.activeElement.value }
+    const { keys, handlers, firstUpdate, lastUpdate } = window.stats
+    return { keys, handlers, firstUpdate, lastUpdate, text: document.activeElement.value }
   })
   assert.equal(result.text, input)
   assert.equal(result.handlers.length, input.length)
   console.log(name, {
     handler: distribution(result.handlers), keyToFrame: distribution(result.keys),
-    duringLoad: result.duringLoad.length ? distribution(result.duringLoad) : { samples: 0 },
     over50ms: result.keys.filter((ms) => ms > 50).length,
   })
   return result
@@ -246,13 +235,10 @@ try {
     if (busyHome) assert.equal(await page.locator('li[aria-label^="Busy card "]').count(), 240)
     const home = await typingTrial(page, busyHome ? 'Busy Home' : 'Home')
     if (busyHome) assert(home.firstUpdate && home.lastUpdate && home.firstUpdate !== home.lastUpdate, 'Expected a live card while typing')
-    await page.locator('[role=tab][data-pin="' + pins[0] + '"]').click()
+    await switchComposer(page, pins[0])
+    await typingTrial(page, 'Opening session')
     await page.waitForFunction(() => window.stats.recent.length === 1)
-    const opening = await typingTrial(page, 'Opening session')
-    // The default and larger trials exercise staged loading. Tiny histories can fit in the first paint.
-    if (count >= 2400) assert(opening.duringLoad.length > 0, 'No keys landed during history loading. Try a larger history.')
-    await page.waitForFunction(() => window.stats.complete.length === 1)
-    console.log('History ready (ms)', await page.evaluate(() => Math.round(window.stats.complete[0])))
+    console.log('Mounted after typing', await initialHistory(page))
     await page.locator('textarea[aria-label="Message"]').fill('')
     const loaded = await typingTrial(page, 'Loaded session')
     assert(loaded.firstUpdate && loaded.lastUpdate && loaded.firstUpdate !== loaded.lastUpdate, 'Expected a live reply while typing')
@@ -265,10 +251,9 @@ try {
 async function interactions(page, pins, errors) {
   for (let i = 0; i <= switches; i++) {
     await page.locator('[role=tab][data-pin="' + pins[i % 2] + '"]').click()
-    await page.waitForFunction((n) => window.stats.complete.length === n, i + 1)
+    await page.waitForFunction((n) => window.stats.recent.length === n, i + 1)
   }
-  const mountedAtLatest = await page.evaluate(() => window.stats.mounted())
-  assert.equal(mountedAtLatest.rows, count + 1)
+  const mountedAtLatest = await initialHistory(page)
   await page.evaluate(() => { window.stats.transfers.length = 0 })
   const box = page.getByRole('combobox', { name: 'Message', exact: true })
   await box.click()
@@ -293,7 +278,7 @@ async function interactions(page, pins, errors) {
     clearInterval(s.timer)
     // Let the last wheel event reach the compositor before reading layout, outside the timed frame samples.
     await s.settle()
-    return { transfers: s.transfers, recent: s.recent, complete: s.complete, keys: s.keys, frames: s.frames, scrollEnd: s.scrollPosition(), updates: s.tick }
+    return { transfers: s.transfers, recent: s.recent, keys: s.keys, frames: s.frames, scrollEnd: s.scrollPosition(), updates: s.tick }
   })
   assert(result.transfers.length > 0, 'The stream should refresh the thread')
   const maxRowsPerRefresh = Math.max(...result.transfers.map((t) => t.rows))
@@ -347,32 +332,75 @@ async function interactions(page, pins, errors) {
   const readingShiftPx = scrolledTyping.anchor.y - readingStart.anchor.y
   assert(Math.abs(readingShiftPx) <= scrollTolerancePx, 'The reading anchor shifted by ' + readingShiftPx + 'px during scrolled typing')
 
-  // Also type immediately on switching, and count keys that land before history is ready.
+  const expanded = await checkEarlierHistory(page)
+
+  // Also type immediately on switching.
   await page.evaluate(() => {
     window.stats.keys = []
-    window.stats.duringLoad = []
     window.stats.timer = window.stats.start()
   })
-  await page.locator('[role=tab][data-pin="' + pins[1] + '"]').click()
-  await page.waitForFunction((n) => window.stats.recent.length === n, switches + 2)
-  await box.evaluate((el) => el.focus())
+  await switchComposer(page, pins[1])
   await page.keyboard.type(input, { delay: 9 })
   assert.equal(await box.inputValue(), input)
   await page.waitForFunction((n) => window.stats.keys.length === n, input.length)
-  const early = await page.evaluate(() => { clearInterval(window.stats.timer); return { keys: window.stats.keys, duringLoad: window.stats.duringLoad } })
+  await page.waitForFunction((n) => window.stats.recent.length === n, switches + 2)
+  const early = await page.evaluate(() => { clearInterval(window.stats.timer); return window.stats.keys })
   assert.deepEqual(errors, [])
   console.log({
     count, updates: result.updates, firstOpenMs: +result.recent[0].toFixed(1),
     mode: full ? 'full' : 'incremental', maxRowsPerRefresh,
     refreshClone: distribution(result.transfers.map((t) => t.ms)),
-    switchToLatest: distribution(result.recent.slice(1)), switchToFullHistory: distribution(result.complete.slice(1)),
-    keyToFrame: distribution(result.keys), keyAfterSwitch: distribution(early.keys),
-    keyDuringLoad: early.duringLoad.length ? distribution(early.duringLoad) : { samples: 0 },
+    switchToLatest: distribution(result.recent.slice(1)),
+    keyToFrame: distribution(result.keys), keyAfterSwitch: distribution(early),
     scrollFrameGap: distribution(result.frames),
     scrollGapsOver25ms: result.frames.filter((ms) => ms > 25).length,
-    mountedThread: { atLatest: mountedAtLatest, scrolled: mountedScrolled },
+    mountedThread: { atLatest: mountedAtLatest, scrolled: mountedScrolled, expanded },
     keyWhileScrolled: distribution(scrolledTyping.keys),
     scrollDistance,
     readingShiftPx: +readingShiftPx.toFixed(1),
   })
+}
+
+// Start typing as soon as the destination input mounts, even before the first reply paints.
+async function switchComposer(page, pin) {
+  const box = page.locator('textarea[aria-label="Message"]')
+  const previous = await box.elementHandle()
+  await page.locator('[role=tab][data-pin="' + pin + '"]').click()
+  await previous.waitForElementState('hidden')
+  await previous.dispose()
+  await box.focus()
+}
+
+async function initialHistory(page) {
+  const mounted = await page.evaluate(() => window.stats.mounted())
+  assert.equal(mounted.rows, count + 1 > 480 ? 80 : count + 1, 'Unexpected initial transcript size')
+  return mounted
+}
+
+// Check full access separately so a forced expansion never skews typing or switching timings.
+async function checkEarlierHistory(page) {
+  if (!await page.evaluate(() => window.stats.complete())) {
+    const before = await page.evaluate(async () => {
+      const s = window.stats
+      // Leave the observer margin first, even if the wheel trial reached the top.
+      s.scroll().scrollTop = s.scroll().scrollHeight
+      await s.settle()
+      s.scroll().scrollTop = 120
+      return { anchor: s.readingAnchor(), rows: s.mounted().rows }
+    })
+    assert(before.anchor, 'Expected a visible message near the start of the loaded history')
+    await page.waitForFunction((n) => window.stats.mounted().rows > n, before.rows)
+    const after = await page.evaluate(async (item) => {
+      await window.stats.settle()
+      return window.stats.readingAnchor(item)
+    }, before.anchor.item)
+    assert(after && Math.abs(after.y - before.anchor.y) <= scrollTolerancePx, 'Prepending history moved the reader')
+    if (!await page.evaluate(() => window.stats.complete())) {
+      await page.getByRole('button', { name: /show all messages/i }).press('Enter')
+      await page.waitForFunction(() => window.stats.complete())
+    }
+  }
+  const expanded = await page.evaluate(() => window.stats.mounted())
+  assert.equal(expanded.rows, count + 1)
+  return expanded
 }
