@@ -494,8 +494,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     back={settingsOpen ? dismissSettings : orbit.navigate(-1)}
                     forward={settingsOpen ? null : orbit.navigate(1)}
                     blocked={asking}
-                    toggle={covered ? null : signals.toggle}
-                    unread={signals.unread}
                   />
                 }
                 pins={pins}

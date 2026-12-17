@@ -33,22 +33,22 @@ export function useSignals(bridge: OrbitBridge, row: OutsideRow | undefined, vis
   const activity = useBridgeRead(bridge.onChange, bridge.sessions.activity, changed, { same })
   const marks = useSettingsChoice<string[]>(bridge.settings, [], read)
   const key = row && markKey(row, marks.value)
-  const unread = !!key && marks.value.includes(key)
-  const write = (next: string[]) => marks.write(next, [[UNREAD, JSON.stringify(next)]])
-  const toggle = key && marks.loaded ? () => write(unread ? marks.value.filter((k) => k !== key) : [...marks.value, key]) : null
-  // Clear on arrival only. A mark made while reading lasts until another visit.
+  // Clear saved unread reminders when their sessions are visited.
   const arrived = useRef<Visit>()
   useEffect(() => {
-    if (!toggle) {
+    if (!key || !marks.loaded) {
       arrived.current = undefined
       return
     }
     if (arrived.current === visit) return
     arrived.current = visit
-    if (unread) toggle()
-  }, [toggle, unread, visit])
+    if (marks.value.includes(key)) {
+      const next = marks.value.filter((k) => k !== key)
+      marks.write(next, [[UNREAD, JSON.stringify(next)]])
+    }
+  }, [key, marks, visit])
   const value = useMemo(() => ({ marks: marks.value, activity: bySession(activity) }), [marks.value, activity])
-  return { value, error: marks.error, toggle, unread }
+  return { value, error: marks.error }
 }
 
 const labels = { blocked: 'Waiting', working: 'Running', error: 'Failed', done: 'Finished' }

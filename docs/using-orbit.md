@@ -11,7 +11,7 @@ See the [README](../README.md#install) for installation and the [feature table](
 - Press **⌘K** or use Search in the top bar to find sessions, tasks, sites and agents. Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
 - In **Settings › General**, choose text or icons independently for the top and left navigation. Drag the right edge of the left sidebar to resize it, or collapse it to icons.
 
-Use **←** and **→** beside the pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**. Click the envelope or press **⌥⌘U** to leave a quiet unread reminder on Home. Reopening the session clears the reminder.
+Use **←** and **→** beside the pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 
 ## Watch a check or open a local preview
 
