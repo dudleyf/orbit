@@ -108,6 +108,15 @@ describe('migrate', () => {
     expect(tasks(state().groups[0]!.items)).toEqual(['Fix the export rows'])
   })
 
+  it('upgrades queued work and delegation markers without inventing a strategy or prior request', () => {
+    const queued = addItem(db, item())
+    db.exec('ALTER TABLE shift_items DROP COLUMN delegation; ALTER TABLE delegation_turns DROP COLUMN request_seq')
+    db.close()
+    db = openDb(join(dir, 'orbit.db'))
+    expect(db.prepare('SELECT delegation FROM shift_items WHERE id = ?').get(queued.id)).toEqual({ delegation: null })
+    expect(columns('delegation_turns')).toContain('request_seq')
+  })
+
   it('adds the tidied_at column to a shift_items made before the sweep, keeping its items', () => {
     addItem(db, item())
     db.close()

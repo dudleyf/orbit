@@ -2971,6 +2971,7 @@ describe('shifts channels', () => {
       [{ ...item, groupId: 7 }, 'Invalid group'],
       [{ ...item, sourceRunId: 'no-such-run' }, 'The session it was added from is gone'],
       [{ ...item, groupId: 'no-such-group' }, 'That group is gone'],
+      [{ ...item, delegation: 'bogus' }, 'Invalid delegation strategy'],
       [null, 'Invalid shift item'],
     ]
     for (const [bad, why] of refused) await expect(call('orbit:shifts:add', bad)).rejects.toThrow(why)

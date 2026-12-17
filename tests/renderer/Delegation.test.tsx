@@ -27,6 +27,7 @@ describe('Automatic model delegation', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Balanced' }))
     expect(screen.getByRole('radio', { name: 'Balanced' })).toBeChecked()
     expect(screen.getByRole('radio', { name: 'Balanced' })).toHaveAccessibleDescription(/token usage with lower-cost workers/)
+    expect(screen.getByText(/Executors do the work and handle repairs/)).toBeVisible()
     expect(checked('Opus 5.5 · Lead')).toBeChecked()
     expect(checked('GPT-6.2 Astra · Review')).toBeChecked()
     expect(checked('GPT-6.2 Sol · Execute')).toBeChecked()
@@ -44,6 +45,17 @@ describe('Automatic model delegation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     fireEvent.click(await button('Delegation: Balanced'))
     expect(screen.getByText('Tasks stay with the selected provider.')).toBeVisible()
+  })
+
+  it('queues the explicit composer override with a Night shift task', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude' } })
+    const add = vi.spyOn(bridge.shifts, 'add')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await button('Delegation: Off'))
+    pick('Balanced')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Check the UI' } })
+    fireEvent.click(await button('Add to a shift'))
+    await waitFor(() => expect(add).toHaveBeenCalledWith(expect.objectContaining({ delegation: 'balanced', groupId: 'night' })))
   })
 
   it('uses a session override on the first send, then lets the thread change and reset it without changing the default', async () => {

@@ -1,7 +1,7 @@
 import { DropdownSelect, InputControlItem, RadioGroup, Table, Text } from '@orbit/design-system'
 import { foundMissing } from '../shared/agents'
 import {
-  DELEGATION_KEY, STRATEGIES, delegationRoles, parseDelegation, type DelegationRole, type DelegationSettings, type DelegationStrategy,
+  DELEGATION_KEY, DELEGATION_ROLES, STRATEGIES, delegationRoles, parseDelegation, type DelegationSettings, type DelegationStrategy,
 } from '../shared/delegation'
 import { catalog, modelKey, modelShown } from '../shared/models'
 import { ON_OFF_OPTIONS } from '../shared/onOff'
@@ -30,8 +30,6 @@ const REPORT_EXAMPLE: Record<DelegationStrategy, string> = {
 }
 
 export const CROSS_NOTICE = 'Delegated tasks can share prompts and project data with other providers.'
-const ROLES: Record<DelegationRole, string> = { lead: 'Lead', execute: 'Execute', review: 'Review' }
-const COLUMNS = Object.keys(ROLES) as DelegationRole[]
 
 /** Settings and the composer should agree about which models can lead. */
 export function useDelegationModels(crossProvider: boolean) {
@@ -98,13 +96,13 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
       <div className={styles.themeLevel}>
         <Text variant="body-title-md" as="h3">Model roles</Text>
         <Text variant="body-sm" tone="secondary">
-          Leads assign work. Executors carry it out. Reviewers are asked to check it without editing. All workers inherit the lead’s permissions.
+          These roles also apply to shifts. Leads assign work. Executors do the work and handle repairs. Reviewers are asked to check it without editing. All workers inherit the lead’s permissions.
         </Text>
       </div>
       <Table aria-label="Delegation roles" paddingY="padding-xs" className={styles.roles}>
         <Table.Head>
           <Table.Row>
-            {['Model', ...Object.values(ROLES)].map((name) => (
+            {['Model', ...DELEGATION_ROLES.map(capitalize)].map((name) => (
               <Table.HeaderCell key={name}><Text variant="body-sm" tone="secondary">{name}</Text></Table.HeaderCell>
             ))}
           </Table.Row>
@@ -117,12 +115,12 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
             return (
               <Table.Row key={key}>
                 <Table.HeaderCell scope="row"><Text variant="body-sm">{label}</Text></Table.HeaderCell>
-                {COLUMNS.map((role) => {
+                {DELEGATION_ROLES.map((role) => {
                   const checked = current.includes(role)
                   return (
                     <Table.Cell key={role}>
                       <InputControlItem
-                        variant="checkbox" label={null} aria-label={`${label} · ${ROLES[role]}`}
+                        variant="checkbox" label={null} aria-label={`${label} · ${capitalize(role)}`}
                         className={styles.role} state={checked ? 'selected' : 'enabled'}
                         onToggle={() => {
                           const next = checked ? current.filter((r) => r !== role) : [...current, role]

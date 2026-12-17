@@ -3,6 +3,7 @@
  * passes it on). It answers initialize, ping and tools/list itself and hands tools/call to the session tools. Pure:
  * the tools come in as SessionToolHandlers.
  */
+import { WORKER_ROLES } from '../../shared/delegation'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
 import { CLI_PROVIDERS } from '../../shared/types'
@@ -116,7 +117,7 @@ const TOOLS = [
       properties: {
         prompt: { type: 'string', description: 'The side session\'s first message: its whole task, self-contained.' },
         provider: { type: 'string', enum: [...CLI_PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
-        role: { type: 'string', enum: ['execute', 'review'], description: 'When automatic delegation is on, always supply a role and eligible model. Use the composer for manual choices outside the policy. Otherwise omit role.' },
+        role: { type: 'string', enum: WORKER_ROLES, description: 'When automatic delegation is on, always supply a role and eligible model. Use the composer for manual choices outside the policy. Otherwise omit role.' },
         model: { type: 'string', description: 'A model id of that provider. Default: this session\'s model, or the provider\'s default.' },
         workspace: { type: 'string', enum: ['project', 'scratch'], description: 'Default project. Scratch creates a dedicated folder. Omit folder for Scratch.' },
         inputs: INPUTS,

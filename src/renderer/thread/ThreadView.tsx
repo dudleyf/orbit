@@ -405,7 +405,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
             // An Orbit run on a catalog model can change effort (and speed, on a model with fast mode) mid-session; a
             // change applies from the next turn.
             ...(agent ? { agent } : {}),
-            ...(agent && data.run && shift?.link?.role !== 'worker' && (!parent || sessionKey(parent) === key) ? { delegationRunId: data.run.id } : {}),
+            ...(agent && data.run && (shift?.link?.role === 'worker' || !parent || sessionKey(parent) === key) ? { delegationRunId: data.run.id } : {}),
             session: sessionRef,
             answer,
             // Replies still queued or held count too: the one just sent is the first Up recalls.

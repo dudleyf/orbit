@@ -5,7 +5,9 @@ export const delegationRunKey = (id: string): string => `delegation.run.${id}`
 export const STRATEGIES = ['off', 'conservative', 'balanced', 'economy'] as const
 export type DelegationStrategy = (typeof STRATEGIES)[number]
 export const isDelegationStrategy = (value: unknown): value is DelegationStrategy => STRATEGIES.some((s) => s === value)
-export type DelegationRole = 'lead' | 'execute' | 'review'
+export const WORKER_ROLES = ['execute', 'review'] as const
+export const DELEGATION_ROLES = ['lead', ...WORKER_ROLES] as const
+export type DelegationRole = (typeof DELEGATION_ROLES)[number]
 
 export interface DelegationSettings {
   strategy: DelegationStrategy
@@ -36,7 +38,7 @@ export function parseDelegation(raw: string | null): DelegationSettings {
     return { strategy: 'off', crossProvider: false, roles: {} }
   }
   const roles = Object.fromEntries(Object.entries(saved.roles).flatMap(([key, list]) =>
-    Array.isArray(list) ? [[key, list.filter((r): r is DelegationRole => r === 'lead' || r === 'execute' || r === 'review')]] : [],
+    Array.isArray(list) ? [[key, list.filter((r): r is DelegationRole => DELEGATION_ROLES.some((role) => role === r))]] : [],
   ))
   return { strategy: saved.strategy, crossProvider: saved.crossProvider, roles }
 }

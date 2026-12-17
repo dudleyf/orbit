@@ -5,6 +5,7 @@ import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { clipboardImage, lastScreenshot } from './screenshots'
+import { isDelegationStrategy } from '../shared/delegation'
 import { guardedPath } from '../shared/folderAccess'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
 import type { DotStatus } from '../shared/dot'
@@ -211,7 +212,10 @@ function shiftName(v: unknown): string {
 /** A new shift item from the renderer, as a copy of its known fields only, each checked for shape. */
 function parseShiftItem(v: unknown): NewShiftItem {
   if (!isRecord(v)) throw new Error('Invalid shift item')
+  const delegation = v['delegation']
+  if (delegation !== undefined && !isDelegationStrategy(delegation)) throw new Error('Invalid delegation strategy')
   return {
+    ...(delegation && { delegation }),
     task: shiftTask(v['task']),
     folder: shiftFolder(v['folder']),
     model: shiftChoice(v['model'], 'model'),

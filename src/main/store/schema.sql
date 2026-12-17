@@ -796,6 +796,7 @@ CREATE TABLE IF NOT EXISTS shift_items (
   check_command TEXT NOT NULL DEFAULT '',
   -- The thread it was added from (a run id); null when none.
   source_run_id TEXT,
+  delegation TEXT,
   group_id TEXT REFERENCES shift_groups(id),
   shift_run_id TEXT REFERENCES shift_runs(id),
   position INTEGER NOT NULL,
@@ -829,7 +830,9 @@ CREATE INDEX IF NOT EXISTS shift_items_run ON shift_items(run_id);
 -- The turn authorized to delegate, and each worker it started. Keep the limits across a relaunch.
 CREATE TABLE IF NOT EXISTS delegation_turns (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
-  seq INTEGER NOT NULL
+  seq INTEGER NOT NULL,
+  -- The original request survives turn end (seq = -1). A shift repair uses its workers and remaining budget.
+  request_seq INTEGER
 );
 CREATE TABLE IF NOT EXISTS delegation_workers (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,

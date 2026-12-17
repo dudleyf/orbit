@@ -6,6 +6,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { delegationRunKey } from '../../shared/delegation'
+import { getSetting } from './settings'
 import {
   ACTIVE_PHASES,
   NIGHT_GROUP_ID,
@@ -57,6 +59,7 @@ interface ItemRow {
   model: string | null
   effort: string | null
   check_command: string
+  delegation: string | null
   source_run_id: string | null
   group_id: string | null
   shift_run_id: string | null
@@ -94,6 +97,7 @@ export interface ShiftItemRow {
   model: string | null
   effort: string | null
   check: string
+  delegation: string | null
   sourceRunId: string | null
   shiftRunId: string | null
   phase: ShiftItemPhase | null
@@ -229,11 +233,12 @@ export function addItem(db: DatabaseSync, input: NewShiftItem): ShiftItem {
   return transaction(db, () => {
     assertGroup(db, input.groupId)
     const id = randomUUID()
+    const delegation = input.delegation ?? (input.sourceRunId ? getSetting(db, delegationRunKey(input.sourceRunId)) : null)
     stmt(
       db,
-      `INSERT INTO shift_items (id, task, folder, model, effort, check_command, source_run_id, group_id, position)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, input.task, input.folder, input.model, input.effort, input.check, input.sourceRunId, input.groupId, nextPosition(db))
+      `INSERT INTO shift_items (id, task, folder, model, effort, check_command, source_run_id, group_id, position, delegation)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, input.task, input.folder, input.model, input.effort, input.check, input.sourceRunId, input.groupId, nextPosition(db), delegation)
     return toItem(stmt(db, `${ITEM_SELECT} WHERE i.id = ?`).get(id) as unknown as ItemRow)
   })
 }
@@ -320,6 +325,7 @@ const toItemRow = (r: ItemRow & { stop_starting_at: number | null; stopped_at: n
   model: r.model,
   effort: r.effort,
   check: r.check_command,
+  delegation: r.delegation,
   sourceRunId: r.source_run_id,
   shiftRunId: r.shift_run_id,
   phase: r.phase as ShiftItemPhase | null,
@@ -358,9 +364,26 @@ export function runItem(db: DatabaseSync, itemId: string): ShiftItemRow | null {
   return row ? toItemRow(row) : null
 }
 
-/** The item whose session is run `runId`; null for any other run. */
+// A new lead turn may change the delegation budget while an earlier worker is still writing in this workspace.
+export function activeShiftWorkers(db: DatabaseSync, leadIds: string[]): Map<string, string[]> {
+  const result = new Map<string, string[]>()
+  const rows = stmt(db, `SELECT w.lead_id, w.run_id FROM delegation_workers w JOIN runs r ON r.id = w.run_id
+    WHERE w.lead_id IN (${IDS}) AND r.status IN (${sqlList(ACTIVE_STATUSES)})`).all(JSON.stringify(leadIds))
+  for (const { lead_id, run_id } of rows) {
+    const id = String(lead_id)
+    if (!result.has(id)) result.set(id, [])
+    result.get(id)!.push(String(run_id))
+  }
+  return result
+}
+
+export function shiftWorkerIds(db: DatabaseSync, leadId: string): string[] {
+  return stmt(db, 'SELECT run_id FROM delegation_workers WHERE lead_id = ?').all(leadId).map((r) => String(r.run_id))
+}
+
+/** The item whose lead or delegated worker is `runId`; null for any other run. */
 export function itemByRun(db: DatabaseSync, runId: string): ShiftItemRow | null {
-  const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.run_id = ?`).get(runId) as unknown as Parameters<typeof toItemRow>[0] | undefined
+  const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.run_id = coalesce((SELECT lead_id FROM delegation_workers WHERE run_id = ?), ?)`).get(runId, runId) as unknown as Parameters<typeof toItemRow>[0] | undefined
   return row ? toItemRow(row) : null
 }
 

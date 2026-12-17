@@ -9,6 +9,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { DatabaseSync } from 'node:sqlite'
+import { delegationRunKey, isDelegationStrategy } from '../../shared/delegation'
 import { sessionRefKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { runLink } from '../../shared/orbitLinks'
@@ -26,13 +27,13 @@ import {
   type ShiftRun,
   type ShiftSettings,
 } from '../../shared/shifts'
-import { isActive, type PendingKind } from '../../shared/status'
+import { isActive, type PendingKind, runWorking } from '../../shared/status'
 import type { AgentChoice, Run } from '../../shared/types'
 import { heldBackUnder, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { gitDataMayBeTouched } from '../git/progress'
 import { coalesced, joinInFlight, serialByKey } from '../serial'
 import { groupBy } from '../store/db'
-import { finalAnswers, getRun as getSession, openPendingKinds, runStates } from '../store/runs'
+import { finalAnswers, getRun as getSession, lastEventSeq, openPendingKinds, runStates } from '../store/runs'
 import { getSetting, setSetting } from '../store/settings'
 import {
   countRepair,
@@ -48,6 +49,8 @@ import {
   setPhase,
   setSession,
   setWorkspace,
+  activeShiftWorkers,
+  shiftWorkerIds,
   type ShiftItemRow,
   startChecking,
   stopRun,
@@ -57,6 +60,7 @@ import { type CheckResult, runCheck } from './check'
 import { type ShiftTidyDeps, tidyShifts } from './tidy'
 import { allocateWorkspace, checkLogPath, removeLeftover, removeWorkspace, sourceHead, workspaceChanges, workspaceRoot } from './workspace'
 
+const WORKER_JOBS_RECHECK_MS = 60_000
 /** The longest a timer is armed for (setTimeout's limit); a later due time is armed again when it fires. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 /** The last Night shift slot looked at (epoch ms), kept across launches: each is looked at once (nightDue). */
@@ -117,6 +121,8 @@ export interface ShiftRunnerDeps {
   /** Holds the Mac awake; the call it returns lets go. */
   holdAwake?(): () => void
   runCheck?: typeof runCheck
+  /** The worker may have finished before the session watcher read its jobs. */
+  claudeJobs?(runId: string, nativeRef: string): Promise<boolean>
   /** Lists every process, for the sweep (tidy.ts); listProcesses by default. */
   listProcesses?: ShiftTidyDeps['listProcesses']
   /**
@@ -176,6 +182,10 @@ export class ShiftRunner {
   private readonly quitting = new AbortController()
   /** Items whose start is under way in this launch: working with no session yet, which a reconcile leaves alone. */
   private readonly starting = new Set<string>()
+  /** A refused send can end without another turn-end event. */
+  private readonly waitingForWorkers = new Set<string>()
+  /** The watcher may be asleep overnight. Only items with a known background job need a timer. */
+  private readonly background = new Map<string, { lead: string; timer: ReturnType<typeof setTimeout> }>()
   /** One pump at a time: a call while one runs makes it go round again (pump). */
   private readonly pumps = coalesced(() => this.pumpOnce().catch((err: unknown) => this.log(`[orbit] shifts: ${errorMessage(err)}`)), { stopped: () => this.closed })
   /** The failure last logged for each item the sweep could not tidy (tidyShifts): one repeating is logged once. */
@@ -230,18 +240,36 @@ export class ShiftRunner {
 
   /**
    * Stops a run: what waits, works or is being checked is stopped, its sessions through the normal Stop and its checks
-   * aborted; what already settled stays. A run that already finished is left as it is.
+   * aborted. A worker awaiting approval stops too. A run that already finished is left as it is.
    */
   async stop(shiftRunId: string): Promise<void> {
     if (!getRun(this.db, shiftRunId)) throw new Error('That run is gone')
-    const held = runItems(this.db).filter((i) => i.shiftRunId === shiftRunId && i.phase !== null && ACTIVE_PHASES.has(i.phase))
+    const items = runItems(this.db).filter((i) => i.shiftRunId === shiftRunId)
     if (!stopRun(this.db, shiftRunId, this.now())) return
-    for (const item of held) this.checks.get(item.id)?.abort(new Error('Stopped'))
+    const workers = activeShiftWorkers(this.db, items.flatMap((i) => i.runId ? [i.runId] : []))
+    const held = items.filter((i) => i.phase !== null && (ACTIVE_PHASES.has(i.phase) ||
+      (i.phase === 'needs_you' && i.runId && workers.has(i.runId))))
+    for (const item of held) {
+      // A worker waiting for approval is still live. An answer must not restart this stopped shift.
+      if (item.phase === 'needs_you') setPhase(this.db, item.id, ['needs_you'], 'stopped', null)
+      this.waitingForWorkers.delete(item.id)
+      this.clearBackground(item.id)
+      this.checks.get(item.id)?.abort(new Error('Stopped'))
+    }
     this.deps.changed()
     await Promise.all(
       held.map(async (item) => {
         // A checked item's session has no turn to stop: only its check runs.
-        if (item.runId && item.phase === 'working') await this.interrupt(item.id, item.runId)
+        if (item.runId && item.phase !== 'checking') {
+          const active = workers.get(item.runId) ?? []
+          const ids = shiftWorkerIds(this.db, item.runId)
+          const jobs = this.backgroundWorkers(ids)
+          await Promise.all([item.runId, ...active].map((id) => this.interrupt(item.id, id)))
+          await Promise.all((await jobs).map((id) => this.interrupt(item.id, id)))
+          if ((await this.backgroundWorkers(ids)).length) {
+            setPhase(this.db, item.id, ['stopped'], 'stopped', 'A worker may still have background work running. Check its session before using the workspace.')
+          }
+        }
         await this.recordOutcome(item.id)
       }),
     )
@@ -254,7 +282,7 @@ export class ShiftRunner {
     if (this.closed) return
     const item = itemByRun(this.db, run.id)
     if (!item || (item.phase !== 'working' && item.phase !== 'needs_you')) return
-    void this.perItem(item.id, () => this.afterTurn(item.id, run.id)).catch((err: unknown) => this.log(`[orbit] shift item ${item.id}: ${errorMessage(err)}`))
+    this.queue(item.id, () => this.afterTurn(item.id, item.runId!))
   }
 
   /**
@@ -267,13 +295,19 @@ export class ShiftRunner {
     const items = runItems(this.db).filter((i) => i.runId !== null && (i.phase === 'working' || i.phase === 'checking' || i.phase === 'needs_you'))
     if (items.length === 0) return
     const runIds = items.map((i) => i.runId!)
+    const workers = activeShiftWorkers(this.db, runIds)
     const runs = runStates(this.db, runIds)
-    const kinds = openPendingKinds(this.db, runIds)
+    const kinds = openPendingKinds(this.db, runIds.concat(...workers.values()))
     let moved = false
     for (const item of items) {
-      const run = runs.get(item.runId!)
+      const lead = item.runId!
+      const run = runs.get(lead)
       if (!run) continue
-      const waits = waitsOnRequest(kinds, item.runId!)
+      const sessions = [lead, ...(workers.get(lead) ?? [])]
+      const waits = sessions.some((id) => waitsOnRequest(kinds, id))
+      if (!workers.has(lead) && this.waitingForWorkers.delete(item.id)) {
+        this.queue(item.id, () => this.afterTurn(item.id, lead))
+      }
       if (waits && item.phase !== 'needs_you') {
         this.checks.get(item.id)?.abort(new Error('Its session waits on the user'))
         if (setPhase(this.db, item.id, ['working', 'checking'], 'needs_you', null)) {
@@ -284,7 +318,7 @@ export class ShiftRunner {
             this.deps.changed()
           })
         }
-      } else if (!waits && isActive(run.status) && item.phase !== 'working') {
+      } else if (!waits && item.phase !== 'working' && (isActive(run.status) || workers.has(lead))) {
         // The user's own message started a turn while it was checked or waited: that turn's end checks it again.
         this.checks.get(item.id)?.abort(new Error('Its session works again'))
         if (setPhase(this.db, item.id, ['needs_you', 'checking'], 'working', null)) moved = true
@@ -391,6 +425,7 @@ export class ShiftRunner {
     this.closed = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    for (const id of this.background.keys()) this.clearBackground(id)
     this.quitting.abort()
     for (const check of this.checks.values()) check.abort(new Error('Orbit is quitting'))
     this.awake?.()
@@ -496,6 +531,7 @@ export class ShiftRunner {
             if (!working()) throw new Error(STOPPED_AS_STARTED)
             setWorkspace(this.db, item.id, where)
             setSession(this.db, item.id, r.id)
+            if (isDelegationStrategy(item.delegation)) setSetting(this.db, delegationRunKey(r.id), item.delegation)
             taken = true
           },
         },
@@ -525,18 +561,77 @@ export class ShiftRunner {
     await removeWorkspace(made.sourceRoot, made.root, made.branch).catch((err: unknown) => this.log(`[orbit] shift item ${itemId}: could not remove its unused worktree: ${errorMessage(err)}`))
   }
 
+  private async backgroundWorkers(ids: string[]): Promise<string[]> {
+    const jobs = await Promise.all(ids.map(async (id) => {
+      const worker = getSession(this.db, id)
+      if (!worker || isActive(worker.status)) return null
+      if (worker.provider === 'claude' && worker.nativeRef && this.deps.claudeJobs) {
+        try {
+          return await this.deps.claudeJobs(id, worker.nativeRef) ? id : null
+        } catch (err) {
+          this.log(`[orbit] worker ${id} jobs: ${errorMessage(err)}`)
+        }
+      }
+      return runWorking(worker, this.now()) ? id : null
+    }))
+    return jobs.filter((id) => id !== null)
+  }
+
+  private clearBackground(itemId: string): void {
+    const wait = this.background.get(itemId)
+    if (wait) clearTimeout(wait.timer)
+    this.background.delete(itemId)
+  }
+
+  /** Also covers an answered item whose shift had already moved to Past. */
+  workerRecordsChanged(): void {
+    for (const [id, { lead }] of this.background) {
+      this.clearBackground(id)
+      this.queue(id, () => this.afterTurn(id, lead))
+    }
+  }
+
   /**
    * After an item's session's turn ended: waiting on the user, it needs you; a failed or stopped turn fails it;
    * otherwise its check runs. One the user answered while its run still goes (needs you, then a turn) moves on the same.
    */
   private async afterTurn(itemId: string, runId: string): Promise<void> {
+    if (this.closed) return
     const item = runItem(this.db, itemId)
     const run = getSession(this.db, runId)
     if (!item || item.runId !== runId || !run || isActive(run.status)) return
     // One waiting on the user moves on once answered, after its run finished too: the brief then says what came of it.
     if (item.phase !== 'working' && item.phase !== 'needs_you') return
     // Its last message is what it asked, kept as its summary for the brief.
-    if (waitsOnRequest(openPendingKinds(this.db, [runId]), runId)) return this.settleAs(itemId, ['working'], 'needs_you', null)
+    const workers = activeShiftWorkers(this.db, [runId]).get(runId) ?? []
+    const sessions = [runId, ...workers]
+    const pending = openPendingKinds(this.db, sessions)
+    if (sessions.some((id) => waitsOnRequest(pending, id))) return this.settleAs(itemId, ['working'], 'needs_you', null)
+    // A lead may finish before its workers. The last turn to end runs the check, including after a relaunch.
+    this.clearBackground(itemId)
+    const ids = workers.length ? [] : shiftWorkerIds(this.db, runId)
+    const before = ids.map((id) => lastEventSeq(this.db, id))
+    const jobs = await this.backgroundWorkers(ids)
+    // A stop or a new turn can arrive while Claude's transcript is read.
+    if (this.closed || runItem(this.db, itemId)?.phase !== item.phase) return
+    const current = getSession(this.db, runId)
+    if (!current || current.status !== run.status || current.lastEventAt !== run.lastEventAt) return
+    if (workers.length || activeShiftWorkers(this.db, [runId]).has(runId)) {
+      this.waitingForWorkers.add(itemId)
+      return
+    }
+    this.waitingForWorkers.delete(itemId)
+    // Even a turn that finished during the read can leave a new job behind.
+    if (ids.some((id, i) => before[i] !== lastEventSeq(this.db, id))) {
+      this.queue(itemId, () => this.afterTurn(itemId, runId))
+      return
+    }
+    if (jobs.length) {
+      const timer = setTimeout(() => this.workerRecordsChanged(), WORKER_JOBS_RECHECK_MS)
+      timer.unref?.()
+      this.background.set(itemId, { lead: runId, timer })
+      return
+    }
     if (run.status === 'failed' || run.status === 'interrupted') {
       const why = run.error ?? (run.status === 'failed' ? 'Its turn failed' : 'Its turn was stopped before it finished')
       return this.settleAs(itemId, ['working', 'needs_you'], 'failed', why)
@@ -580,7 +675,7 @@ export class ShiftRunner {
       // Counted once sent: a quit before then leaves it working, and the next launch checks it again (reconcile), its
       // repair still to send.
       try {
-        await this.deps.runs.continueRun(item.runId, { text: repairMessage(item.check, tail), images: [] })
+        await this.deps.runs.continueRun(item.runId, { text: repairMessage(item.check, tail), images: [], shiftRepair: true })
         countRepair(this.db, itemId)
       } catch (err) {
         if (!this.closed) await this.settleAs(itemId, ['working'], 'check_failed', `The repair could not be sent: ${errorMessage(err)}`)

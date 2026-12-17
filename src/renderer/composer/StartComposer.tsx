@@ -121,7 +121,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           ...shift,
           item: (text) => {
             if (!picks.folder || picks.folder === SCRATCH) throw new Error(NO_SHIFT_FOLDER)
-            return { task: text, folder: picks.folder, ...shiftModelOf(picks.picked ? picks.choice : null), sourceRunId: shift.sourceRunId ?? null }
+            return { task: text, folder: picks.folder, ...(delegation && !child && { delegation }), ...shiftModelOf(picks.picked ? picks.choice : null), sourceRunId: shift.sourceRunId ?? null }
           },
         }
       : undefined

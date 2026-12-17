@@ -232,8 +232,9 @@ async function childFolder(
   childProvider: Provider,
   requested: string | undefined,
   home: string,
+  shift = false,
 ): Promise<string> {
-  if (parent.permissionProfile === 'full') return requested ?? parent.folder
+  if (!shift && parent.permissionProfile === 'full') return requested ?? parent.folder
   const fenced = FOLDER_FENCE[parent.provider] ?? FOLDER_FENCE[childProvider]
   const root = await realpath(parent.folder).catch(() => {
     // A Claude side session of a Claude parent may still go elsewhere; anything else needs the parent's folder.
@@ -254,6 +255,7 @@ async function childFolder(
     if (rel && isProtectedFolder(rel.split(sep))) throw refuse(protectedWhy(named))
     return target
   }
+  if (shift) throw new Error('Shift workers must use the shift workspace.')
   if (fenced) {
     throw refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} can work only in this session's folder (${parent.folder}) or a folder inside it: ${fenced}.`)
   }
@@ -308,6 +310,8 @@ async function startSideSession(
   const choice = childChoice(deps.db, parent, args)
   const access = authorizeWorker(deps.db, parent, choice, raw.role, deps, signal)
   if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
+  const shift = access && stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
+  if (shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
   const folder = args.scratch ? 'scratch' : resolve(args.folder ?? parent.folder)
   const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, folder])
   const child = await withLaunchRecovery(launchFailures, key, signal, async () => {
@@ -316,7 +320,7 @@ async function startSideSession(
       const input = {
         ...choice,
         ...(access ? { fast: false } : {}),
-        folder: scratch?.folder ?? await childFolder(parent, choice.provider, args.folder, deps.home),
+        folder: scratch?.folder ?? await childFolder(parent, choice.provider, args.folder, deps.home, !!shift),
         permissionProfile: parent.permissionProfile,
         text: scratch?.text ?? args.prompt,
         images: [],
@@ -332,12 +336,12 @@ async function startSideSession(
       // Only the launch shares one skill discovery pass. A wait after it does not.
       return await oneDiscoveryPerAction(async () => {
         await oneAtATime(top, () => new Promise<void>((written) => {
-          assertRoomUnder(deps.db, top, undefined, !!access)
+          assertRoomUnder(deps.db, top, undefined, access ? parent : undefined)
           assertNotStopped(signal)
           started = startSession(deps, input, undefined, (run) => {
             if (access) {
               const current = authorizeWorker(deps.db, callingRun(deps.db, runId), choice, raw.role, deps, signal)
-              if (current?.seq !== access.seq) throw new Error('The request changed before the worker started.')
+              if (current?.turnSeq !== access.turnSeq) throw new Error('The request changed before the worker started.')
               stmt(deps.db, 'INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, ?, ?)').run(run.id, runId, access.seq, access.role)
             }
             scratch?.claim(deps.db, run)
@@ -389,11 +393,15 @@ async function withLaunchRecovery(failures: Map<string, string>, key: string, si
  * running there. A send's `sendingTo` takes no new place when it holds one already, or when it is the card's top
  * session, which is never one of its side sessions.
  */
-function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'id' | 'provider' | 'nativeRef'>, automatic = false): void {
+function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'id' | 'provider' | 'nativeRef'>, lead?: Run & { nativeRef: string }): void {
   if (sendingTo && sessionRefKey(sendingTo.provider, sendingTo.nativeRef ?? '') === top) return
   const live = liveUnder(db, top)
   if (live.some((r) => r.id === sendingTo?.id)) return
-  if (automatic && live.length >= 2) throw new Error('Two workers are already running. Wait for a worker to finish first.')
+  if (lead) {
+    // A thread-sourced shift is nested under the source card. Its own lead and sibling shifts aren't its workers.
+    const key = sessionRefKey(lead.provider, lead.nativeRef)
+    if ((key === top ? live : liveUnder(db, key)).length >= 2) throw new Error('Two workers are already running. Wait for a worker to finish first.')
+  }
   if (live.length < MAX_LIVE_SIDE_SESSIONS) return
   // Every one under the card, at any depth (LIST_TOOL shows only the caller's own), each as Orbit shows it.
   const now = Date.now()
@@ -514,9 +522,16 @@ async function sendToSession(
       if (held === 'working') throw new Error(`${name} is still working on its turn. Call ${WAIT_TOOL} with its link to wait for its reply, then send the follow-up.`)
       if (held) throw new Error(`${name} is ${WAITING[held].toLowerCase()}. Ask the user to answer it in Orbit, then send.`)
       // One that holds a place already (work going on between turns) takes no new one, nor does the card's top session.
-      const check = (worker = callingRun(deps.db, current.id)) => authorizeWorker(deps.db, callingRun(deps.db, runId), worker, undefined, deps, signal, current.id)
+      const check = (worker = callingRun(deps.db, current.id)) => {
+        const grant = authorizeWorker(deps.db, callingRun(deps.db, runId), worker, undefined, deps, signal, current.id)
+        // The supervisor checks before it reopens the worker and again while it delivers the message.
+        if (grant && grant.seq !== grant.turnSeq && worker.status !== 'idle' && !isActive(worker.status)) {
+          throw new Error('This worker is no longer idle. Handle the repair directly.')
+        }
+        return grant
+      }
       const access = check(current)
-      assertRoomUnder(deps.db, top, current, !!access)
+      assertRoomUnder(deps.db, top, current, access ? caller : undefined)
       if (scratch) verifyWorkspace(scratch, current)
       const batch = scratch ? await revision(scratch, caller, text, inputs) : null
       afterSeq = lastEventSeq(deps.db, current.id)

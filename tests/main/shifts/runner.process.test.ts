@@ -8,14 +8,19 @@ import type { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
+import { macOSBlocks } from '../../../src/main/folderGrant'
+import { sessionToolHandlers } from '../../../src/main/sessionTools/tools'
+import { TurnWaits } from '../../../src/main/sessionTools/waits'
+import { DELEGATION_KEY, delegationRunKey, parseDelegation } from '../../../src/shared/delegation'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { CheckResult, runCheck } from '../../../src/main/shifts/check'
 import { shiftMessage, ShiftRunner, waitingForAccess } from '../../../src/main/shifts/runner'
 import { workspaceRoot, workspacesDir } from '../../../src/main/shifts/workspace'
+import { jobsText, setOwnRecord } from '../../../src/main/store/external'
 import { openDb } from '../../../src/main/store/db'
-import { createRun as createSessionRun, getRun as getSession, listChildRuns, setWaitsOnYou } from '../../../src/main/store/runs'
-import { getSetting } from '../../../src/main/store/settings'
+import { createRun as createSessionRun, getRun as getSession, listChildRuns, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
+import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { addItem, createRun as createShiftRun, getRun, groupItems, runItem, shiftsState } from '../../../src/main/store/shifts'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { sessionLink } from '../../../src/shared/orbitLinks'
@@ -66,6 +71,7 @@ let activityRead: Promise<unknown> | undefined
 let listings: number
 /** Whether the default an item without a model falls back to runs at fast speed. */
 let defaultFast: boolean
+let claudeJobs: ((ref: string) => Promise<boolean>) | undefined
 
 /** git in `cwd`, with an identity so commits work on any machine. */
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim()
@@ -116,6 +122,7 @@ const newRunner = () => {
       return () => holds--
     },
     runCheck: fakeCheck,
+    get claudeJobs() { return claudeJobs },
     listProcesses: async () => {
       listings++
       return { table: new Map(), cwds: new Map(), ours: new Set() }
@@ -129,6 +136,7 @@ const newRunner = () => {
 }
 
 beforeEach(() => {
+  claudeJobs = undefined
   prior = process.env['ORBIT_HOME']
   home = shortOrbitHome()
   process.env['ORBIT_HOME'] = home
@@ -266,6 +274,198 @@ describe('ShiftRunner', () => {
     await waitUntil(() => expect(itemOf(others[0]!.id).phase).toBe('done'))
     await waitUntil(() => expect(itemOf(others[2]!.id).phase).toBe('working'))
     await waitUntil(() => expect(started()).toHaveLength(4))
+  })
+
+  const executor = { provider: 'codex', model: 'gpt-6.2-sol', role: 'execute', prompt: 'Fix the export' }
+  const tools = () => sessionToolHandlers(
+    { db, supervisor, sources: [], home, folderChecks: macOSBlocks(async () => {}) },
+    async () => {},
+    new TurnWaits(db, () => false),
+  )
+  const delegate = () => setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced' }))
+
+  it('lets a thread-linked shift lead use the original executor for a failed check and review the repair', async () => {
+    delegate()
+    const source = await supervisor.startRun('codex', { text: 'Plan', images: [] }, { folder: repo, model: 'gpt-6.2-sol' })
+    setSetting(db, delegationRunKey(source.id), 'economy')
+    const task = add({ sourceRunId: source.id, check: 'npm test' })
+    setSetting(db, delegationRunKey(source.id), 'off')
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    const lead = rowOf(task.id).runId!
+    expect(started()[0]!.firstMessage).toContain('economy automatic delegation')
+    const calls = tools()
+    await expect(calls.start(lead, { ...executor, role: 'review' })).rejects.toThrow('not enabled for review')
+    await expect(calls.start(lead, { ...executor, workspace: 'scratch' })).rejects.toThrow('shift workspace')
+    await expect(calls.start(lead, { ...executor, provider: 'claude', model: 'claude-opus-5-5', folder: repo })).rejects.toThrow('shift workspace')
+    await calls.start(lead, executor)
+    const worker = codex.callsOf('start').at(-1)!.cfg
+    expect(worker.folder).toBe(realpathSync(rowOf(task.id).workspace!))
+    const link = sessionLink('codex', getSession(db, worker.runId)!.nativeRef!)
+    const review = { model: 'claude-opus-5-5', role: 'review', prompt: 'Check the work' }
+    await calls.start(lead, review)
+    const reviewer = started().at(-1)!
+    expect(reviewer.firstMessage).toContain('independent reviewer')
+    await expect(calls.start(lead, executor)).rejects.toThrow('Two workers')
+    finish(reviewer.cfg.runId)
+    checkResults = [{ result: 'failed', exitCode: 1, detail: 'Missing row' }]
+    finish(lead)
+    await runner.reconcile()
+    await runner.drain(task.id)
+    expect(checkCalls).toHaveLength(0)
+    codex.emit(worker.runId, { type: 'turn.completed' })
+    await waitUntil(() => expect(claude.callsOf('send')).toHaveLength(1))
+    const repair = claude.callsOf('send')[0]!.text
+    expect(repair).toContain(link)
+    expect(repair).not.toContain('economy automatic delegation')
+    await expect(calls.start(lead, executor)).rejects.toThrow('original executor')
+    const correction = { session: link, prompt: 'Fix the missing row' }
+    setRunStatus(db, worker.runId, 'interrupted')
+    await expect(calls.send(lead, correction)).rejects.toThrow('no longer idle')
+    setRunStatus(db, worker.runId, 'idle', { allowTerminal: true })
+    await calls.send(lead, correction)
+    expect(codex.callsOf('send').at(-1)!.text).toContain('executor')
+    codex.emit(worker.runId, { type: 'turn.completed' })
+    await expect(calls.send(lead, correction)).rejects.toThrow('one follow-up')
+    await calls.start(lead, review)
+    finish(started().at(-1)!.cfg.runId)
+    await calls.start(lead, review)
+    finish(started().at(-1)!.cfg.runId)
+    await expect(calls.start(lead, review)).rejects.toThrow('Four workers')
+    finish(lead, 'Repaired')
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('done'))
+    expect(rowOf(task.id).repairs).toBe(1)
+    expect(checkCalls).toHaveLength(2)
+  })
+
+  it('rechecks permissions for repairs and leaves a revoked executor out of the repair instructions', async () => {
+    delegate()
+    const task = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    const lead = rowOf(task.id).runId!
+    const calls = tools()
+    await calls.start(lead, executor)
+    const worker = codex.callsOf('start')[0]!.cfg.runId
+    codex.emit(worker, { type: 'turn.completed' })
+    const link = sessionLink('codex', getSession(db, worker)!.nativeRef!)
+    setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), crossProvider: false, strategy: 'balanced' }))
+    checkResults = [{ result: 'failed', exitCode: 1, detail: 'Missing row' }]
+    finish(lead)
+    await waitUntil(() => expect(claude.callsOf('send')).toHaveLength(1))
+    expect(claude.callsOf('send')[0]!.text).toContain('Fix the failure yourself')
+    expect(claude.callsOf('send')[0]!.text).not.toContain(link)
+    await expect(calls.send(lead, { session: link, prompt: 'Fix the row' })).rejects.toThrow('not enabled')
+    expect(codex.callsOf('send')).toHaveLength(0)
+    finish(lead)
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('done'))
+  })
+
+  it.each(['background job', 'refused send'])('releases the check when a worker finishes a %s without a turn-end event', async (reason) => {
+    delegate()
+    const task = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    const lead = rowOf(task.id).runId!
+    await tools().start(lead, { ...executor, provider: 'claude', model: 'claude-sonnet-5-5' })
+    const worker = started().at(-1)!.cfg.runId
+    if (reason === 'background job') {
+      setOwnRecord(db, worker, { lastTurn: 'completed', recordActivityAt: Date.now(),
+        jobsText: jobsText([{ id: 'job', kind: 'loop', name: 'tick', startedAt: null, activity: null }]) })
+      finish(worker)
+    }
+    finish(lead)
+    await runner.drain(task.id)
+    expect(checkCalls).toHaveLength(0)
+    if (reason === 'background job') setOwnRecord(db, worker, { lastTurn: 'completed', recordActivityAt: Date.now(), jobsText: null })
+    else setRunStatus(db, worker, 'idle')
+    runner.workerRecordsChanged()
+    runner.sessionsChanged()
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('done'))
+    expect(checkCalls).toHaveLength(1)
+  })
+
+  it('checks fresh Claude jobs for an answered item in Past', async () => {
+    delegate()
+    let busy = true
+    claudeJobs = async () => busy
+    const task = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    const lead = rowOf(task.id).runId!
+    await tools().start(lead, { ...executor, provider: 'claude', model: 'claude-sonnet-5-5' })
+    const worker = started().at(-1)!.cfg.runId
+    claude.emit(worker, { type: 'request.opened', providerRequestId: 'approval', kind: 'approval', prompt: { cmd: 'npm test' } })
+    await waitUntil(() => expect(shiftsState(db).past).toHaveLength(1))
+    claude.emit(worker, { type: 'request.closed', providerRequestId: 'approval' })
+    finish(worker)
+    finish(lead)
+    await runner.drain(task.id)
+    expect(checkCalls).toHaveLength(0)
+    busy = false
+    runner.workerRecordsChanged()
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('done'))
+    expect(checkCalls).toHaveLength(1)
+  })
+
+  it.each(['running', 'finished'])('rechecks a worker turn that started during the background read and is now %s', async (state) => {
+    delegate()
+    const task = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    const lead = rowOf(task.id).runId!
+    await tools().start(lead, { ...executor, provider: 'claude', model: 'claude-sonnet-5-5' })
+    const worker = started().at(-1)!.cfg.runId
+    finish(worker)
+    await runner.drain(task.id)
+    claudeJobs = async () => {
+      claudeJobs = async () => true
+      setRunStatus(db, worker, 'running')
+      if (state === 'finished') finish(worker, 'Started background work')
+      return false
+    }
+    finish(lead)
+    await runner.drain(task.id)
+    expect(checkCalls).toHaveLength(0)
+    claudeJobs = undefined
+    if (state === 'finished') runner.workerRecordsChanged()
+    else finish(worker)
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('done'))
+    expect(checkCalls).toHaveLength(1)
+  })
+
+  it('reports when a Claude worker still has a background job after Stop', async () => {
+    delegate()
+    claudeJobs = async () => true
+    const task = add()
+    const shift = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    await tools().start(rowOf(task.id).runId!, { ...executor, provider: 'claude', model: 'claude-sonnet-5-5' })
+    finish(started().at(-1)!.cfg.runId)
+    await runner.stop(shift.id)
+    expect(itemOf(task.id).phaseDetail).toContain('background work')
+  })
+
+  it('honors an explicit Off and stops the other shift lead with its delegated worker', async () => {
+    delegate()
+    const direct = add({ delegation: 'off' })
+    const task = add()
+    const shift = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(2))
+    const lead = rowOf(task.id).runId!
+    expect(started().find(s => s.cfg.runId === lead)!.firstMessage).toContain('balanced automatic delegation')
+    expect(started().find(s => s.cfg.runId === rowOf(direct.id).runId)!.firstMessage).not.toContain('automatic delegation')
+    await tools().start(lead, executor)
+    const child = codex.callsOf('start')[0]!.cfg.runId
+    codex.emit(child, { type: 'request.opened', providerRequestId: 'ask', kind: 'approval', prompt: { cmd: 'npm test' } })
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('needs_you'))
+    codex.emit(child, { type: 'request.closed', providerRequestId: 'ask' })
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('working'))
+    codex.emit(child, { type: 'request.opened', providerRequestId: 'again', kind: 'approval', prompt: { cmd: 'npm test' } })
+    await waitUntil(() => expect(itemOf(task.id).phase).toBe('needs_you'))
+    await runner.stop(shift.id)
+    expect(getSession(db, child)!.status).toBe('interrupted')
+    expect(itemOf(task.id).phase).toBe('stopped')
   })
 
   it('starts at fast speed when the default it falls back to is fast', async () => {

@@ -60,7 +60,9 @@ Your own to-dos appear in the main Tasks list. Work an agent can take waits in *
 
 Use **Add to a shift** from a prompt box to queue project work for Night shift. Pick a folder for the work. In **Shifts**, queue individual tasks, organize them into groups and start a group by hand. Set Night shift's days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
 
-Night shift uses your default model unless you choose one for the shift or the individual task. Each task gets its own conversation. If you add a check such as a test command and it fails, Orbit asks the same session to try one repair.
+Night shift uses your default model unless you choose one for the shift or the individual task. Each task gets its own conversation. Shifts use **Settings › Delegation** when work starts. An explicit delegation choice in the prompt box or source session travels with the queued task. The selected model needs the **Lead** role to delegate.
+
+If a check fails, Orbit gives the lead one repair turn. The lead asks the original **Execute** worker to fix its work if it’s still eligible and has a follow-up left. Otherwise the lead handles the fix. **Review** workers check the result. The original worker limits still apply.
 
 - **ChatGPT** tasks, including those using Astra, automatically share one local connection to Codex.
 - **Claude Code** keeps a separate process running for each active task. After 10 minutes of inactivity, Orbit can stop the process and resume the conversation on your next message.

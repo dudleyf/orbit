@@ -107,6 +107,8 @@ import { terminalWorks } from './terminal/smoke'
 import { forkTerminalHost } from './terminal/utilityHost'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
+import { pendingClaudeJobs } from './providers/claude/history'
+import { ownRecord } from './store/external'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
 import { createKeychain, keychainService } from './openrouter/keychain'
@@ -699,6 +701,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const shifts = new ShiftRunner({
     db,
     activityRead: outsideRead,
+    claudeJobs: async (id, ref) => {
+      // As in observeOwnRuns, a released worker with no other holder lost its jobs with its process.
+      if (!claudeAdapter.hold(id).live && ownRecord(db, id)?.otherHolder === false) return false
+      return (await pendingClaudeJobs(ref)).length > 0
+    },
     runs: { startRun: (p, m, o) => supervisor.startRun(p, m, o), continueRun: (r, m) => supervisor.continueRun(r, m), interrupt: (r) => supervisor.interrupt(r) },
     settings: shiftSettings,
     schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
@@ -1162,6 +1169,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           throttledSessions()
           quitGuard.turnEnded()
           turnWaits.changed()
+          shifts.workerRecordsChanged()
         },
         // Both lists carry tickets and cost; 'sessions' also reloads a run's open thread view. A ticket shows at once;
         // a pass that changed only costs waits out the cost window, folded with the passes after it.

@@ -4,6 +4,7 @@
  * Night shift, or custom ones) or in no group (Queued); starting a group turns it into a run. The types every surface
  * reads (the Shifts page, the brief, Home cards, Agents, the thread), the settings, and the words they share.
  */
+import type { DelegationStrategy } from './delegation'
 import { isRecord } from './guards'
 import { modelLabel, storedChoice } from './models'
 import { DAY_SHORT, isDays, isTime, nextWorkdayStart, type WorkSchedule } from './schedule'
@@ -113,6 +114,8 @@ export interface ShiftsState {
 
 /** What adding an item takes. `groupId` null adds it to Queued; 'night' to Night shift. */
 export interface NewShiftItem {
+  /** Explicit composer choice. Otherwise use the default at launch. */
+  delegation?: DelegationStrategy
   task: string
   folder: string
   model: string | null
