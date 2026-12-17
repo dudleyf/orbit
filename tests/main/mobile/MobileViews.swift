@@ -39,6 +39,7 @@ struct HomeBrowsing {
     var search = ""
     var position: Data?
     var collapsed: Set<String> = []
+    var expandedFamilies: Set<Data> = []
 }
 
 struct MobileRoot: View {
@@ -53,7 +54,7 @@ struct MobileRoot: View {
                 pairing
             } else if device.mode == .home, device.threadID == nil, let home = device.home {
                 Board(device: device, page: home, search: $browsing.search, position: $browsing.position,
-                      connection: connection, collapsed: $browsing.collapsed)
+                      connection: connection, collapsed: $browsing.collapsed, expandedFamilies: $browsing.expandedFamilies)
             } else {
                 HStack {
                     if device.mode == .home {
@@ -198,7 +199,7 @@ struct MobileRoot: View {
 
 private struct Lane {
     let title: String
-    var cards: [HomeCard]
+    var stacks: [HomeStack]
     var style: (symbol: String, tint: Color) {
         switch title {
         case "Needs you": ("exclamationmark.triangle", .yellow)
@@ -216,20 +217,20 @@ private struct Board<Connection: View>: View {
     @Binding var position: Data?
     let connection: Connection
     @Binding var collapsed: Set<String>
+    @Binding var expandedFamilies: Set<Data>
     @FocusState private var searching: Bool
     @State private var searchOpen = false
 
     private var paged: Bool { page.more || device.homeOffsets.count > 1 }
 
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var lanes: [Lane] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stacks = page.stacks(query: query, draftStatus: device.draftStatus(for:))
         var lanes: [Lane] = []
-        for card in page.cards {
-            let fields = [card.title, card.folder, card.group ?? "", card.detail, card.section,
-                          device.draftStatus(for: card) ?? "", card.pinned ? "Pinned" : ""]
-            guard query.isEmpty || fields.contains(where: { $0.localizedStandardContains(query) }) else { continue }
-            if lanes.last?.title != card.section { lanes.append(Lane(title: card.section, cards: [])) }
-            lanes[lanes.count - 1].cards.append(card)
+        for stack in stacks {
+            if lanes.last?.title != stack.section { lanes.append(Lane(title: stack.section, stacks: [])) }
+            lanes[lanes.count - 1].stacks.append(stack)
         }
         return lanes
     }
@@ -253,24 +254,24 @@ private struct Board<Connection: View>: View {
                 let groups = lanes
                 if groups.isEmpty {
                     ContentUnavailableView {
-                        Label(search.isEmpty ? "No open sessions" : "No matches", systemImage: search.isEmpty ? "rectangle.stack" : "magnifyingglass")
+                        Label(query.isEmpty ? "No open sessions" : "No matches", systemImage: query.isEmpty ? "rectangle.stack" : "magnifyingglass")
                     } description: {
-                        Text(search.isEmpty ? "Start a session here or open a single-folder Auto session on your Mac." :
+                        Text(query.isEmpty ? "Start a session here or open a single-folder Auto session on your Mac." :
                                 paged ? "Try another page or change your search." : "Try another name or project.")
                     }
                 }
                 ForEach(groups, id: \.title) { lane in
-                    let hidden = search.isEmpty && collapsed.contains(lane.title)
+                    let hidden = query.isEmpty && collapsed.contains(lane.title)
                     let header = HStack(spacing: 8) {
                         Image(systemName: lane.style.symbol).foregroundStyle(lane.style.tint)
                         Text(verbatim: lane.title).font(.headline)
-                        Text(String(lane.cards.count)).foregroundStyle(.secondary).monospacedDigit()
+                        Text(String(lane.stacks.count)).foregroundStyle(.secondary).monospacedDigit()
                         Spacer()
-                        if search.isEmpty {
+                        if query.isEmpty {
                             Image(systemName: hidden ? "chevron.right" : "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
                         }
                     }.frame(minHeight: 44).contentShape(Rectangle()).accessibilityAddTraits(.isHeader)
-                    if search.isEmpty {
+                    if query.isEmpty {
                         Button {
                             if hidden { collapsed.remove(lane.title) } else { collapsed.insert(lane.title) }
                         } label: { header }
@@ -279,15 +280,8 @@ private struct Board<Connection: View>: View {
                         header
                     }
                     if !hidden {
-                        ForEach(lane.cards) { card in
-                            Button {
-                                Task {
-                                    await device.poll?.value
-                                    await device.openThread(card.session)
-                                }
-                            } label: {
-                                CardRow(card: card, status: device.draftStatus(for: card), lane: lane)
-                            }.buttonStyle(.plain).disabled(device.session.busy || device.pendingStart != nil).id(card.id)
+                        ForEach(lane.stacks) { stack in
+                            familyCard(stack, lane: lane).id(stack.id)
                         }
                     }
                 }
@@ -308,6 +302,97 @@ private struct Board<Connection: View>: View {
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await device.update() }
         .clipped()
+    }
+
+    private func familyCard(_ stack: HomeStack, lane: Lane) -> some View {
+        let expanded = stack.primary == nil || !query.isEmpty || expandedFamilies.contains(stack.id)
+        return VStack(spacing: 0) {
+            if let primary = stack.primary {
+                openSession(primary) {
+                    if primary.sideSession == true {
+                        ChildRow(card: primary, status: device.draftStatus(for: primary),
+                                 parentFolder: nil, showSideSessionLabel: true)
+                    } else {
+                        CardRow(card: primary, status: device.draftStatus(for: primary), lane: lane)
+                    }
+                }
+                if !stack.children.isEmpty && query.isEmpty {
+                    Divider().padding(.horizontal, 14)
+                    familyToggle(stack, expanded: expanded)
+                }
+            } else {
+                offPageHeader(stack)
+            }
+            if expanded {
+                ForEach(stack.children) { child in
+                    Divider().padding(.leading, 22).padding(.trailing, 14)
+                    openSession(child) {
+                        ChildRow(card: child, status: device.draftStatus(for: child),
+                                 parentFolder: stack.primary?.folder, showSideSessionLabel: false)
+                    }
+                }
+            }
+        }
+        .background(Color.white.opacity(0.032))
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.white.opacity(0.1)).allowsHitTesting(false))
+    }
+
+    private func offPageHeader(_ stack: HomeStack) -> some View {
+        let child = stack.children.first
+        let title = child?.parentTitle ?? ""
+        return Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(stack.children.count == 1 ? "Side session" : "Side sessions").fontWeight(.semibold)
+                if !title.isEmpty { Text(verbatim: title) }
+                // Older phones use the first 80 UTF-16 units of the parent title as the group.
+                if let group = child?.group, !group.isEmpty, group != title,
+                   !(group.utf16.count >= 79 && title.utf16.starts(with: group.utf16)) {
+                    Text(verbatim: group)
+                }
+            }
+        } icon: { Image(systemName: "square.stack") }
+        .font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 3)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func familyToggle(_ stack: HomeStack, expanded: Bool) -> some View {
+        Button {
+            if expanded { expandedFamilies.remove(stack.id) } else { expandedFamilies.insert(stack.id) }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "square.stack").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(stack.children.count == 1 ? "1 side session" : "\(stack.children.count) side sessions")
+                    if let needsYou = stack.needsYouSummary { Text(verbatim: needsYou).font(.caption).foregroundStyle(.yellow) }
+                    let working = stack.children.count { $0.section == "Working" }
+                    if working > 0 { Text("\(working) working").font(.caption).foregroundStyle(accent) }
+                    if !expanded {
+                        let statuses = stack.childDraftStatuses(device.draftStatus(for:))
+                        if !statuses.isEmpty {
+                            Text(verbatim: statuses.map(\.rawValue).joined(separator: " · "))
+                                .font(.caption).foregroundStyle(accent)
+                        }
+                    }
+                }
+                Spacer()
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+            }.font(.subheadline).padding(.horizontal, 14).padding(.vertical, 6)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }
+
+    private func openSession<Label: View>(_ card: HomeCard, @ViewBuilder label: () -> Label) -> some View {
+        Button {
+            Task {
+                await device.poll?.value
+                await device.openThread(card.session)
+            }
+        } label: {
+            label().contentShape(Rectangle()).accessibilityElement(children: .combine)
+        }.buttonStyle(.plain).disabled(device.session.busy || device.pendingStart != nil)
     }
 
     private var toolbar: some View {
@@ -352,7 +437,7 @@ private struct Board<Connection: View>: View {
 
 private struct CardRow: View {
     let card: HomeCard
-    let status: String?
+    let status: HomeDraftStatus?
     let lane: Lane
     @Environment(\.dynamicTypeSize) private var type
 
@@ -371,21 +456,45 @@ private struct CardRow: View {
                     HStack(spacing: 10) { metadata }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 5) { metadata }
                 }
+                if card.section != lane.title { Text(verbatim: card.section).foregroundStyle(.secondary) }
                 if let group = card.group, !group.isEmpty {
                     Label(group, systemImage: "square.stack").foregroundStyle(.secondary)
                 }
             }.font(.subheadline).padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .background(Color.white.opacity(0.032))
-        .clipShape(RoundedRectangle(cornerRadius: 15))
-        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.white.opacity(0.1)))
-        .contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var metadata: some View {
-        if let status { Text(verbatim: status).foregroundStyle(accent) }
+        if let status { Text(verbatim: status.rawValue).foregroundStyle(accent) }
         if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(.orange) }
         if !card.folder.isEmpty { Label(card.folder, systemImage: "folder").foregroundStyle(.secondary) }
+    }
+}
+
+private struct ChildRow: View {
+    let card: HomeCard
+    let status: HomeDraftStatus?
+    let parentFolder: String?
+    let showSideSessionLabel: Bool
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: card.title).font(.subheadline.weight(.medium))
+                    .lineLimit(type.isAccessibilitySize ? nil : 2)
+                let labels = [showSideSessionLabel ? "Side session" : "", card.section, card.detail, status?.rawValue ?? ""]
+                    .filter { !$0.isEmpty }
+                Text(verbatim: labels.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(card.section == "Needs you" ? .yellow : card.section == "Working" ? accent : .secondary)
+                if let folder = card.folderLabel(relativeTo: parentFolder) {
+                    Label(folder, systemImage: "folder").font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if card.pinned { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
+            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+        }.font(.caption).padding(.leading, 22).padding(.trailing, 14).padding(.vertical, 6).frame(minHeight: 44)
     }
 }
 

@@ -635,10 +635,10 @@ struct StartSubmission {
         startNotice = ""
     }
 
-    func draftStatus(for card: HomeCard) -> String? {
+    func draftStatus(for card: HomeCard) -> HomeDraftStatus? {
         guard let state = threadStates[card.id] else { return nil }
-        if state.pending != nil { return "Check delivery" }
-        return state.composer.hasContent ? "Draft" : nil
+        if state.pending != nil { return .checkDelivery }
+        return state.composer.hasContent ? .draft : nil
     }
 
     func startSession(_ draft: StartDraft, revision: String, retryID: String?) async {

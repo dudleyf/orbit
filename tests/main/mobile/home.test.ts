@@ -1,11 +1,13 @@
 // @vitest-environment node
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { makeGroup, setPinned } from '../../../src/main/store/board'
 import { getRun, listBoardRuns, setNativeRef } from '../../../src/main/store/runs'
+import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { choiceForModel, listedModels } from '../../../src/shared/models'
-import { groupCardKey, sessionRefKey } from '../../../src/shared/board'
+import { childPinKey, groupCardKey, sessionRefKey } from '../../../src/shared/board'
 import type { CliProvider } from '../../../src/shared/types'
 import { pilot } from './host'
 
@@ -13,7 +15,16 @@ type Board = {
   status: string
   models: { id: string; effort: string }[]
   projects: { id: string; label: string }[]
-  cards: { session: string; title: string; group?: string; pinned: boolean }[]
+  cards: {
+    session: string
+    title: string
+    pinned: boolean
+    group?: string
+    parent?: string
+    parentTitle?: string
+    sideSession?: boolean
+    differentFolder?: boolean
+  }[]
   revision: string
 }
 
@@ -119,6 +130,87 @@ it('reflects desktop group pins and opens a new Scratch thread without exposing 
   expect(projects).toHaveLength(2)
 })
 
+it('links pinned side sessions to their eligible family root across providers and named groups', async () => {
+  const h = await setup()
+  const parent = getRun(h.deps.db, h.runId)!
+  const parentKey = sessionRefKey(parent.provider, parent.nativeRef!)
+  const start = (text: string, parentRef?: string) => h.deps.supervisor.startRun('codex',
+    { text, images: [] }, { folder: h.root, parentRef })
+  const sameTitle = await start(h.page.cards[0]!.title)
+  const child = await start('Review authentication', parentKey)
+  const grandchild = await start('Review errors', sessionRefKey(child.provider, child.nativeRef!))
+  const childKey = sessionRefKey(child.provider, child.nativeRef!)
+  setPinned(h.deps.db, childPinKey(childKey), true)
+  makeGroup(h.deps.db, [parentKey, sessionRefKey(sameTitle.provider, sameTitle.nativeRef!)], 'Release reviews')
+
+  h.codex.emit(child.id, { type: 'request.opened', providerRequestId: 'q', kind: 'approval', prompt: {} })
+  const { cards } = await h.board()
+  const parentSession = h.page.cards[0]!.session
+  const review = cards.find(c => c.title === 'Review authentication')!
+  expect(cards).toHaveLength(4)
+  expect(cards.filter(c => c.parent === undefined)).toHaveLength(2)
+  expect(cards.filter(c => c.parent === parentSession)).toMatchObject([
+    { title: 'Review authentication', pinned: true, section: 'Needs you', detail: 'Approval' },
+    { title: 'Review errors', pinned: false, section: 'Working' },
+  ])
+  expect(cards.every(c => c.group === 'Release reviews')).toBe(true)
+  expect(cards.filter(c => c.sideSession).map(c => c.parentTitle)).toEqual([h.page.cards[0]!.title, h.page.cards[0]!.title])
+  expect(await h.send({ action: 'read', session: review.session })).toMatchObject({
+    status: 'ok', session: review.session, messages: ['Review authentication'],
+  })
+
+  h.hidden.add('claude')
+  const filtered = await h.board()
+  expect(filtered.cards.map(c => c.session.split(':')[0])).toEqual([child.id, grandchild.id, sameTitle.id])
+  expect(filtered.cards[0]).toMatchObject({ session: review.session, section: 'Needs you', pinned: true, sideSession: true })
+  expect(filtered.cards[0]!.parent).toBeUndefined()
+  expect(filtered.cards[0]!.parentTitle).toBeUndefined()
+  expect(filtered.cards[0]!.group).toBeUndefined()
+  expect(filtered.cards[1]?.parent).toBe(review.session)
+  expect(JSON.stringify(filtered.cards)).not.toContain(parentSession)
+  expect(filtered.cards[0]!.differentFolder).toBeUndefined()
+  expect(await h.send({ action: 'read', session: parentSession })).toEqual({ status: 'unavailable' })
+  expect(await h.send({ action: 'read', session: review.session })).toMatchObject({ status: 'ok' })
+})
+
+it('does not send unavailable parent metadata for a side session of a Full session', async () => {
+  const h = await setup('codex')
+  const privateFolder = join(h.root, 'Private project')
+  await mkdir(privateFolder)
+  const parent = await h.deps.supervisor.startRun('codex',
+    { text: 'Private parent', images: [] }, { folder: privateFolder, permissionProfile: 'full' })
+  await h.deps.supervisor.startRun('codex', { text: 'Shareable child', images: [] },
+    { folder: h.root, parentRef: sessionRefKey(parent.provider, parent.nativeRef!) })
+  const board = await h.board()
+  expect(JSON.stringify(board)).not.toMatch(/Private parent|Private project/)
+  const { cards } = board
+  expect(cards.every(c => c.parent === undefined && c.parentTitle === undefined && c.group === undefined)).toBe(true)
+  const child = cards.find(c => c.title === 'Shareable child')!
+  expect(child.sideSession).toBe(true)
+  expect(child.differentFolder).toBeUndefined()
+  expect(await h.send({ action: 'read', session: child.session })).toMatchObject({ status: 'ok' })
+})
+
+it('bounds parent titles for compatibility and distinguishes folders with equal labels', async () => {
+  const h = await setup()
+  const parent = getRun(h.deps.db, h.runId)!
+  const title = 'Release overview ' + 'x'.repeat(76) + ' Searchable suffix'
+  renameInOrbit(h.deps.db, parent.provider, parent.nativeRef!, title)
+  const folder = join(h.root, basename(h.root))
+  await mkdir(folder)
+  await h.deps.supervisor.startRun('codex', { text: 'Independent review', images: [] },
+    { folder, parentRef: sessionRefKey(parent.provider, parent.nativeRef!) })
+  const readChild = async () => (await h.board()).cards.find(c => c.title === 'Independent review')
+  expect(await readChild()).toMatchObject({
+    parent: h.page.cards[0]!.session, parentTitle: title, group: title.slice(0, 80), sideSession: true,
+    folder: basename(h.root), differentFolder: true,
+  })
+
+  const unicodeTitle = 'x'.repeat(79) + '🔍' + 'y'.repeat(58) + '🚀'
+  renameInOrbit(h.deps.db, parent.provider, parent.nativeRef!, unicodeTitle)
+  expect(await readChild()).toMatchObject({ parentTitle: unicodeTitle.slice(0, 139), group: unicodeTitle.slice(0, 79) })
+})
+
 it('removes a terminal-held card and its folder, even if a start was already being checked', async () => {
   const h = await setup()
   const held = vi.spyOn(h.deps.supervisor, 'terminalHolds').mockReturnValue(false)
@@ -138,11 +230,13 @@ it('rejects a start when the requested provider disappears during the check', as
 
 it('keeps Full sessions off Home and preserves card identities across pages', async () => {
   const h = await setup()
-  const start = (permissionProfile: 'auto' | 'full') => h.deps.supervisor.startRun('codex',
-    { text: 'Another thread', images: [] }, { folder: h.root, permissionProfile })
+  const start = (permissionProfile: 'auto' | 'full', parentRef?: string) => h.deps.supervisor.startRun('codex',
+    { text: 'Another thread', images: [] }, { folder: h.root, permissionProfile, parentRef })
   await start('full')
   expect((await h.board()).cards).toHaveLength(1)
-  for (let i = 0; i < 30; i++) await start('auto')
+  const parent = getRun(h.deps.db, h.runId)!
+  const child = await start('auto', sessionRefKey(parent.provider, parent.nativeRef!))
+  for (let i = 1; i < 30; i++) await start('auto')
   const first = await h.board()
   expect(first).toMatchObject({ more: true })
   expect(first.cards).toHaveLength(30)
@@ -150,4 +244,9 @@ it('keeps Full sessions off Home and preserves card identities across pages', as
   expect(last).toMatchObject({ more: false })
   expect(last.cards).toHaveLength(1)
   expect(new Set([...first.cards, ...last.cards].map(c => c.session)).size).toBe(31)
+  expect(last.cards[0]!.session).toBe(h.page.cards[0]!.session)
+  const side = first.cards.find(c => c.parent === last.cards[0]!.session)!
+  expect(side.session.split(':')[0]).toBe(child.id)
+  expect(side).toMatchObject({ parentTitle: last.cards[0]!.title, sideSession: true })
+  expect(await h.send({ action: 'read', session: side.session })).toMatchObject({ status: 'ok' })
 })

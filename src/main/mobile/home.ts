@@ -28,6 +28,11 @@ function cardId(run: Run) {
   return run.id + ':' + digest([run.provider, run.nativeRef, run.folder])
 }
 
+// A truncated label must still decode as a Swift string.
+function boardLabel(text: string, limit: number) {
+  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+}
+
 function choices(deps: MobileDeps) {
   const { db } = deps
   const saved = deps.startingChoice?.()
@@ -79,7 +84,7 @@ function eligible(deps: MobileDeps, folder?: string) {
 function board(deps: MobileDeps, offset: unknown = 0) {
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
   const runs = eligible(deps)
-  const byId = new Map(runs.map(({ run }) => [run.id, run]))
+  const byId = new Map(runs.map(entry => [entry.run.id, entry]))
   const layout = boardLayout(deps.db)
   const rows = runRows(deps.db, deps.home, deps.sources, { placementOnly: true }, runs)
   const families = boardFamilies(rows, layout, Date.now())
@@ -88,21 +93,34 @@ function board(deps: MobileDeps, offset: unknown = 0) {
     .flatMap(card => {
       const first = sessionToOpen(card)
       const members = card.kind === 'session' ? [card.family] : card.members
-      return members.flatMap(family => familyMembers(family).map(({ row, placement }) => ({ row, family, placement })))
-        .sort((a, b) => Number(b.row === first) - Number(a.row === first))
-        .map(({ row, family, placement }) => {
-          const run = byId.get(row.id)!
-          const group = card.kind === 'group' ? card.group.label : row.id !== family.row.id ? rowTitle(family.row) : undefined
+      const group = card.kind === 'group' ? card.group.label : undefined
+      return members.flatMap(family => {
+        // Only link to a root that survived mobile eligibility and board placement.
+        const root = byId.get(family.row.id)!.run
+        const rootId = cardId(root)
+        const rootTitle = boardLabel(rowTitle(family.row), 140)
+        return familyMembers(family).map(member => ({ ...member, root, rootId, rootTitle }))
+      }).sort((a, b) => Number(b.row === first) - Number(a.row === first))
+        .map(({ row, placement, root, rootId, rootTitle }) => {
+          const { run, parentRef } = byId.get(row.id)!
+          const isRoot = run === root
+          const parentTitle = isRoot ? undefined : rootTitle
+          const groupLabel = group ?? parentTitle
           return {
-            session: cardId(run), section: sections[placement.column], pinned: card.pinned || layout.pinned.includes(childPinKey(row.cardKey)),
-            title: rowTitle(row).slice(0, 140), folder: isScratchName(basename(run.folder)) ? 'Scratch' : basename(run.folder).slice(0, 80), group: group?.slice(0, 80),
+            session: isRoot ? rootId : cardId(run), parent: isRoot ? undefined : rootId,
+            parentTitle, sideSession: parentRef ? true : undefined,
+            differentFolder: run.folder !== root.folder ? true : undefined,
+            section: sections[placement.column], pinned: card.pinned || layout.pinned.includes(childPinKey(row.cardKey)),
+            title: isRoot ? rootTitle : boardLabel(rowTitle(row), 140),
+            folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
+            group: groupLabel === undefined ? undefined : boardLabel(groupLabel, 80),
             detail: placement.reason ? (placement.reason === 'approval' ? 'Approval' : 'Question') : '',
           }
         })
     })
     .sort((a, b) => lanes.indexOf(a.section) - lanes.indexOf(b.section) || Number(b.pinned) - Number(a.pinned))
   const { models, revision } = choices(deps)
-  const available = projects(deps, [...byId.values()]).map(({ id, label }) => ({ id, label }))
+  const available = projects(deps, runs.map(({ run }) => run)).map(({ id, label }) => ({ id, label }))
   const page = { status: 'ok', ...mobileAttachmentSupport, projects: available, models, revision, permissions, cards: cards.slice(offset, offset + 30), more: false }
   while (Buffer.byteLength(JSON.stringify(page)) > 64_000) {
     if (page.cards.length < 2) return unavailable

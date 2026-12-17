@@ -31,6 +31,11 @@ struct MobileAttachment: Codable, Sendable {
     var sizeLimit: Int { isInlineImage ? Self.imageLimit : Self.totalLimit }
 }
 
+enum HomeDraftStatus: String, CaseIterable {
+    case checkDelivery = "Check delivery"
+    case draft = "Draft"
+}
+
 struct HomeCard: Codable, Identifiable, Sendable {
     let session: String
     let title: String
@@ -39,8 +44,42 @@ struct HomeCard: Codable, Identifiable, Sendable {
     let detail: String
     let pinned: Bool
     let group: String?
+    let parent: String?
+    let parentTitle: String?
+    let sideSession: Bool?
+    let differentFolder: Bool?
 
     var id: Data { Data(session.utf8) }
+
+    func matches(_ query: String, parentTitle: String?, draftStatus: HomeDraftStatus?) -> Bool {
+        [title, folder, group ?? "", parentTitle ?? "", detail, section, draftStatus?.rawValue ?? "", pinned ? "Pinned" : ""]
+            .contains { $0.localizedStandardContains(query) }
+    }
+
+    func folderLabel(relativeTo parentFolder: String?) -> String? {
+        guard !folder.isEmpty else { return nil }
+        return differentFolder == true || folder != parentFolder ? folder : nil
+    }
+}
+
+struct HomeStack: Identifiable {
+    let id: Data
+    let primary: HomeCard?
+    let children: [HomeCard]
+    let section: String
+
+    var needsYouSummary: String? {
+        switch children.count(where: { $0.section == "Needs you" }) {
+        case 0: nil
+        case 1: "1 needs you"
+        case let count: "\(count) need you"
+        }
+    }
+
+    func childDraftStatuses(_ status: (HomeCard) -> HomeDraftStatus?) -> [HomeDraftStatus] {
+        let present = Set(children.compactMap(status))
+        return HomeDraftStatus.allCases.filter(present.contains)
+    }
 }
 
 struct HomeProject: Codable, Equatable, Sendable {
@@ -76,6 +115,24 @@ struct HomePage {
         self.startOptions = StartOptions(projects: projects, models: models, permissions: permissions,
                                          revision: revision, attachments: result.attachments == true)
         self.more = result.more == true
+    }
+
+    func stacks(query: String = "", draftStatus: (HomeCard) -> HomeDraftStatus? = { _ in nil }) -> [HomeStack] {
+        let byID = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let matches = cards.compactMap { card -> (id: Data, card: HomeCard)? in
+            let parentID = card.parent.map { Data($0.utf8) }
+            let parentTitle = card.parentTitle ?? parentID.flatMap { byID[$0]?.title }
+            guard query.isEmpty || card.matches(query, parentTitle: parentTitle, draftStatus: draftStatus(card)) else { return nil }
+            return (parentID ?? card.id, card)
+        }
+        var families = Dictionary(grouping: matches, by: \.id)
+        // The first visible member sets the lane. Off-page siblings keep
+        // their family ID and show compact rows without a primary card.
+        return matches.compactMap { member in
+            guard let family = families.removeValue(forKey: member.id) else { return nil }
+            let children = family.map(\.card).filter { $0.id != member.id }
+            return HomeStack(id: member.id, primary: byID[member.id], children: children, section: member.card.section)
+        }
     }
 }
 

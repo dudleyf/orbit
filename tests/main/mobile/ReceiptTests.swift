@@ -38,7 +38,56 @@ import Foundation
                      "An earlier unknown receipt must stay unconfirmed")
         precondition(session.composer === draft)
         try checkStartDraft(file)
-        print("Mobile receipt and start draft checks passed")
+        try checkHomeStacks()
+        print("Mobile receipt, start draft and Home grouping checks passed")
+    }
+
+    private static func checkHomeStacks() throws {
+        var result = try JSONDecoder().decode(ResultPage.self, from: Data("""
+            {
+              "status": "ok", "projects": [], "models": [], "permissions": "Auto", "revision": "v1",
+              "cards": [
+                {"session":"review","parent":"parent","parentTitle":"Release","group":"Named","sideSession":true,"title":"Review auth","folder":"Orbit","section":"Needs you","detail":"Approval","pinned":true},
+                {"session":"working","parent":"parent","parentTitle":"Release","group":"Named","sideSession":true,"differentFolder":true,"title":"Review errors","folder":"Worktree","section":"Working","detail":"","pinned":true},
+                {"session":"named","title":"Release","group":"Named","folder":"Orbit","section":"Working","detail":"","pinned":false},
+                {"session":"unavailable","title":"Review docs","sideSession":true,"folder":"Orbit","section":"Working","detail":"","pinned":false},
+                {"session":"other-child","parent":"other-parent","parentTitle":"Release","group":"Named","title":"Review tests","folder":"Orbit","section":"Working","detail":"","pinned":false},
+                {"session":"parent","title":"Release","group":"Named","folder":"Orbit","section":"Recent · Idle","detail":"","pinned":false}
+              ]
+            }
+            """.utf8))
+        let page = try HomePage(result)
+        let stacks = page.stacks()
+        precondition(stacks.map(\.primary?.session) == ["parent", "named", "unavailable", nil])
+        let family = stacks[0]
+        precondition(family.section == "Needs you" && family.needsYouSummary == "1 needs you")
+        precondition(family.children.map(\.section) == ["Needs you", "Working"])
+        precondition(stacks[1].children.isEmpty, "A named group and a matching title do not make a side session")
+        precondition(stacks[2].primary?.sideSession == true && stacks[2].children.isEmpty)
+        precondition(stacks[3].children.map(\.session) == ["other-child"])
+
+        precondition(family.childDraftStatuses { $0.session == "review" ? .draft : .checkDelivery } == [.checkDelivery, .draft])
+        precondition(family.childDraftStatuses { _ in .draft } == [.draft])
+        precondition(family.childDraftStatuses { _ in nil }.isEmpty)
+        precondition(family.children[0].folderLabel(relativeTo: family.primary?.folder) == nil)
+        precondition(family.children[1].folderLabel(relativeTo: family.primary?.folder) == "Worktree")
+        precondition(family.children[1].folderLabel(relativeTo: "Worktree") == "Worktree",
+                     "Different folders can have the same display label")
+
+        let search = page.stacks(query: "errors")
+        precondition(search.map(\.primary?.session) == ["parent"])
+        precondition(search[0].section == "Working" && search[0].children.map(\.session) == ["working"])
+        precondition(page.stacks(query: "Release")[0].children.map(\.session) == ["review", "working"])
+
+        result.cards?.removeLast()
+        let offPage = try HomePage(result)
+        let siblings = offPage.stacks()[0]
+        precondition(siblings.primary == nil && siblings.id == family.id)
+        precondition(siblings.children.map(\.id) == family.children.map(\.id), "Draft identity must survive a change in grouping")
+        precondition(siblings.children.map { $0.folderLabel(relativeTo: nil) } == ["Orbit", "Worktree"])
+        let offPageSearch = offPage.stacks(query: "Release")
+        precondition(offPageSearch[0].primary == nil && offPageSearch[0].children.map(\.session) == ["review", "working"])
+        precondition(offPageSearch.last?.children.map(\.session) == ["other-child"], "Only the parent ID joins siblings")
     }
 
     @MainActor private static func checkStartDraft(_ file: MobileAttachment) throws {
@@ -76,7 +125,7 @@ import Foundation
         board.more = true
         board.cards = [
             HomeCard(session: "a", title: "A session", folder: "Orbit", section: "Working",
-                     detail: "", pinned: false, group: nil),
+                     detail: "", pinned: false, group: nil, parent: nil, parentTitle: nil, sideSession: nil, differentFolder: nil),
         ]
         device.applyHome(try HomePage(board))
         precondition(device.startDraft === draft, "A board refresh must preserve the inline draft")
