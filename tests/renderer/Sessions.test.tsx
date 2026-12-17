@@ -5,6 +5,7 @@ import { createFixtureBridge, DOT_PREVIEWS, sampleSeed, withDotPreview } from '.
 import { dotDisplayName } from '../../src/shared/dot'
 import { DOT_POLLING } from '../../src/renderer/board/SessionCard'
 import type { ChangeEvent } from '../../src/shared/types'
+import { mockClipboard } from './helpers'
 import { pollUntil, tooltipOf } from './tooltip'
 
 /** The board composer, the session cards and the thread view together, on the fixture bridge. */
@@ -195,11 +196,15 @@ describe('Board sessions on the fixture bridge', () => {
   })
 
   it('a terminal session shows its thread and offers its resume command', async () => {
+    const { writeText } = mockClipboard()
     open()
     fireEvent.click(await screen.findByRole('button', { name: 'Open Quick question about date math' }))
     expect(await screen.findByText('Quick question about date math', { selector: 'p, div' })).toBeInTheDocument()
     expect(screen.getByText(/Adding a month to January 31/)).toBeInTheDocument()
-    expect(screen.getByText('claude --resume o7')).toBeInTheDocument()
+    expect(screen.queryByText('claude --resume o7')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect in Terminal' }))
+    expect(await screen.findByText('Copied')).toBeVisible()
+    expect(writeText).toHaveBeenCalledWith('claude --resume o7')
     expect(screen.queryByRole('button', { name: /^Open in / })).not.toBeInTheDocument()
   })
 

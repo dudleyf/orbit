@@ -895,13 +895,8 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
             <GitChip git={data.git} density="header" />
           </>
         )}
+        {command && <ResumeCommand command={command} relay={data.claudeTerminal === 'relay'} />}
       </Text>
-      {command && (
-        <ResumeCommand
-          command={command}
-          lead={data.claudeTerminal === 'relay' ? 'Copy this first, then exit Claude and run it to share the prompt' : data.claudeTerminal === 'shared' || data.codexTerminal ? 'Join from a terminal' : 'Resume it in a terminal:'}
-        />
-      )}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">
           {error}

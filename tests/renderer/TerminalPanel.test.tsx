@@ -4,7 +4,7 @@ import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { TERMINAL_CANCELLED } from '../../src/shared/terminal'
 import type { OutsideRow } from '../../src/shared/types'
-import { outsideRow, run } from './helpers'
+import { mockClipboard, outsideRow, run } from './helpers'
 
 // jsdom cannot draw a terminal: the screens are stood in for, and what the panel asks of them is recorded.
 const shown: string[] = []
@@ -30,6 +30,7 @@ async function openOn(row: OutsideRow) {
 
 describe('the thread view terminal panel', () => {
   it('opens the live Claude prompt from the reply area without sending a peer message', async () => {
+    const { writeText } = mockClipboard()
     const row = inFolder()
     const bridge = createFixtureBridge({ settings: { 'ui.selected': `session:outside:${row.id}` }, outside: [row] })
     const thread = bridge.sessions.thread
@@ -41,7 +42,10 @@ describe('the thread view terminal panel', () => {
     const reply = vi.spyOn(bridge.sessions, 'reply')
     render(<App bridge={bridge} />)
     const join = await screen.findByRole('button', { name: 'Reply in Claude' })
-    expect(screen.getByText('claude attach abcdef12')).toBeVisible()
+    expect(screen.queryByText('claude attach abcdef12')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect in Terminal' }))
+    expect(await screen.findByText('Copied')).toBeVisible()
+    expect(writeText).toHaveBeenCalledWith('claude attach abcdef12')
     expect(screen.queryByRole('combobox', { name: 'Message' })).toBeNull()
     expect(open).not.toHaveBeenCalled()
     fireEvent.click(join)

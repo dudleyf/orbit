@@ -1,26 +1,31 @@
-import { Button, HStack, Text } from '@orbit/design-system'
+import { Button, HoverTooltip, Text } from '@orbit/design-system'
+import { Check, Copy } from 'lucide-react'
 import { useCopy } from '../state/useCopy'
-import styles from './ResumeCommand.module.css'
 
-/** The command that resumes a session in a terminal, after its lead-in (`lead`), with a button that copies it. */
-export function ResumeCommand({ command, lead }: { command: string; lead: string }) {
+export function ResumeCommand({ command, relay }: { command: string; relay: boolean }) {
   const { copied, copy } = useCopy(command)
+  const hint = relay
+    ? 'Copy the command, then exit Claude and run it to share the prompt'
+    : 'Copy the command to paste into your terminal'
   return (
-    <HStack gap="gap-sm" align="center" wrap>
-      <Text variant="body-sm" tone="tertiary">
-        {lead}
-      </Text>
-      <Text variant="body-sm" as="code" className={styles.command}>
-        {command}
-      </Text>
-      <Button hierarchy="ghost" size="xs" aria-label={`Copy ${command}`} onClick={copy}>
-        {copied === 'yes' ? 'Copied' : 'Copy'}
-      </Button>
+    <>
+      {' '}
+      <HoverTooltip inline content={hint} focusable={false}>
+        <Button hierarchy="ghost" size="xs" startIcon={copied === 'yes' ? <Check /> : <Copy />} onClick={copy}>
+          Connect in Terminal
+        </Button>
+      </HoverTooltip>
+      {copied && ' '}
+      {copied === 'yes' && (
+        <Text as="span" variant="body-xs" tone="tertiary" role="status">
+          {relay ? 'Copied. Exit Claude and run the command to share the prompt.' : 'Copied'}
+        </Text>
+      )}
       {copied === 'failed' && (
-        <Text variant="body-xs" tone="system-destructive" role="alert">
+        <Text as="span" variant="body-xs" tone="system-destructive" role="alert">
           Could not copy
         </Text>
       )}
-    </HStack>
+    </>
   )
 }

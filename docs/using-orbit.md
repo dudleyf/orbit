@@ -17,7 +17,7 @@ Use **←** and **→** beside the pins to go back and forward across pages and 
 
 Open a running terminal session in Orbit. When the composer says **Shared with your Codex terminal**, you can reply there immediately. **Answer in Codex** opens the same terminal question inside Orbit. If Codex is already working, the composer tells you when your reply will steer that turn.
 
-For a live session started in Orbit, copy **Join from a terminal** at the top of the thread and run it in your terminal. Keep Orbit open while using that connection. Copy a fresh command after restarting Orbit.
+For a live session started in Orbit, click **Connect in Terminal** at the top of the thread to copy the command. Paste it into your terminal and run it. Keep Orbit open while using that connection. Copy a fresh command after restarting Orbit.
 
 If Orbit cannot verify a shared connection, continue in the original window. Sessions running without the shared Codex server still use the usual handoff after the turn ends and the session has been quiet for two minutes.
 

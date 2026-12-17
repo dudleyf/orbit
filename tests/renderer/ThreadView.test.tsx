@@ -18,7 +18,7 @@ import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach } from '../.
 import type { NewShiftItem, ShiftItem, ShiftLink } from '../../src/shared/shifts'
 import { attachedFiles } from './attached'
 import { deferred } from '../deferred'
-import { pasteFiles, run } from './helpers'
+import { mockClipboard, pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
 import type { Visit } from '../../src/renderer/state/history'
 import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
@@ -376,7 +376,7 @@ describe('ThreadView', () => {
     // worktree badge.
     const meta = chip.parentElement!
     expect(meta.tagName).toBe('P')
-    expect(meta.textContent).toMatch(/ · vale · fix-login · committedBranch fix-login, committed$/)
+    expect(meta.textContent).toMatch(/ · vale · fix-login · committedBranch fix-login, committed Connect in Terminal$/)
     expect(header.querySelector('[data-worktree="fix-login"]')).not.toBeNull()
     expect(header.querySelector('h1')!.parentElement!.contains(chip)).toBe(false)
     fireEvent.mouseEnter(chip)
@@ -1652,14 +1652,23 @@ describe('ThreadView', () => {
   })
 
   it('the out-arrow opens the session in its app; the resume command copies', async () => {
-    const writeText = vi.fn(async () => {})
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, opensIn: 'codex', provider: 'codex' }), OUTSIDE_REF)
+    const { writeText } = mockClipboard()
+    const resumeCommand = "codex resume abc --remote 'unix:///Application Support/Orbit/run/session.sock'"
+    const { fake } = show(thread({ ref: OUTSIDE_REF, run: null, opensIn: 'codex', provider: 'codex', resumeCommand }), OUTSIDE_REF)
     const out = await screen.findByRole('button', { name: 'Open in Codex' })
+    expect(screen.queryByText(resumeCommand)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect in Terminal' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(writeText).toHaveBeenCalledWith(resumeCommand)
+    expect(fake.outside.open).not.toHaveBeenCalled()
     fireEvent.click(out)
     await waitFor(() => expect(fake.outside.open).toHaveBeenCalledWith('o1'))
-    fireEvent.click(screen.getByRole('button', { name: 'Copy claude --resume 1234' }))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('claude --resume 1234'))
+  })
+
+  it('omits Connect in Terminal when there is no command', async () => {
+    show(thread({ resumeCommand: null }))
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.queryByRole('button', { name: 'Connect in Terminal' })).not.toBeInTheDocument()
   })
 
   it("does not mark a run's output seen while Settings covers the thread, and does once it is uncovered", async () => {
