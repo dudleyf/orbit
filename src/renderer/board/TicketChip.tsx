@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import { useContext } from 'react'
 import { OpenExternal } from '../openExternal'
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from 'react'
+import type { VerifiedReference } from '../../shared/plugins/projects'
 import type { IssueMatch } from '../../shared/linear'
 import { ticketDone } from '../../shared/tickets'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
@@ -88,6 +89,24 @@ function Face({ face, iconOnly = false }: { face: ReturnType<typeof faceOf>; ico
 
 /** The face's color as the chip's custom property. */
 const colorStyle = (face: ReturnType<typeof faceOf>): CSSProperties => ({ '--ticket-color': face.color }) as CSSProperties
+
+/** Orbit controls the face and click. The plugin never receives a navigation callback. */
+export function ReferenceChip({ reference, issue, onOpen }: {
+  reference: VerifiedReference; issue?: IssueMatch; onOpen(): void
+}) {
+  const look = ticketLook({ statusType: reference.statusType ?? null })
+  const face = { ...look, text: reference.key }
+  const status = reference.status ?? (issue ? look.label : undefined)
+  const name = issue ? 'Linear ticket ' + reference.key : reference.key
+  return (
+    <TooltipButton className={`${styles.chip} ${styles.button} ${styles.reference}`} style={colorStyle(face)}
+      tooltip={status ?? reference.key} aria-label={status ? name + ', ' + status : name}
+      aria-description={issue ? issue.title + '. Opens in Linear' : new URL(reference.url).hostname}
+      onClick={event => { event.stopPropagation(); onOpen() }}>
+      <Face face={face} />
+    </TooltipButton>
+  )
+}
 
 /**
  * The chip's face, read only: for a place that is a button of its own (a pinned tab). No tickets, nothing. `iconOnly`,

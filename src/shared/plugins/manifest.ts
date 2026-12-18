@@ -1,5 +1,6 @@
 import { satisfies, valid, validRange } from 'semver'
 import { isRecord } from '../guards'
+import type { SessionLabel } from './projects'
 
 export const ORBIT_PLUGIN_API_VERSION = '1.1.0'
 export const PROJECT_GRANTS = ['sessions.cardData', 'sessions.interactive', 'connectors.read:codex-reads'] as const
@@ -16,6 +17,7 @@ export type PluginViewEntry =
   | { kind: 'action'; theme: PluginTheme; token: string }
 
 export interface PluginApi {
+  extensions?: { setLabels(labels: readonly SessionLabel[]): Promise<void> }
   views: { onOpen(receive: (entry: PluginViewEntry) => void): () => void }
 }
 

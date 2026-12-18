@@ -4,7 +4,7 @@ import { isRecord, isUuid } from '../../shared/guards'
 import { parsePluginEntry } from '../../shared/plugins/bridge'
 import { isPluginApprovalRevision, pluginKey } from '../../shared/plugins/install'
 import type { SessionRef } from '../../shared/thread'
-import type { LinearBrowser } from '../linear/browse'
+import { homePublications } from './homeReferences'
 import { openExternalUrl } from '../navigation'
 import { parseSessionRef } from '../sessions'
 import { captureTrustedRenderer, sendToTrustedRenderer, trustedHandle } from '../trustedIpc'
@@ -31,8 +31,6 @@ export function conversationReturn(session: SessionRef, exists: SessionExists, n
   }
 }
 
-type ProjectSurfaceHost = ProjectHost & { resolve: LinearBrowser['resolve'] }
-
 function checkedBounds(input: unknown, window: BrowserWindow) {
   if (!isRecord(input) || !['x', 'y', 'width', 'height'].every((key) =>
     typeof input[key] === 'number' && Number.isFinite(input[key]))) return null
@@ -55,9 +53,27 @@ type Activation = {
   back?: ReturnType<typeof conversationReturn>
 }
 
-export function registerPluginSurfaces(installer: PluginInstaller, exists: SessionExists, host?: ProjectSurfaceHost) {
+export function registerPluginSurfaces(installer: PluginInstaller, exists: SessionExists, host?: ProjectHost) {
   const navigation: ProjectNavigation = new Map()
-  const pendingReferences = new Map<string, Set<AbortController>>()
+  const references = new Map<string, ReturnType<typeof homePublications>>()
+  const observed = new WeakSet<WebContents>()
+  function publisher(source: string, sender: WebContents, current: () => boolean) {
+    if (!host) throw new Error('denied')
+    if (!observed.has(sender)) {
+      observed.add(sender)
+      sender.once('destroyed', () => {
+        for (const publications of references.values()) publications.drop(sender)
+      })
+    }
+    let publications = references.get(source)
+    if (!publications) {
+      publications = homePublications(host.references, (session, cardKey) => exists(session) &&
+        host.rows().some(row => !row.dotTask && row.cardKey === cardKey && row.kind === session.type && row.id === session.id),
+      (owner, access) => sendToTrustedRenderer(owner, 'orbit:projects', { kind: 'revoked', ...access }))
+      references.set(source, publications)
+    }
+    return publications.activate(sender, current)
+  }
   const active = new WeakMap<WebContents, Activation>()
   const close = (sender: WebContents, activation: Activation) => {
     if (active.get(sender) !== activation) return
@@ -71,28 +87,15 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
 
   trustedHandle('orbit:pluginSurface:openReference', async (event, input: unknown) => {
     if (!host || !isRecord(input)) throw new Error('denied')
-    const { source, approvalRevision, scope, id, key, url } = input
+    const { source, approvalRevision, cardKey, token } = input
     if (typeof source !== 'string' || !isPluginApprovalRevision(approvalRevision) ||
-        !isRecord(scope) || !isUuid(scope.workspaceId) || !isUuid(scope.userId) ||
-        !isUuid(id) || typeof key !== 'string' || typeof url !== 'string') throw new Error('denied')
+        typeof cardKey !== 'string' || !isUuid(token)) throw new Error('denied')
+    const publications = references.get(source)
+    if (!publications) throw new Error('denied')
     const current = captureTrustedRenderer(event)
-    const check = () => {
+    await publications.open(event.sender, approvalRevision, cardKey, token, () => {
       if (!current() || requireApproval(host.db, source) !== approvalRevision) throw new Error('denied')
-    }
-    check()
-    const controller = new AbortController()
-    const pending = pendingReferences.get(source) ?? new Set<AbortController>()
-    pending.add(controller)
-    pendingReferences.set(source, pending)
-    try {
-      const result = await host.resolve({ workspaceId: scope.workspaceId, userId: scope.userId }, [id], controller.signal)
-      check()
-      if (controller.signal.aborted || result.kind !== 'ok' || !result.value.some(row => row.id === id && row.key === key && row.url === url)) throw new Error('denied')
-      await openExternalUrl(url, address => shell.openExternal(address))
-    } finally {
-      pending.delete(controller)
-      if (!pending.size && pendingReferences.get(source) === pending) pendingReferences.delete(source)
-    }
+    }, url => openExternalUrl(url, address => shell.openExternal(address)))
   })
 
   trustedHandle('orbit:pluginSurface:open', async (event, requestId: unknown, plugin: unknown, theme: unknown, target: unknown) => {
@@ -117,7 +120,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
       const channel = bundle.projects && host ? projectActivation(host, plugin, session, notice => {
         if (find(sender, requestId) !== activation) return
         sendToTrustedRenderer(sender, 'orbit:projects', notice)
-      }, navigation) : undefined
+      }, navigation, publisher(plugin, sender, activation.current)) : undefined
       const guest = openPluginView(window, bundle, channel)
       activation.view = guest
       if (session) activation.back = conversationReturn(session, exists)
@@ -158,8 +161,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
 
   return (source: string) => {
     navigation.delete(source)
-    const pending = pendingReferences.get(source)
-    pendingReferences.delete(source)
-    for (const controller of pending ?? []) controller.abort()
+    references.get(source)?.revoke()
+    references.delete(source)
   }
 }

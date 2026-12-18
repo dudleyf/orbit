@@ -17,11 +17,12 @@ if (requested.length > 1 || (requested.length === 1 && !versions.has(requested[0
 const stage = mkdtempSync(join(tmpdir(), 'orbit-shortcut-'))
 try {
   const compiled = join(stage, 'compiled.js')
-  execFileSync(process.execPath, [
+  const compiler = [
     require.resolve('typescript/bin/tsc'), '--strict', '--target', 'ES2022',
     '--module', 'none', '--lib', 'ES2022,DOM', '--types', './orbit-plugin-v1',
-    '--outFile', compiled, 'view.ts'
-  ], { cwd: directory, stdio: 'inherit' })
+  ]
+  execFileSync(process.execPath, [...compiler, '--noEmit', 'reference-example.ts'], { cwd: directory, stdio: 'inherit' })
+  execFileSync(process.execPath, [...compiler, '--outFile', compiled, 'view.ts'], { cwd: directory, stdio: 'inherit' })
   const source = readFileSync(compiled, 'utf8')
 
   for (const version of requested.length ? requested : versions.keys()) {

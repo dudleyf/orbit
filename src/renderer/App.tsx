@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Settings as SettingsIcon } from 'lucide-react'
 import { pluginKey, type InstalledPlugin } from '../shared/plugins/install'
 import type { SessionRef } from '../shared/thread'
-import { homeReferences, matchesPluginAccess, mergeReferences, type References } from './plugins/homeReferences'
+import { homeReferences, matchesPluginAccess, useHomeReferences } from './plugins/homeReferences'
 import { PluginSurface } from './plugins/PluginSurface'
 import { SessionExtensions } from './plugins/SessionExtensions'
 import { isProvider, type OrbitBridge, type OutsideRow } from '../shared/types'
@@ -352,14 +352,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   useEffect(() => setSettingsSection(null), [shownKey])
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
   const covered = settingsOpen || asking
-  const [references,setReferences] = useState<References | null>(null)
-  const liveReferences = useRef(references)
-  liveReferences.current = references
-  useEffect(() => {
-    if (!references) return
-    const expiry = setTimeout(() => setReferences(null), 300_000)
-    return () => clearTimeout(expiry)
-  },[references])
+  const { references, receiveReferences, clearReferences, current: currentReferences } = useHomeReferences()
   // Drop the event's source immediately, while the refreshed list and cleared labels wait for the next render.
   const approvalRevisions = useRef(new Map<string, string>())
   const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null)
@@ -386,14 +379,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const unsubscribe = bridge.onChange(event => {
       if (event.kind !== 'plugins') return
       approvalRevisions.current.delete(event.source)
-      if (liveReferences.current?.source === event.source) liveReferences.current = null
-      setReferences(old => old?.source === event.source ? null : old)
+      clearReferences(event.source)
       setShortcut(old => old?.plugin === event.source ? null : old)
       read()
     })
     read()
     return () => { active = false; unsubscribe() }
-  }, [bridge])
+  }, [bridge, clearReferences])
   const selectedPlugin = view.kind === 'plugin' ? plugins?.find((plugin) => pluginKey(plugin.source) === view.plugin) : undefined
   const returnHome = useCallback(() => {
     void orbit.select(BOARD).then(() => requestAnimationFrame(() => {
@@ -474,20 +466,20 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }
   const linear = useLinearProject(bridge, viewReady && !covered && view.kind === 'linear', fromLinear, boardRows, orbit.boardLayout, now)
   useEffect(() => bridge.pluginSurface?.onProjects?.(notice => {
-    if (covered || !matchesPluginAccess(selectedPlugin, notice) ||
-        approvalRevisions.current.get(notice.source) !== notice.approvalRevision) return
+    if (approvalRevisions.current.get(notice.source) !== notice.approvalRevision) return
+    if (notice.kind === 'revoked') {
+      clearReferences(notice.source)
+      linear.invalidatePluginDrafts(notice.source)
+      return
+    }
+    if (covered || !matchesPluginAccess(selectedPlugin, notice)) return
     if (notice.kind === 'open') {
       setOpenedFrom({destination:view,sessionId:notice.session.id,retained:notice.retained})
       void orbit.viewSession(notice.session)
     } else if (notice.kind === 'close') returnHome()
     else if (notice.kind === 'compose') linear.preparePluginDraft(notice)
-    else if (notice.kind === 'labels') setReferences(previous => mergeReferences(previous, notice))
-    else if (notice.kind === 'revoked') {
-      if (liveReferences.current?.source === notice.source) liveReferences.current = null
-      setReferences(old => old?.source === notice.source ? null : old)
-      linear.invalidatePluginDrafts(notice.source)
-    }
-  }), [bridge, selectedPlugin, covered, view, orbit, returnHome, linear])
+    else if (notice.kind === 'labels') receiveReferences(notice)
+  }), [bridge, selectedPlugin, covered, view, orbit, returnHome, linear, clearReferences, receiveReferences])
   useEffect(() => {
     if (linear.draft?.source && (covered || !matchesPluginAccess(selectedPlugin, linear.draft))) {
       linear.closeDraft(linear.draft)
@@ -905,10 +897,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <StartDock key="board" mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
                         families={families}
-                        links={projectPlugin ? homeReferences(bridge,projectPlugin,references,
-                          () => liveReferences.current === references &&
-                            approvalRevisions.current.get(pluginKey(projectPlugin.source)) === projectPlugin.approvalRevision,
-                          () => setReferences(null), row => openShortcut(projectPlugin,row)) : linear.links}
+                        links={projectPlugin && plugins ? homeReferences(bridge, plugins, references,
+                          refs => currentReferences(refs) && approvalRevisions.current.get(refs.source) === refs.approvalRevision,
+                          clearReferences, row => openShortcut(projectPlugin, row)) : linear.links}
                         now={now}
                         onOpenOutside={orbit.openOutside}
                         onSetRowDone={familyDone.setDone}

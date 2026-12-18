@@ -49,6 +49,9 @@ if (process.isMainFrame) {
     for (const type of ['click','keydown'] as const) window.addEventListener(type, event => {
       if (event.isTrusted) gesture = Date.now() + 15000
     }, true)
+    api.extensions = {
+      setLabels: labels => ipcRenderer.invoke('orbit-plugin:projects', 'labels', { format: 'session', labels }),
+    }
     Object.assign(api, { projects: {
       async call(method: string, input?: unknown) {
         if (typeof method !== 'string') throw new Error('denied')

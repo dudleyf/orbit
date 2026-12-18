@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronRight, Link2, Pencil } from 'lucide-react'
 import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { addCosts, costLines, formatUsd } from '../../shared/cost'
-import { OpenExternal } from '../openExternal'
+import type { HomeDestination } from '../../shared/plugins/projects'
 import { isLinkRoot, scopedIssueKey } from '../../shared/linearLinks'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -25,8 +25,8 @@ import { COLUMN_LOOK, placementLook } from './look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
 import { CardChecks } from './ChecksChip'
 import { GitChip } from './GitChip'
-import { TicketChip, ticketForIssue } from './TicketChip'
-import { splitSessionTitle } from './sessionTitle'
+import { ReferenceChip, TicketChip, ticketForIssue } from './TicketChip'
+import { splitSessionTitle, titleWithReferences } from './sessionTitle'
 import { useTurnTime } from '../state/useNow'
 import { stepLine } from '../thread/toolViews'
 import { ShiftLine } from '../shifts/ShiftLinks'
@@ -99,14 +99,43 @@ function TurnTime({ startedAt }: { startedAt: string }) {
 }
 
 export type CardLinks = Pick<LinearLinks, 'book' | 'issues' | 'projectNames' | 'openLinks'> &
-  Partial<Pick<LinearLinks, 'homeIssues' | 'workspaceSlug'>> & { openReference?(issue: import('../../shared/linear').IssueMatch): void }
+  Partial<Pick<LinearLinks, 'homeIssues' | 'workspaceSlug'>> & {
+    pluginLabels?: Map<string, HomeDestination[]>
+    openReference?(cardKey: string, token: string): void
+  }
 
 function directProjectName(row: OutsideRow, links?: CardLinks) {
   const id = links?.book.entries[row.cardKey]?.directProjectId
   if (id && isLinkRoot(row)) return links?.projectNames.get(id)
 }
 
+function pluginHeading(row: OutsideRow, line: string, links: CardLinks) {
+  const labels = links.pluginLabels?.get(row.cardKey) ?? []
+  const native = (row.tickets ?? []).filter(ticket => !ticket.url || !labels.some(label => label.reference?.url === ticket.url))
+  const chips = [
+    ...labels.flatMap(label => label.reference ? [label.reference] : []),
+    ...native.map(ticket => ({ key: ticket.id, collapseLeadingKey: native.length === 1 })),
+  ]
+  const reference = labels.length || native.length ? (
+    <span className={styles.references}>
+      {labels.map(({ text, issue, reference }, index) => (
+        <Fragment key={reference?.token ?? index}>
+          {reference
+            ? <ReferenceChip reference={reference} issue={issue} onOpen={() => links.openReference?.(row.cardKey, reference.token)} />
+            : issue
+              ? <TicketChip tickets={[ticketForIssue({ ...issue, url: undefined })]} variant="reference" />
+              : <Text as="span" variant="body-xs" tone="secondary">{text}</Text>}
+          {issue?.projectId === null && <Text as="span" variant="body-xs" tone="secondary">{' · No project'}</Text>}
+        </Fragment>
+      ))}
+      <TicketChip tickets={native} variant="reference" />
+    </span>
+  ) : null
+  return { text: titleWithReferences(line, chips), reference }
+}
+
 function sessionHeading(row: OutsideRow, line: string, links?: CardLinks, underIssueKey?: string) {
+  if (links?.pluginLabels) return pluginHeading(row, line, links)
   const id = isLinkRoot(row) && links?.book.entries[row.cardKey]?.primary
   const issue = id ? links?.issues.get(id) ?? links?.homeIssues?.get(id) : undefined
   const created = new Map(row.tickets?.map(ticket => [ticket.id, ticket]))
@@ -116,13 +145,11 @@ function sessionHeading(row: OutsideRow, line: string, links?: CardLinks, underI
   const duplicate = issue && created.get(issue.key)
   const sameWorkspace = duplicate?.url && scopedIssueKey(duplicate.url, links?.workspaceSlug ?? null) === issue?.key
   const primary = issue && issue.key !== underIssueKey ? ticketForIssue(issue, sameWorkspace ? duplicate : undefined) : undefined
-  const otherTickets = [...created.values()].filter(ticket => ticket.id !== underIssueKey && !(ticket.id === primary?.id && (sameWorkspace || !links?.openReference)))
+  const otherTickets = [...created.values()].filter(ticket => ticket.id !== underIssueKey && ticket.id !== primary?.id)
   const secondary = prefix && prefix !== underIssueKey && prefix !== primary?.id && !created.has(prefix) ? prefix : undefined
   const reference = primary || otherTickets.length || secondary ? (
     <span className={styles.references}>
-      {primary && (issue && links?.openReference
-        ? <OpenExternal.Provider value={() => links.openReference?.(issue)}><TicketChip tickets={[primary]} variant="reference" /></OpenExternal.Provider>
-        : <TicketChip tickets={[primary]} variant="reference" />)}
+      {primary && <TicketChip tickets={[primary]} variant="reference" />}
       {secondary && <Text as="span" variant="body-xs" tone="secondary">{secondary}</Text>}
       {primary && issue?.projectId === null && <Text as="span" variant="body-xs" tone="secondary">{' · No project'}</Text>}
       <TicketChip tickets={otherTickets} variant="reference" />

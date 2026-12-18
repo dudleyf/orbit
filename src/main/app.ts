@@ -147,6 +147,7 @@ import { invalidatePluginReview } from './plugins/review'
 import { invalidatePluginViews } from './plugins/runtime'
 import { PluginStore } from './store/plugins'
 import { smokePluginView } from './plugins/smoke'
+import { linearReferences } from './plugins/evidence'
 import { registerPluginSurfaces } from './plugins/surface'
 import { getExternalSession } from './store/external'
 import { waitAtMost } from './timeout'
@@ -885,7 +886,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const readBoardRows = (): OutsideRow[] =>
     boardRows(db, sources, { approvalFor: (provider, ref) => approvals?.forSession(provider, ref)[0], dot: dotParts.board(), dotTaskIds: dotParts.taskIds() })
   invalidateReferences = registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)),
-    { db, rows: readBoardRows, binary: codexBinary, resolve: linear.resolve })
+    { db, rows: readBoardRows, binary: codexBinary, references: linearReferences(linear.resolve) })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
   // Its updates watch the board's rows (readBoardRows) and hear every broadcast change; its Agents entry is read again
   // when its run or its state changes.
