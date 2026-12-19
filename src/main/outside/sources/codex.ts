@@ -8,7 +8,7 @@ import { codexHome } from '../../providers/codex/lockdown'
 import { CODEX_CLIENT_NAME } from '../../providers/codex/adapter'
 import { findRollout, rolloutFinder, rolloutThreadSource, rolloutTurnSpans, type RolloutTurnsRead } from '../../providers/codex/rollout'
 import { isCompressedRecord } from '../thread/tail'
-import { codexSubagentJobs, SUBAGENT_QUIET_MS } from '../../providers/codex/subagents'
+import { codexSubagentJobs, inLineage, listArchivedAndNot, readCodexSubagentPage, readCodexSubagents, SUBAGENT_QUIET_MS } from '../../providers/codex/subagents'
 import type { BackgroundSpan, ProviderHistory } from '../../providers/types'
 import type { Thread } from '../../providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../providers/codex/protocol/v2/ThreadListParams'
@@ -204,38 +204,16 @@ export const SUBAGENT_CODEX_SOURCES: ThreadSourceKind[] = ['subAgent', 'subAgent
  * session's cost keeps its sub-agents', and a rescan never forgets usage it had counted.
  */
 export async function listCodexSubRecords(codex: CodexCaller, recordPath: string, nativeRef: string, workers?: Map<string, string>): Promise<string[]> {
-  const listing = async (archived: boolean): Promise<Thread[]> => {
-    const threads: Thread[] = []
-    const params: Omit<ThreadListParams, 'cursor'> = {
-      limit: CODEX_PAGE_SIZE,
-      sortKey: 'created_at',
-      sortDirection: 'asc',
-      sourceKinds: SUBAGENT_CODEX_SOURCES,
-      ancestorThreadId: nativeRef,
-      archived,
-      // Every model provider's: thread/list asks only the server's own without it, and misses OpenRouter sessions'.
-      modelProviders: [],
-    }
-    for await (const page of codexThreadPages(codex, params)) threads.push(...page)
-    return threads
-  }
-  const byId = new Map((await Promise.all([listing(false), listing(true)])).flat().map((t) => [t.id, t]))
-  const threads = [...byId.values()]
-  // The session's own sub-agent lineage, grown until it takes in no more threads: a thread joins once its parent has.
-  const lineage = new Set([nativeRef])
+  const params = {
+    limit: CODEX_PAGE_SIZE, sortKey: 'created_at', sortDirection: 'asc', sourceKinds: SUBAGENT_CODEX_SOURCES,
+    ancestorThreadId: nativeRef, modelProviders: [],
+  } satisfies Omit<ThreadListParams, 'cursor' | 'archived'>
   const paths: string[] = []
-  let left = threads
-  for (;;) {
-    const joined = left.filter((t) => t.parentThreadId === null || lineage.has(t.parentThreadId))
-    if (!joined.length) break
-    for (const t of joined) {
-      lineage.add(t.id)
-      if (t.path && t.path !== recordPath) {
-        paths.push(t.path)
-        workers?.set(t.path, sessionRefKey('codex', t.id))
-      }
+  for (const thread of inLineage(await listArchivedAndNot(codex, params), nativeRef)) {
+    if (thread.path && thread.path !== recordPath) {
+      paths.push(thread.path)
+      workers?.set(thread.path, sessionRefKey('codex', thread.id))
     }
-    left = left.filter((t) => !lineage.has(t.id))
   }
   return [...new Set(paths)].sort()
 }
@@ -356,6 +334,12 @@ export function codexSource(deps: {
     refreshJobs: async (ref, jobs) => (await codexSubagentJobs(deps.codex, ref)) ?? [...jobs],
     recordPath: (ref) => findRollout(ref, env),
     subRecords: (own, ref) => listCodexSubRecords(deps.codex, own, ref),
+    subagents: (ref, now) => readCodexSubagents(deps.codex, ref, async () => {
+      const own = await findRollout(ref, env)
+      const at = own ? (await recordOnDisk(own)).mtimeMs : null
+      return at === null ? null : new Date(at).toISOString()
+    }, now),
+    subagentPage: (ref, id, cursor) => readCodexSubagentPage(deps.codex, ref, id, cursor),
     parseThread: parseCodexThread,
     open: (s) => ({
       url: codexThreadLink(s.nativeRef),

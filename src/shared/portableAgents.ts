@@ -1,6 +1,8 @@
+import type { ManagedBridge, ManagedTiming } from './managedRuns'
 import { isRecord, isStrings } from './guards'
 
 export const MANAGED_AGENTS_LABEL = 'Orbit Managed'
+export const ARCHIVE_AGENT_EFFECT = 'Orbit will hide this agent and delete any schedule. Existing conversations will stay in Orbit.'
 
 /** v1 deliberately describes private, event-driven reports only. The concrete repository stays on this Mac. */
 export interface AgentDefinition {
@@ -20,14 +22,21 @@ export type AgentPlan = { schemaVersion: 2; name: string; instructions: string }
 export type PortableDefinition = AgentDefinition | AgentPlan
 
 export type Revision = { id: string; revision: number }
-export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt: string }
+export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt: string; imported?: true; sourceRunId?: string }
 export type TestResult = { actual: string; reason: string }
-export type DraftList = { drafts: AgentDraft[]; problems: string[]; model: string | null }
+export type DraftList = {
+  drafts: AgentDraft[]
+  problems: string[]
+  model: string | null
+  /** An enabled local schedule, or null for a paused binding. Unconfigured drafts have no entry. */
+  localSchedules?: Record<string, ManagedTiming & { time: string } | null>
+}
 export interface PortableBridge {
+  managed?: ManagedBridge
   list(): Promise<DraftList>
-  save(definition: PortableDefinition, previous?: Revision): Promise<AgentDraft>
+  save(definition: PortableDefinition, previous?: Revision, imported?: true): Promise<AgentDraft>
   history(id: string): Promise<AgentDraft[]>
-  remove(previous: Revision): Promise<void>
+  archive(previous: Revision): Promise<void>
   generate(request: string, model: string): Promise<AgentDefinition>
   preview(definition: AgentDefinition, model: string): Promise<TestResult[]>
   exportFile(definition: PortableDefinition): Promise<boolean>

@@ -1,6 +1,6 @@
 # Shifts, simplified: a queue, grouped like Home and Tasks, run as normal sessions
 
-TOOL-448. Replaces the first Shifts UI and its "New shift" window (TOOL-414, spec `2026-12-10-shifts.md`), which
+Replaces the first Shifts UI and its "New shift" window (spec `2026-12-10-shifts.md`), which
 Chad found "way too much" (2026-12-10). Takes cues from Jared's "Shifts: Night Shift, inside Orbit, for everyone"
 proposal for the page shape, scheduling and how shifts are managed visually.
 
@@ -26,7 +26,7 @@ started the session himself, then read one morning brief.
   out to ungroup). There is one built-in group, Night shift, plus custom groups. A group runs together.
 - Only Night shift runs on a schedule; custom groups start when Start is pressed.
 - Shifts keep running while Orbit's window is closed. Starting while Orbit is fully quit, launch at login and no Dock
-  icon belong to the background work on the menu bar (TOOL-445), not to this change.
+  icon belong to the background work on the menu bar, not to this change.
 
 ## Goals
 
@@ -41,7 +41,7 @@ started the session himself, then read one morning brief.
 
 - Jared's generated job draft ("How we'll know it's done"), permission presets, tool classes, recipes, time estimates,
   usage caps and 30-day stats.
-- Starting while Orbit is fully quit, launch at login, waking a sleeping Mac (TOOL-445's background work).
+- Starting while Orbit is fully quit, launch at login, waking a sleeping Mac (background scheduling).
 - Per-group schedules, a Tasks entry ("Finish this tonight" in Tasks), chains between items ("after 1").
 - Any containment beyond what the chosen provider's Auto mode already enforces.
 
@@ -155,7 +155,7 @@ with Orbit's read_session tool.
    cut off by a quit runs again; a Night shift whose start passed while Orbit was not running starts once if its cutoff
    has not.
 
-### Tidying old items (TOOL-472, Chad 2026-12-12)
+### Tidying old items (Chad 2026-12-12)
 
 Each item leaves a worktree under the data root, an `orbit/shift-<id>` branch in its repository and its check logs.
 Done on a session's card already removes a worktree with nothing left in it; the sweep covers the items nobody marks

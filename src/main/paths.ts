@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -39,6 +39,12 @@ export function orbitHome(): string {
     throw new Error("ORBIT_HOME is unset in a test run: Orbit will not use the account's real data root")
   }
   return dataRootIn(process.env)
+}
+
+/** Filesystem identity of a directory entry, with birth time to distinguish reused inode numbers. */
+export function directoryIdentity(path: string): string | null {
+  const info = lstatSync(path, { bigint: true })
+  return info.isDirectory() ? `${info.dev}:${info.ino}:${info.birthtimeNs}` : null
 }
 
 /** Where Scratch sessions run, a new folder each (newScratchFolder): never a recent folder. */

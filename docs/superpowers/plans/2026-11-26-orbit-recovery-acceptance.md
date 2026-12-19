@@ -17,7 +17,7 @@ Run on 2026-11-26 against the built app (`pnpm build`) on branch `build/recovery
 
 - Every descendant of the app, the codex app-server included, was gone 3 s after the kill: the app-server exits when its parent's pipe closes, so the turn dies with Orbit. No leftover process to clean up.
 - The stored run stayed `running`. The provider record (`thread/read` on the driver's own app-server) showed one turn, status `interrupted`.
-- After relaunch: run `interrupted` with "Orbit was closed while this run was active"; runs in the database 1 before and after; provider turns 1 before and after (nothing sent). The run log shows "Interrupted when Orbit closed", "Continue below to resume this session" and `codex resume 01a21920-d9fe-...` with Copy.
+- After relaunch: run `interrupted` with "Orbit was closed while this run was active"; runs in the database 1 before and after; provider turns 1 before and after (nothing sent). The run log shows "Interrupted when Orbit closed", "Continue below to resume this session" and `codex resume <thread-1>` with Copy.
 
 ![crash relaunched](acceptance-shots/plan4-12-crash-relaunched.png)
 
@@ -64,8 +64,8 @@ Goal "Findable": a Codex run created `quarterly-pricing-notes.md` (recorded as a
 
 All Codex threads this acceptance created were archived (`thread/archive` on the bundled codex app-server):
 
-- `orbit-accept-uhQEWz`: `01a21920-d9fe-7c22-bd56-d7bafc7e549d`, `01a21921-0819-7ea1-b230-1d63312d50d0`, `01a21921-ef09-7df1-bbe6-3b83382f18e4`, `01a21922-2326-7932-8ad3-f35593ff429c`, `01a21922-3032-7ca0-81be-c507be0a19d2`, `01a21922-836c-7021-9545-3d7e14bb9ca8`.
-- `orbit-accept-wYdS9P` (step 14 rerun): `01a21923-7413-7ab2-9740-7c3e5a2d2cc4`.
+- `orbit-accept-uhQEWz`: `00000002-0000-7000-8000-00000000013c`, `00000002-0000-7000-8000-00000000013d`, `00000002-0000-7000-8000-00000000013e`, `00000002-0000-7000-8000-00000000013f`, `00000002-0000-7000-8000-000000000140`, `00000002-0000-7000-8000-000000000141`.
+- `orbit-accept-wYdS9P` (step 14 rerun): `00000002-0000-7000-8000-000000000142`.
 
 ## Claude rerun (2026-11-30)
 

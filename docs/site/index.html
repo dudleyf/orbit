@@ -247,7 +247,7 @@
           </li>
           <li>
             <span class="tile"><svg aria-hidden="true"><use href="#i-phone"/></svg></span>
-            <div class="dest"><strong>Orbit Mobile preview</strong><span>Tailcat’s relay directory and public relays help your paired iPhone reach this Mac. Session traffic is encrypted between the devices. The relay can see network addresses and timing.</span></div>
+            <div class="dest"><strong>Orbit for iPhone</strong><span>Tailcat’s relay directory and public relays help your paired iPhone reach this Mac. Session traffic is encrypted between the devices. The relay can see network addresses and timing.</span></div>
             <p class="when"><span class="vh">When: </span>When you start pairing and while the Mac has a paired phone, including after restart. Revoke access from Orbit’s menu bar icon.</p>
             <span class="tag"><span class="vh">Why: </span>Your phone</span>
           </li>
@@ -402,7 +402,7 @@
           </dl>
           <div class="callout">
             <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-            <p><strong>Orbit doesn't sandbox agents.</strong> A session can change anything its agent is allowed to. <strong>Auto</strong> uses each agent's own automatic mode, and <strong>Full access</strong> turns approvals off.</p>
+            <p><strong>Orbit doesn't sandbox agents.</strong> A session can change anything its agent is allowed to. In Codex sessions, <strong>Auto</strong> uses Codex's workspace sandbox and automatic review. Orbit shows any requests Codex still sends you. For other agents, <strong>Auto</strong> uses their automatic mode. <strong>Full access</strong> turns approvals off.</p>
           </div>
         </div>
       </div>
@@ -418,6 +418,20 @@
       </div>
 
       <div class="topic">
+        <h3 id="iphone-privacy">Privacy on iPhone</h3>
+        <div>
+          <p class="lead">Orbit pairs your iPhone with a Mac you control. The phone and Mac exchange session messages, files you choose, project and task details, and actions you take. The connection is encrypted between the two devices. <a href="https://tailscale.com/tailcat">Tailscale’s Tailcat relay</a> helps establish connections and carries encrypted traffic when needed. Its operator can see network addresses, public connection identifiers and timing, and keeps metadata logs.</p>
+          <p class="lead">When you send work from your iPhone, your Mac can pass messages, attachments and project context to the AI services you use, including OpenAI, Anthropic, Google or OpenRouter and its model providers. Delegated sessions can use other providers. Each service applies its own retention and deletion rules. Use that service’s data controls for copies it holds.</p>
+          <p class="lead">On iPhone, turn off <strong>Allow sharing with AI services</strong> in Orbit’s Settings to block future sends to agents from the phone. This leaves work already sent and schedules on the Mac in place.</p>
+          <p class="lead">Orbit uses the camera to scan the pairing code, local network access to reach your Mac and device authentication to unlock access. Dictation uses the microphone and speech recognition on your iPhone. Audio stays on the device. You can change permissions in iOS Settings.</p>
+          <p class="lead">The phone keeps pairing credentials in Keychain, and preferences and alert history locally. Optional notifications and Live Activities can check session status in the background and show updates on the Lock Screen. Turn both off under <strong>Notifications &amp; Live Activity</strong> to stop background checks.</p>
+          <p class="lead">Choose <strong>Forget Mac</strong> in Orbit’s iPhone settings to clear the local pairing. To revoke access even if you lost your phone, choose <strong>Settings → Mobile → Revoke access</strong> on the Mac. This removes the Mac’s grant and mobile delivery receipts. Session history and files remain on the Mac.</p>
+          <p class="lead">Mac session history and referenced attachments have no automatic expiry. At launch, Orbit can remove saved attachments older than 90 days when it can tell they are unused. Older files saved before reference tracking began can remain.</p>
+          <p class="lead">To erase all local Orbit records on your Mac, first save any work you want to keep, stop active sessions and quit Orbit. In Finder, choose Go → Go to Folder, enter <code>~/Library/Application Support/Orbit</code> and move the <strong>Data</strong> folder to the Trash. If you configured a different data folder, use that folder instead. Review the contents before emptying the Trash. This also removes local settings and tasks. Separately stored projects, backups and agent tools’ own histories may still contain copies.</p>
+        </div>
+      </div>
+
+      <div class="topic">
         <h3>Check your download</h3>
         <div>
           <p class="lead">Every release is built by a public GitHub Actions workflow. To check that your copy is the one Apple notarized:</p>
@@ -425,8 +439,7 @@
   /Applications/Orbit.app
 <span class="out">/Applications/Orbit.app: accepted
 source=Notarized Developer ID
-origin=Developer ID Application:
-  CHAD DWAYNE UPTON (326USGX58V)</span></pre>
+origin=Developer ID Application: …</span></pre>
           <p class="lead">Found a security issue? Report it privately at <a href="https://github.com/Jinkxed/orbit/security">github.com/Jinkxed/orbit/security</a>.</p>
         </div>
       </div>

@@ -382,11 +382,11 @@ describe('CommandCatalog', () => {
     adapters.claude.commands = async () => [{ name: 'compact', description: 'Compact' }, { name: 'probe-alpha', description: 'Alpha' }]
     expect(await catalog.call({ runId: 'run-1' }, '  /probe-alpha  look here ')).toEqual({ name: 'probe-alpha', args: 'look here' })
     expect(await catalog.call({ runId: 'run-1' }, '/nope')).toBeNull()
-    expect(await catalog.call({ runId: 'run-1' }, '/Users/chad/notes.md is the file')).toBeNull()
+    expect(await catalog.call({ runId: 'run-1' }, '/Users/example/notes.md is the file')).toBeNull()
     // Text that cannot be a command reads nothing: no slash first, or a first word that is a path.
     resolve.mockClear()
     expect(await catalog.call({ runId: 'run-1' }, 'compact it please')).toBeNull()
-    expect(await catalog.call({ runId: 'run-1' }, '/Users/chad/notes.md is the file')).toBeNull()
+    expect(await catalog.call({ runId: 'run-1' }, '/Users/example/notes.md is the file')).toBeNull()
     expect(await catalog.call({ runId: 'run-1' }, '/tmp/x')).toBeNull()
     expect(await catalog.call({ runId: 'run-1' }, '/ compact')).toBeNull()
     expect(resolve).not.toHaveBeenCalled()
@@ -395,7 +395,7 @@ describe('CommandCatalog', () => {
   })
 })
 
-describe('the Antigravity menu before a session (TOOL-44)', () => {
+describe('the Antigravity menu before a session', () => {
   const target = (): CommandTarget => ({ provider: 'gemini', folder })
   const names = async () => rows(await catalog.list(target())).map(([n]) => n)
   /** A session start's refresh of the folder's clones, as the Gemini adapter runs it. */

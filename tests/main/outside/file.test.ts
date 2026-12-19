@@ -428,7 +428,7 @@ describe('outsideRows', () => {
 
 describe('opening a session in its app', () => {
   const s = (over: { provider: 'claude' | 'codex'; nativeRef?: string; desktopSessionId?: string | null }) => ({
-    nativeRef: '01a1d0a2-b2a7-7a10-a2b7-3557588a4341',
+    nativeRef: '00000002-0000-7000-8000-000000000211',
     desktopSessionId: null,
     startedIn: null,
     ...over,
@@ -436,8 +436,8 @@ describe('opening a session in its app', () => {
 
   it('a Codex thread opens in the Codex app by its thread id', () => {
     expect(openWays(SOURCES, s({ provider: 'codex' }))).toEqual({
-      url: 'codex://threads/01a1d0a2-b2a7-7a10-a2b7-3557588a4341',
-      resume: `${codexBinPath()} resume 01a1d0a2-b2a7-7a10-a2b7-3557588a4341`,
+      url: 'codex://threads/00000002-0000-7000-8000-000000000211',
+      resume: `${codexBinPath()} resume 00000002-0000-7000-8000-000000000211`,
     })
   })
 
@@ -447,13 +447,13 @@ describe('opening a session in its app', () => {
   })
 
   it('a Claude session run in a terminal has no app (it resumes there); an id that is not plain builds no link', () => {
-    expect(openWays(SOURCES, s({ provider: 'claude' }))).toEqual({ url: null, resume: 'claude --resume 01a1d0a2-b2a7-7a10-a2b7-3557588a4341' })
+    expect(openWays(SOURCES, s({ provider: 'claude' }))).toEqual({ url: null, resume: 'claude --resume 00000002-0000-7000-8000-000000000211' })
     expect(openWays(SOURCES, s({ provider: 'codex', nativeRef: '../../etc?x=1' }))).toEqual({ url: null, resume: null })
     expect(openWays(SOURCES, s({ provider: 'claude', nativeRef: '../../etc?x=1' }))).toEqual({ url: null, resume: null })
   })
 
   it("a run Orbit started on OpenRouter offers neither the Codex app nor `codex resume`: its model provider is only Orbit's to give", () => {
-    const ref = '01a1d0a2-b2a7-7a10-a2b7-3557588a4341'
+    const ref = '00000002-0000-7000-8000-000000000211'
     const ways = { url: `codex://threads/${ref}`, resume: `${codexBinPath()} resume ${ref}` }
     expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'openrouter/auto-code', origin: 'orbit' })).toEqual({ url: null, resume: null })
     expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'gpt-6.2-sol', origin: 'orbit' })).toEqual(ways)
@@ -468,7 +468,7 @@ describe('which board rows open in an app', () => {
     const desktop = session()
     const desktopId = upsertExternalSession(db, desktop).id
     setAppStates(db, 'claude', new Map([[desktop.nativeRef, { desktopSessionId: 'local_placeholder-desktop', lastFocusedAt: null, awaitingPerson: false, parentRef: null }]]))
-    const thread = upsertExternalSession(db, session({ provider: 'codex', nativeRef: '01a1d0a2-b2a7-7a10-a2b7-3557588a4341' })).id
+    const thread = upsertExternalSession(db, session({ provider: 'codex', nativeRef: '00000002-0000-7000-8000-000000000211' })).id
     const rows = new Map(outsideRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
     expect(rows.get(terminal)).toMatchObject({ opensIn: null, resumeCommand: expect.stringMatching(/^claude --resume /) })
     expect(rows.get(desktopId)!.opensIn).toBe('claude')
@@ -478,7 +478,7 @@ describe('which board rows open in an app', () => {
 
 describe('app states', () => {
   it('are recorded on the named provider\'s rows only', () => {
-    const ref = '01a1d0a2-b2a7-7a10-a2b7-3557588a4342'
+    const ref = '00000002-0000-7000-8000-000000000212'
     const claudeRow = upsertExternalSession(db, session({ nativeRef: ref })).id
     const codexRow = upsertExternalSession(db, session({ provider: 'codex', nativeRef: ref })).id
     const state = new Map([[ref, { desktopSessionId: 'local_placeholder-bound', lastFocusedAt: 3_000, awaitingPerson: true, parentRef: null }]])
@@ -830,13 +830,13 @@ describe('a card\'s checks', () => {
   it('lists the session\'s open checks oldest first; a row with none has no checks key, and another session\'s are not borrowed', () => {
     const a = upsertExternalSession(db, session({ nativeRef: 'sess-a' })).id
     const b = upsertExternalSession(db, session({ nativeRef: 'sess-b' })).id
-    const first = check('sess-a', 'After the update, open Vale on iOS')
+    const first = check('sess-a', 'After the update, open Harbor on iOS')
     const second = check('sess-a', 'Try the export again')
     check('sess-b', 'Confirm the invoice total')
     createTodo(db, { text: 'A yours task from sess-a', by: 'chad', origin: 'session', source: { provider: 'claude', nativeRef: 'sess-a' } })
     const rows = outsideRows(db, '/Users/placeholder', SOURCES)
     expect(rows.find((r) => r.id === a)!.checks).toEqual([
-      { id: first.id, text: 'After the update, open Vale on iOS' },
+      { id: first.id, text: 'After the update, open Harbor on iOS' },
       { id: second.id, text: 'Try the export again' },
     ])
     expect(rows.find((r) => r.id === b)!.checks).toHaveLength(1)

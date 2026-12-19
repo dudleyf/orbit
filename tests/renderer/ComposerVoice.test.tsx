@@ -23,7 +23,7 @@ function startMode(): Extract<ComposerMode, { kind: 'start' }> {
   return {
     kind: 'start',
     onStart: vi.fn(async () => {}),
-    folders: vi.fn(async () => ['/Users/me/work/vale']),
+    folders: vi.fn(async () => ['/Users/me/work/harbor']),
     chooseFolder: vi.fn(async () => null),
     settings: memorySettings(),
   }
@@ -433,7 +433,7 @@ describe('the composer mic', () => {
     const { voice, env } = setup(mode)
     voice.finals.set('u1', 'draft the release notes')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument())
-    fireEvent.change(box(), { target: { value: 'In the vale repo,' } })
+    fireEvent.change(box(), { target: { value: 'In the harbor repo,' } })
     await act(async () => fireEvent.click(mic()))
     // No session yet, so nothing to check for live voice.
     expect(voice.bridge.availability).not.toHaveBeenCalled()
@@ -443,9 +443,9 @@ describe('the composer mic', () => {
     act(() => env.pause())
     await waitFor(() => expect(mode.onStart).toHaveBeenCalledTimes(1))
     const [input, voiceStart] = vi.mocked(mode.onStart).mock.calls[0]!
-    expect(input).toMatchObject({ text: 'In the vale repo, draft the release notes', folder: '/Users/me/work/vale' })
+    expect(input).toMatchObject({ text: 'In the harbor repo, draft the release notes', folder: '/Users/me/work/harbor' })
     // Started by voice: its thread opens and voice carries on there from the words it started with.
-    expect(voiceStart).toEqual({ said: 'In the vale repo, draft the release notes' })
+    expect(voiceStart).toEqual({ said: 'In the harbor repo, draft the release notes' })
     await waitFor(() => expect(box()).toHaveValue(''))
     // The box's mic closed as the start went out: the new thread's voice takes over.
     expect(env.micStop).toHaveBeenCalledTimes(1)

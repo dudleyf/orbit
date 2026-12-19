@@ -32,18 +32,46 @@ export type Block =
   /** A `<details>` block: its `<summary>` line (empty without one), its body (Markdown), and whether it starts open. */
   | { t: 'details'; open: boolean; summary: Inline[]; c: Block[] }
 
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/
+const FENCE_MARK_RE = /^ {0,3}(`{3,}|~{3,})/
+
+/** A whole fenced code block, its fences included; an unclosed one runs to the end of the text. */
+export const FENCED_BLOCK = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^`~\S]*(?:\n|$)|$(?![\s\S]))/gm
+/** Read the marker and info string separately so an invalid suffix cannot backtrack over both. */
+export function fenceOf(line: string) {
+  const prefix = FENCE_MARK_RE.exec(line)
+  if (!prefix || line.includes('`', prefix[0].length)) return null
+  const info = line.slice(prefix[0].length).trimStart()
+  return { mark: prefix[1]!, lang: /^\S*/.exec(info)![0] }
+}
+
+export const HEADING_RE = /^ {0,3}(#{1,6})(?=\s|$)/
 // Strip closing hashes separately. Matching two optional whitespace suffixes can backtrack
 // over every pair of spaces in the middle of a long heading.
 function headingOf(line: string) {
-  const match = /^ {0,3}(#{1,6})(?=\s|$)/.exec(line)
+  const match = HEADING_RE.exec(line)
   if (!match) return null
   const title = line.slice(match[0].length).trim().replace(/\s#+$/, '').trimEnd()
   return /[\u2028\u2029]/.test(title) ? null : { level: match[1]!.length, title }
 }
-const RULE_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
-const QUOTE_RE = /^ {0,3}> ?/
-const ITEM_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/
+export const RULE_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
+export const QUOTE_RE = /^ {0,3}> ?/
+const ITEM_PREFIX_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)/
+interface ListItem {
+  marker: string
+  indent: number
+  hasSeparator: boolean
+  text: string
+}
+
+export function listItemOf(line: string): ListItem | null {
+  const prefix = ITEM_PREFIX_RE.exec(line)
+  if (!prefix) return null
+  // Check the item text after consuming separator whitespace, without retrying shorter separators on failure.
+  const text = line.slice(prefix[0].length)
+  if (/[\r\n\u2028\u2029]/.test(text)) return null
+  // Orbit allows continuations and sublists two spaces deeper than the marker.
+  return { marker: prefix[2]!, indent: prefix[1]!.length + 2, hasSeparator: Boolean(prefix[3]), text }
+}
 /** A table's delimiter row: dashes between pipes, with at least one pipe. */
 const DELIMITER_RE = /^(?=[^|]*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
 const BLANK_RE = /^\s*$/
@@ -64,7 +92,7 @@ const DETAILS_END_RE = /<\/details>\s*$/i
 /** A `<summary>` (on one line or over several), and what follows it on its last line. */
 const SUMMARY_RE = /^\s*<summary>([\s\S]*?)<\/summary>(.*)$/i
 /** Lines that open a block and so end a paragraph (a `<details>` tag, opening or closing, as in CommonMark). */
-const BLOCK_STARTS = [FENCE_RE, RULE_RE, QUOTE_RE, ITEM_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
+const BLOCK_STARTS = [RULE_RE, QUOTE_RE, DIRECTIVE_RE, DETAILS_RE, DETAILS_CLOSE_RE]
 /** How deep `<details>` blocks nest; an opening tag deeper still reads as text, and so does the closing tag it pairs with. */
 const MAX_DETAILS_DEPTH = 16
 /** How many lines a `<summary>` may run over; GitHub's own form takes three. */
@@ -96,7 +124,7 @@ export function markdownTailBoundary(source: string, cutoff: number, limit: numb
       startsBlock = true
       continue
     }
-    const marker = FENCE_RE.exec(content)?.[1]
+    const marker = fenceOf(content)?.mark
     if (index >= cutoff && (startsBlock || marker || headingOf(content))) return { start: index }
     fence = marker
     startsBlock = false
@@ -168,14 +196,13 @@ function parseBlocks(lines: string[], detailsDepth: number, maxDepth: number): B
       }
     }
 
-    const fence = FENCE_RE.exec(line)
+    const fence = fenceOf(line)
     if (fence) {
-      const mark = fence[1]!
       const body: string[] = []
       i++
-      while (i < lines.length && !isClosingFence(lines[i]!, mark)) body.push(lines[i++]!)
+      while (i < lines.length && !isClosingFence(lines[i]!, fence.mark)) body.push(lines[i++]!)
       i++ // the closing fence, or past the end when it never closes
-      out.push({ t: 'code', lang: fence[2] ?? '', v: body.join('\n') })
+      out.push({ t: 'code', lang: fence.lang, v: body.join('\n') })
       continue
     }
 
@@ -209,8 +236,9 @@ function parseBlocks(lines: string[], detailsDepth: number, maxDepth: number): B
       continue
     }
 
-    if (remainingDepth > 0 && ITEM_RE.test(line)) {
-      i = parseList(lines, i, out, remainingDepth - 1)
+    const item = remainingDepth > 0 ? listItemOf(line) : null
+    if (item) {
+      i = parseList(lines, i, out, remainingDepth - 1, item)
       continue
     }
 
@@ -231,7 +259,7 @@ function parseBlocks(lines: string[], detailsDepth: number, maxDepth: number): B
 
 const paragraph = (lines: string[]): Block => ({ t: 'p', c: parseInline(lines.map((l) => l.trim()).join('\n')) })
 
-function isClosingFence(line: string, mark: string): boolean {
+export function isClosingFence(line: string, mark: string): boolean {
   const trimmed = line.trim()
   return trimmed.length >= mark.length && trimmed[0] === mark[0] && /^(`+|~+)$/.test(trimmed)
 }
@@ -239,40 +267,42 @@ function isClosingFence(line: string, mark: string): boolean {
 /** Whether line i opens a block that ends a paragraph. */
 function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i]!
-  return BLOCK_STARTS.some((re) => re.test(line)) || headingOf(line) !== null
+  return startsNonHeadingBlock(line) || headingOf(line) !== null
+}
+
+export function startsNonHeadingBlock(line: string): boolean {
+  return BLOCK_STARTS.some((re) => re.test(line)) || fenceOf(line) !== null || listItemOf(line) !== null
 }
 
 /** One list from line i, its items parsed as blocks; returns the line after it. */
-function parseList(lines: string[], i: number, out: Block[], maxDepth: number): number {
-  const first = ITEM_RE.exec(lines[i]!)!
-  const ordered = /\d/.test(first[2]!)
-  const start = ordered ? Number.parseInt(first[2]!, 10) : 1
+function parseList(lines: string[], i: number, out: Block[], maxDepth: number, item: ListItem): number {
+  const ordered = /\d/.test(item.marker)
+  const start = ordered ? Number.parseInt(item.marker, 10) : 1
   const items: Block[][] = []
-  while (i < lines.length) {
-    const m = ITEM_RE.exec(lines[i]!)
-    if (!m || /\d/.test(m[2]!) !== ordered) break
-    // Continuation lines sit at least as deep as the item's text; a sublist may sit at its marker's depth plus two.
-    const indent = Math.min(m[1]!.length + m[2]!.length + Math.max(1, m[3]!.length), m[1]!.length + 2)
-    const body = [m[4]!]
+  let current: ListItem | null = item
+  while (current && /\d/.test(current.marker) === ordered) {
+    const { indent, text } = current
+    const body = [text]
     i++
     while (i < lines.length) {
       const next = lines[i]!
       if (BLANK_RE.test(next)) {
         // A blank line keeps the item open only when an indented line follows it.
         const after = lines[i + 1]
-        if (after === undefined || leading(after) < indent) break
+        if (after === undefined || leadingWhitespace(after) < indent) break
         body.push('')
         i++
         continue
       }
-      if (leading(next) >= indent) body.push(next.slice(indent))
+      if (leadingWhitespace(next) >= indent) body.push(next.slice(indent))
       else if (!startsBlock(lines, i) && body.length > 0 && !BLANK_RE.test(body.at(-1)!)) body.push(next.trim()) // a lazy continuation
       else break
       i++
     }
     items.push(parseBlocks(body, 0, maxDepth))
     // A blank line between items keeps the list going.
-    if (i < lines.length && BLANK_RE.test(lines[i]!) && i + 1 < lines.length && ITEM_RE.test(lines[i + 1]!)) i++
+    if (i < lines.length && BLANK_RE.test(lines[i]!) && i + 1 < lines.length && listItemOf(lines[i + 1]!)) i++
+    current = i < lines.length ? listItemOf(lines[i]!) : null
   }
   out.push({ t: 'list', ordered, start, items })
   return i
@@ -300,7 +330,7 @@ function readSummary(lines: string[], i: number, rest: string): { summary: Inlin
   return { summary: parseInline(m[1]!.trim()), end: last, tail: m[2]! }
 }
 
-const leading = (line: string): number => line.length - line.trimStart().length
+export const leadingWhitespace = (line: string): number => line.length - line.trimStart().length
 
 /** A table from its header row at line i; returns the line after it. */
 function parseTable(lines: string[], i: number, out: Block[]): number {

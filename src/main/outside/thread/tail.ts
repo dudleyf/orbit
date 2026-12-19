@@ -250,11 +250,26 @@ export type ThreadParser = (lines: RecordLine[], path?: string) => ParsedThread
 export interface ThreadRecord {
   /** Whether the last visible assistant message is a completed answer, when the record says. */
   answerComplete?: boolean
+  completedTurnId?: string
   thread: Thread
   tasks: TaskStep[] | null
   /** Folders macOS kept the session's tools from since Chad's last message (ParsedThread.toolOutputs); absent if none. */
   blockedFolders?: string[]
 }
+
+const revisionOf = ({ dev, ino, size, mtimeMs, ctimeMs }: {
+  dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number
+}) => `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`
+
+/** Outside records can advance twice in the same second. Use the file revision as well as provider activity. */
+export async function recordRevision(path: string | null): Promise<string | undefined> {
+  return path ? stat(path).then(revisionOf, () => undefined) : undefined
+}
+
+/** Record provenance follows the parsed snapshot without becoming part of its content. */
+const revisions = new WeakMap<ThreadRecord, string>()
+export const threadRecordRevision = (record: ThreadRecord | null): string | undefined =>
+  record ? revisions.get(record) : undefined
 
 /** How many records' last parsed thread is kept; the oldest read is dropped first. */
 const THREAD_CACHE_MAX = 20
@@ -300,7 +315,7 @@ const NOTHING_FOLDED: Folded = { to: 0, items: [], calls: [] }
  */
 const parsedThreads = new Map<
   string,
-  { size: number; mtimeMs: number; ino: number; parse: ThreadParser; record: ThreadRecord; folded: Folded }
+  { size: number; ino: number; parse: ThreadParser; record: ThreadRecord; folded: Folded }
 >()
 
 /** The calls that did not fail. */
@@ -400,19 +415,19 @@ export function readThreadRecord(path: string, parse: ThreadParser, home: string
 const reading = new Map<string, Promise<ThreadRecord | null>>()
 
 async function readOnce(path: string, parse: ThreadParser, home: string): Promise<ThreadRecord | null> {
-  let size: number
-  let mtimeMs: number
-  let ino: number
+  let info
   try {
-    ;({ size, mtimeMs, ino } = await stat(path))
+    info = await stat(path)
   } catch (err) {
     if (!isMissing(err)) throw err
     parsedThreads.delete(path)
     return null
   }
+  const { size, ino } = info
+  const revision = revisionOf(info)
   const cached = parsedThreads.get(path)
   parsedThreads.delete(path)
-  if (cached && cached.size === size && cached.mtimeMs === mtimeMs && cached.ino === ino && cached.parse === parse) {
+  if (cached && revisions.get(cached.record) === revision && cached.parse === parse) {
     parsedThreads.set(path, cached)
     return cached.record
   }
@@ -434,9 +449,11 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
   const tasks = replayTasks([...succeeded(folded.calls, failed), ...succeeded(parsed.taskCalls, failed)])
   const blocked = blockedFolders(parsed.toolOutputs ?? [], home)
   const record: ThreadRecord = { thread, tasks, ...(blocked.length > 0 ? { blockedFolders: blocked } : {}) }
+  if (parsed.completedTurnId) record.completedTurnId = parsed.completedTurnId
   if (parsed.answerComplete !== undefined) record.answerComplete = parsed.answerComplete
-  // Stamped with the stat taken before the read: a write in between only makes the next call read again.
-  parsedThreads.set(path, { size, mtimeMs, ino, parse, record, folded })
+  // A write during parsing leaves the snapshot unstamped and makes the next call read it again.
+  if (await recordRevision(path) === revision) revisions.set(record, revision)
+  parsedThreads.set(path, { size, ino, parse, record, folded })
   if (parsedThreads.size > THREAD_CACHE_MAX) parsedThreads.delete(parsedThreads.keys().next().value!)
   return record
 }

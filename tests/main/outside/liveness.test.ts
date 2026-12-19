@@ -13,6 +13,7 @@ import { openDb } from '../../../src/main/store/db'
 import { getExternalSession, setAppStates, setClaudeRunning, setTrackedRecord, upsertExternalSession } from '../../../src/main/store/external'
 import { fakeJobs } from '../../fakeJobs'
 import { waitUntil } from '../../processes'
+import { watchFixture } from '../../watchFixture'
 import { jobsText } from '../../../src/main/store/external'
 
 let root: string
@@ -344,10 +345,10 @@ describe('ClaudeLiveness', () => {
     const id = claudeSession(7, 1)
     const child = spawn('sleep', ['30'], { stdio: 'ignore' })
     const [start] = (await readProcStarts([child.pid!]))!.values()
-    record(child.pid!, REF(7), { procStart: start })
     let changedAt = 0
     const liveness = new ClaudeLiveness({
       registryDir: () => registry,
+      watch: watchFixture(`${child.pid}.json`),
       // The exit check is blinded to this pid, so only the registry folder can tell.
       alive: (pid) => pid === child.pid || pidAlive(pid),
       onChange: (_started, gone) => {
@@ -356,6 +357,10 @@ describe('ClaudeLiveness', () => {
     })
     liveness.start()
     try {
+      // An empty initial scan proves both the addition and removal come through the watch.
+      await liveness.refresh()
+      expect(liveness.holder(REF(7))).toBeNull()
+      record(child.pid!, REF(7), { procStart: start })
       await waitUntil(() => expect(liveness.holder(REF(7))).not.toBeNull(), once(child, 'exit'))
       const exitedAt = performance.now()
       child.kill()
@@ -366,6 +371,7 @@ describe('ClaudeLiveness', () => {
       expect(getExternalSession(db, id)?.processRunning).toBe(false)
     } finally {
       liveness.stop()
+      if (!child.killed) child.kill()
     }
   })
 })

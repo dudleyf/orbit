@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
@@ -85,17 +85,81 @@ describe('readCodexThread', () => {
     ])
   })
 
-  it("drops the memory provenance footer from Codex's answers, and an answer that is only the footer", async () => {
-    const footer = '<oai-mem-citation>\n<citation_entries>\nMEMORY.md:82-82|note=[checked]\n</citation_entries>\n<rollout_ids>\n01a22d3d\n</rollout_ids>\n</oai-mem-citation>'
-    const answer = (id: string, text: string) =>
-      JSON.stringify({ timestamp: '2026-12-02T13:40:00.000Z', type: 'response_item', payload: { type: 'message', id, role: 'assistant', content: [{ type: 'output_text', text }] } })
-    const mention = 'Codex ends a reply with an `<oai-mem-citation>` block.\n\nOrbit hides it.'
-    const lines = [answer('a1', `1. **Reports.** Done.\n\n${footer}`), answer('a2', footer), answer('a3', mention)]
-    expect((await readCodexThread(write(`${lines.join('\n')}\n`)))!.items).toEqual([
-      { kind: 'assistant', id: 'a1', text: '1. **Reports.** Done.', at: '2026-12-02T13:40:00.000Z' },
-      // A reply that only mentions the tag keeps all of its text.
-      { kind: 'assistant', id: 'a3', text: mention, at: '2026-12-02T13:40:00.000Z' },
-    ])
+  describe('memory provenance footers', () => {
+    const footer = '<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-1|note=[sample]\n</citation_entries>\n<rollout_ids>\n00000001-0000-7000-8000-000000000008\n</rollout_ids>\n</oai-mem-citation>'
+    const message = (id: string, text: string, role = 'assistant') => JSON.stringify({
+      type: 'response_item', payload: { type: 'message', id, role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+    })
+    const assistant = (id: string, text: string) => ({ kind: 'assistant', id, text, at: null })
+
+    it.each([
+      ['paragraph break', '\n\n', footer],
+      ['no separator', '', footer],
+      ['CRLF', '\r\n', footer.replaceAll('\n', '\r\n')],
+      ['no line breaks', '', footer.replaceAll('\n', '')],
+      ['an entries closing tag in the note', '', footer.replace('[sample]', '[documents the </citation_entries> tag]')],
+      ['a closing tag in the note', '', footer.replace('[sample]', '[documents the </oai-mem-citation> tag]')],
+      ['a quoted entry in the note', '', footer.replace('[sample]', '[see <oai-mem-citation><citation_entries>MEMORY.md:2-2|note=[example]]')],
+      ['a tag in the note', '', footer.replace('[sample]', '[documented `<oai-mem-citation>`]')],
+    ])('hides a footer with %s and skips a footer-only reply', async (_name, separator, citation) => {
+      const markdown = '1. **Reports.**\n   Checked.\n\nDone.'
+      const path = write(`${message('answer', `${markdown}${separator}${citation}`)}\n${message('footer', citation)}\n`)
+      expect((await readCodexThread(path))!.items).toEqual([assistant('answer', markdown)])
+    })
+
+    it('keeps mentions, code examples, nonterminal blocks and user messages', async () => {
+      const mention = 'The tag is `<oai-mem-citation>`.'
+      const inline = `Example: \`${footer.replaceAll('\n', '')}\``
+      const fenced = `Example:\n\n\`\`\`xml\n${footer}\n\`\`\``
+      const openFence = `Example:\n\n~~~xml\n${footer}`
+      const followedByProse = `${footer}\n\nExample above.`
+      const otherMarkup = 'Done.<oai-mem-citation>example</oai-mem-citation>'
+      const examples = [mention, inline, fenced, openFence, followedByProse, otherMarkup]
+      const lines = examples.map((text, index) => message(`example-${index}`, text))
+      lines.push(message('answer', `${fenced}${footer}`), message('user', footer, 'user'))
+      expect((await readCodexThread(write(lines.join('\n'))))!.items).toEqual([
+        ...examples.map((text, index) => assistant(`example-${index}`, text)),
+        assistant('answer', fenced),
+        { kind: 'user', id: 'user', text: footer, at: null },
+      ])
+    })
+
+    it('removes a footer after a closed list fence and preserves the same markup within an open list fence', async () => {
+      const fenced = '- ~~~xml\n  <x/>\n  ~~~'
+      const example = `- ~~~xml\n${footer.split('\n').map((line) => `  ${line}`).join('\n')}`
+      const path = write([message('answer', `${fenced}\n\n${footer}`), message('example', example)].join('\n'))
+      expect((await readCodexThread(path))!.items).toEqual([assistant('answer', fenced), assistant('example', example)])
+    })
+
+    it('hides a footer attached to a closing fence in a blockquote', async () => {
+      const quote = '> ~~~xml\n> <x/>\n> ~~~'
+      const path = write(message('answer', quote + footer))
+      expect((await readCodexThread(path))!.items).toEqual([assistant('answer', quote)])
+    })
+
+    it('keeps an inline example without rollout IDs before an attached footer', async () => {
+      const compact = footer.replaceAll('\n', '')
+      const example = 'See ' + compact.replace(/<rollout_ids>.*<\/rollout_ids>/, '') + ' for reference.'
+      const path = write(message('answer', example + compact))
+      expect((await readCodexThread(path))!.items).toEqual([assistant('answer', example)])
+    })
+
+    it('handles both opening tags quoted in a note without consuming an earlier example', async () => {
+      const example = `Earlier example:\n${footer}\n\nDone.`
+      const citation = footer.replace('[sample]', '[documented `<oai-mem-citation><citation_entries>`]').replaceAll('\n', '')
+      const ordinary = `${example}${footer.replace('MEMORY.md:1-1|note=[sample]', 'example markup')}`
+      const path = write([message('answer', `${example}${citation}`), message('ordinary', ordinary)].join('\n'))
+      expect((await readCodexThread(path))!.items).toEqual([assistant('answer', example), assistant('ordinary', ordinary)])
+    })
+
+    it('reads a footer-free answer as soon as its streamed rollout record is readable', async () => {
+      const line = message('answer', `Done.${footer}`)
+      const cut = line.indexOf('<rollout_ids>')
+      const path = write(line.slice(0, cut))
+      expect((await readCodexRecord(path))!.thread.items).toEqual([])
+      appendFileSync(path, line.slice(cut))
+      expect((await readCodexRecord(path))!.thread.items).toEqual([assistant('answer', 'Done.')])
+    })
   })
 
   it('shell commands Chad ran from Orbit show as commands with their output, before his message', async () => {

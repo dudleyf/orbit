@@ -205,6 +205,11 @@ export class ShiftRunner {
     this.nightPlace = this.nightPlaceNow()
   }
 
+  /** Starts and checks are work even when there is no active session turn. */
+  get busy(): boolean {
+    return this.starting.size > 0 || this.checks.size > 0
+  }
+
   /** Where Night shift falls: its time, its days and the schedule's timezone. */
   private nightPlaceNow(): string {
     const { nightTime, nightDays } = this.deps.settings()

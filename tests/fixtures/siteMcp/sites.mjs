@@ -10,7 +10,7 @@
 //   breaks       destructiveHint on update_site_name: true, false, or undefined (not set)
 //   title        list_sites' title (MCP Tool.title), when set
 //   broken       list_sites answers something that is not a site list
-//   envelope     every result wrapped as { data: <result> } (Section's mcp-core shape)
+//   envelope     every result wrapped as { data: <result> }
 
 const base = 'example.test'
 

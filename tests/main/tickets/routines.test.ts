@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { STANDING_RUNS_MAX } from '../../../src/shared/standing'
 import { PENDING_HOLD_MS, ToolCallLineReader } from '../../../src/main/tickets/parse'
 import { routineUrl } from '../../../src/main/tickets/routines'
-import { http, listBody, listRunsBody, run, RUN_ID, RUN_URL, trigger, TRIGGER_ID, triggerCall, triggerResult } from './routineFixtures'
+import { createConfirmation, http, listBody, listRunsBody, run, RUN_ID, RUN_URL, trigger, TRIGGER_ID, triggerCall, triggerResult } from './routineFixtures'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const T1 = '2026-12-03T11:00:00.000Z'
@@ -119,6 +119,78 @@ describe('ToolCallLineReader: RemoteTrigger results', () => {
       triggerResult('toolu_g', http({ trigger: trigger({ suspension_reason: 'SUSPENDED_BILLING' }) }), T2),
     ])
     expect(reader.routineFinds().routines.map((r) => r.routine.suspensionReason)).toEqual(['SUSPENDED_BILLING'])
+  })
+
+  const scheduled = trigger({ next_run_at: '2026-12-04T09:00:00.000Z', last_run: undefined })
+  const createdBody = { outcome: 'CREATE_TRIGGER_OUTCOME_CREATED', trigger: scheduled }
+  const confirmation = createConfirmation(scheduled)
+
+  it.each([
+    ['the standard confirmation', confirmation],
+    [
+      'different spacing and time prose, without connectors',
+      [
+        '',
+        ' \t',
+        `  → Scheduled:  next run (cron ${scheduled.cron_expression} ) tomorrow at 9 AM  `,
+        `\t→ View/manage:\thttps://claude.ai/code/routines/${TRIGGER_ID}  `,
+        '',
+      ].join('\r\n'),
+    ],
+  ])('reads the JSON of a create followed by %s', (_, footer) => {
+    const reader = claudeReader()
+    feedAll(reader, [
+      triggerCall('toolu_c', { action: 'create', body: {} }, T1),
+      triggerResult('toolu_c', http(createdBody) + footer, T2),
+    ])
+    expect(reader.routineFinds()).toEqual({
+      routines: [
+        {
+          at: Date.parse(T2),
+          routine: {
+            id: TRIGGER_ID,
+            name: scheduled.name,
+            cron: scheduled.cron_expression,
+            enabled: true,
+            endedReason: null,
+            suspensionReason: null,
+            nextRunAt: '2026-12-04T09:00:00.000Z',
+          },
+        },
+      ],
+      lists: [],
+      runs: [],
+    })
+  })
+
+  it.each([
+    ['HTTP error', 'create', http(createdBody, 500) + confirmation],
+    ['malformed JSON', 'create', http(createdBody).replace('"outcome":', '"outcome"') + confirmation],
+    ['truncated JSON', 'create', http(createdBody).slice(0, -1) + confirmation],
+    ['truncated confirmation', 'create', http(createdBody) + confirmation.slice(0, confirmation.indexOf('\n→ View/manage:'))],
+    ['unrelated trailer', 'create', http(createdBody) + '\n\nOther output'],
+    ['unrelated output after the confirmation', 'create', http(createdBody) + confirmation + '\nOther output'],
+    ['unrelated output before the manage link', 'create', http(createdBody) + confirmation.replace('\n→ View/manage:', '\nOther output\n→ View/manage:')],
+    ['confirmation for another cron', 'create', http(createdBody) + createConfirmation(trigger({ cron_expression: '5 9 * * *' }))],
+    ['confirmation for another routine', 'create', http(createdBody) + createConfirmation(trigger({ id: 'trig_other' }))],
+    ['confirmation on a get', 'get', http(createdBody) + confirmation],
+  ])('ignores a result with %s', (_, action, result) => {
+    const reader = claudeReader()
+    feedAll(reader, [triggerCall('toolu_c', { action }, T1), triggerResult('toolu_c', result, T2)])
+    expect(reader.routineFinds()).toEqual({ routines: [], lists: [], runs: [] })
+  })
+
+  it('ignores a create marked as a tool error even when the text has a confirmation', () => {
+    const reader = claudeReader()
+    feedAll(reader, [
+      triggerCall('toolu_c', { action: 'create' }, T1),
+      JSON.stringify({
+        type: 'user',
+        timestamp: T2,
+        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_c', is_error: true, content: http(createdBody) + confirmation }] },
+      }),
+    ])
+    expect(reader.routineFinds()).toEqual({ routines: [], lists: [], runs: [] })
   })
 
   it('list_runs yields the routine runs newest first, capped, keeping only https claude.ai pages', () => {

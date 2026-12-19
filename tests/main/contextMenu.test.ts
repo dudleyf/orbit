@@ -157,23 +157,23 @@ describe('contextMenuTemplate on read-only session content', () => {
     const wc = fakeContents()
     const deps = defaultDeps()
     const web = contextMenuTemplate(
-      params({ linkURL: 'https://linear.app/sectionai/issue/TOOL-42', selectionText: 'TOOL-42', editFlags: flags({ canCopy: true }) }),
+      params({ linkURL: 'https://linear.app/example-workspace/issue/DEMO-4042', selectionText: 'DEMO-4042', editFlags: flags({ canCopy: true }) }),
       wc,
       deps,
     )
-    expect(menuShape(web)).toEqual(['Look Up “TOOL-42”', '---', 'Copy Link', '---', 'Copy', '---', 'Select All'])
+    expect(menuShape(web)).toEqual(['Look Up “DEMO-4042”', '---', 'Copy Link', '---', 'Copy', '---', 'Select All'])
     clickMenuItem(web, 'Copy Link')
 
     const orbit = contextMenuTemplate(
-      params({ linkURL: 'orbit://session/claude/861b72b9-647e', selectionText: 'Fix login', editFlags: flags({ canCopy: true }) }),
+      params({ linkURL: 'orbit://session/claude/00000002-0000', selectionText: 'Fix login', editFlags: flags({ canCopy: true }) }),
       wc,
       deps,
     )
     clickMenuItem(orbit, 'Copy Link')
 
-    expect(deps.copied).toEqual(['https://linear.app/sectionai/issue/TOOL-42', 'orbit://session/claude/861b72b9-647e'])
+    expect(deps.copied).toEqual(['https://linear.app/example-workspace/issue/DEMO-4042', 'orbit://session/claude/00000002-0000'])
 
-    expect(isAppOriginUrl('http://localhost:5173/Users/chad/notes.md', DEV_APP)).toBe(true)
+    expect(isAppOriginUrl('http://localhost:5173/Users/example/notes.md', DEV_APP)).toBe(true)
     expect(isAppOriginUrl('http://localhost:5173/src/a.ts', DEV_APP)).toBe(true)
     expect(isAppOriginUrl('http://localhost:3000/api/health', DEV_APP)).toBe(false)
     expect(isAppOriginUrl('https://example.com/a', PACKAGED_APP)).toBe(false)
@@ -182,10 +182,10 @@ describe('contextMenuTemplate on read-only session content', () => {
     expect(copyableLink('http://localhost:5173/src/a.ts', DEV_APP)).toBeNull()
     // Parent-relative and explicit file: URLs are both omitted so bundle-resolved relative hrefs never leak as Copy Link.
     expect(copyableLink('file:///Applications/Orbit.app/Contents/Resources/app.asar/out/shared/types.ts', PACKAGED_APP)).toBeNull()
-    expect(copyableLink('file:///Users/chad/notes.md', PACKAGED_APP)).toBeNull()
+    expect(copyableLink('file:///Users/example/notes.md', PACKAGED_APP)).toBeNull()
     expect(copyableLink('javascript:alert(1)', PACKAGED_APP)).toBeNull()
     expect(copyableLink('data:text/html,hi', PACKAGED_APP)).toBeNull()
-    expect(copyableLink('orbit-file:///Users/chad/a.png', PACKAGED_APP)).toBeNull()
+    expect(copyableLink('orbit-file:///Users/example/a.png', PACKAGED_APP)).toBeNull()
   })
 
   it('offers Copy Image at the clicked coordinates only when the image has loaded contents', () => {

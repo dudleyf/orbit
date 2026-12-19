@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { expect, it } from 'vitest'
+import { ticketContext } from '../../../src/main/providers/codex/adapter'
 import { sharedCodex } from '../../../src/main/providers/codex/sharedTerminal'
 import { shortOrbitHome } from '../../processes'
 
@@ -45,7 +46,7 @@ it('only submits native input to a verified loaded terminal, on the current turn
     expect(await terminal.socket('abc')).toMatch(/app-server-control\.sock$/)
     expect(await terminal.send('other', message)).toBe(false)
     expect(await terminal.send('abc', message)).toBe(true)
-    expect(sends[0]).toEqual({ threadId: 'abc', input: [{ type: 'text', text: 'hello', text_elements: [] }], clientUserMessageId: expect.any(String) })
+    expect(sends[0]).toEqual({ threadId: 'abc', input: [{ type: 'text', text: 'hello', text_elements: [] }, ticketContext], clientUserMessageId: expect.any(String) })
     expect(await terminal.state('abc')).toBe('idle')
     expect(terminal.queued?.('abc')).toMatchObject([{ text: 'hello' }])
     consumed = true

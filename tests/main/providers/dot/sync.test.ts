@@ -180,7 +180,8 @@ describe('DotSync', () => {
     // A poll catches up without the socket.
     await waitUntil(async () => expect(await ids(mirror)).toContain('m-0070'))
     expect(cursors()).toContain('after:m-0069')
-    expect(server.calls('celsius/ws/user').length).toBeGreaterThan(0)
+    // Socket retries and message polls run on independent timers. Either can arrive first.
+    await waitUntil(() => expect(server.calls('celsius/ws/user').length).toBeGreaterThan(0))
     server.accepting = true
     await waitUntil(() => expect(seen.live).toEqual([true, false, true]))
     expect(seen.health).toEqual([])

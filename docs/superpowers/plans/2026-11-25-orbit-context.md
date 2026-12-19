@@ -6,7 +6,7 @@
 
 **Architecture:** A `Housekeeper` service in main runs small, read-only, labeled-generated model calls through the installed CLIs (Claude `-p` one-shot or a Codex ephemeral thread). A bake-off script compares Claude Haiku and GPT-6.1 Terra on Chad's real transcripts so he picks the backend. Artifacts are versioned by SHA-256 at turn end. Decisions are candidates until Chad confirms. A pure context builder assembles handoff packets from one goal only; the renderer previews and edits them before the run starts.
 
-**Tech Stack:** as plan 1 (Electron, TypeScript strict, `node:sqlite`, React 19, vitest, `@section/design-system`).
+**Tech Stack:** as plan 1 (Electron, TypeScript strict, `node:sqlite`, React 19, vitest, `@example/design-system`).
 
 **Spec:** `docs/superpowers/specs/2026-11-25-orbit-design.md` (sections 6, 7 "Context builder", "Artifacts and versions", 10a), with `docs/brief.md` ("Hand off to", shared context, handoff record, acceptance case 2) and `docs/superpowers/plans/2026-11-25-orbit-core-rulings.md`.
 
@@ -106,7 +106,7 @@ Behavior: sample 12 recent sessions (6 Claude from `~/.claude/projects`, 6 Codex
 
 **Interfaces:**
 - Schema: `decisions(id PK, goal_id FK, text TEXT, state TEXT CHECK(state IN ('candidate','confirmed','dismissed')), made_by TEXT CHECK(made_by IN ('chad','generated')), source_run_id TEXT, evidence JSON, created_at INT, updated_at INT)`; `runs.generated_title TEXT`, `runs.update_line TEXT`.
-- Produces (decisions.ts): `addCandidate(db, {goalId, runId, text, evidence})`, `addOwn(db, goalId, text)` (confirmed, made_by chad), `confirm(db, id, text?)` (editing the text sets made_by chad), `dismiss(db, id)`, `listForGoal(db, goalId)`.
+- Produces (decisions.ts): `addCandidate(db, {goalId, runId, text, evidence})`, `addOwn(db, goalId, text)` (confirmed, made_by user), `confirm(db, id, text?)` (editing the text sets made_by user), `dismiss(db, id)`, `listForGoal(db, goalId)`.
 - Produces (jobs): `class HousekeeperJobs { constructor(db, getHousekeeper: () => Housekeeper | null, broadcast); onRunStarted(run); onTurnCompleted(run) }`. onRunStarted: title job (sets runs.generated_title). onTurnCompleted: record artifact versions (no model needed), then update job on the final assistant message (sets runs.update_line), then decision job: `decided` -> addCandidate; `unclear` -> lookup job with connectors (claude backend for lookup if the chosen backend cannot reach connectors, per Task 1 probe (d)), then addCandidate with evidence if text came back; `none` -> nothing. Jobs are queued per goal, run one at a time, never awaited by the supervisor.
 - Status summary uses the plain `title` (final-review ruling: generated titles appear only beside their Generated tag, in the run header and the card update line); the board card's latest-update line uses `update_line` when present.
 
@@ -130,7 +130,7 @@ Behavior: goal view order per brief: summary and pending cards, then Decisions (
 
 **Interfaces:**
 - `interface HandoffPacket { goalId; objective: string; decisions: { id; text; madeBy: 'chad'|'generated' }[]; openQuestions: { id; text }[]; files: { versionId; path; sha256; changedSince: boolean }[]; fromRunId: string | null; instruction: string }`.
-- `buildPacket(db, goalId, { fromRunId, instruction }): HandoffPacket`: objective = goal title plus the goal's first instruction; decisions = confirmed (madeBy chad) plus candidates (madeBy generated); openQuestions = open pending questions of the goal; files = currentVersions(goalId).
+- `buildPacket(db, goalId, { fromRunId, instruction }): HandoffPacket`: objective = goal title plus the goal's first instruction; decisions = confirmed (madeBy user) plus candidates (madeBy generated); openQuestions = open pending questions of the goal; files = currentVersions(goalId).
 - `renderPacket(packet, removed: { decisionIds: string[]; versionIds: string[] }): string`: the first user message: the instruction first, then "Context from Orbit" sections; generated decisions prefixed "(proposed, not confirmed)"; files listed as absolute paths with short hash.
 - Schema `handoffs(id PK, step_id FK, from_run_id, packet JSON, removed JSON, created_at)`; `saveHandoff(db, ...)`.
 

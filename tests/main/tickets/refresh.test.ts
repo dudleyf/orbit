@@ -17,7 +17,7 @@ function fakeHousekeeper(reply: () => Promise<Tickets>) {
 
 function setup(opts: { ids?: string[]; reply?: () => Promise<Tickets>; off?: boolean; changed?: boolean } = {}) {
   const { hk, run, dispose } = fakeHousekeeper(opts.reply ?? (async () => []))
-  const openIds = vi.fn((_limit: number) => opts.ids ?? ['INT-1', 'INT-2'])
+  const openIds = vi.fn((_limit: number) => opts.ids ?? ['SAMPLE-5001', 'SAMPLE-5002'])
   const apply = vi.fn((_asked: string[], _states: unknown, _at: number) => opts.changed ?? true)
   const onChange = vi.fn()
   const log = vi.fn()
@@ -47,18 +47,18 @@ describe('TicketRefresher', () => {
   it('applies returned states and calls onChange once', async () => {
     const { refresher, run, apply, onChange } = setup({
       reply: async () => [
-        { id: 'INT-1', status: 'Done', statusType: 'completed' },
-        { id: 'INT-2', status: 'In Progress', statusType: 'started' },
+        { id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' },
+        { id: 'SAMPLE-5002', status: 'In Progress', statusType: 'started' },
       ],
     })
     expect(await refresher.refreshNow()).toBe(true)
-    expect(run).toHaveBeenCalledWith('tickets', 'INT-1\nINT-2')
+    expect(run).toHaveBeenCalledWith('tickets', 'SAMPLE-5001\nSAMPLE-5002')
     expect(apply).toHaveBeenCalledTimes(1)
     expect(apply).toHaveBeenCalledWith(
-      ['INT-1', 'INT-2'],
+      ['SAMPLE-5001', 'SAMPLE-5002'],
       [
-        { id: 'INT-1', status: 'Done', statusType: 'completed' },
-        { id: 'INT-2', status: 'In Progress', statusType: 'started' },
+        { id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' },
+        { id: 'SAMPLE-5002', status: 'In Progress', statusType: 'started' },
       ],
       1_000,
     )
@@ -68,7 +68,7 @@ describe('TicketRefresher', () => {
   it('states that change nothing do not call onChange', async () => {
     const { refresher, apply, onChange } = setup({
       changed: false,
-      reply: async () => [{ id: 'INT-1', status: 'Todo', statusType: 'unstarted' }],
+      reply: async () => [{ id: 'SAMPLE-5001', status: 'Todo', statusType: 'unstarted' }],
     })
     expect(await refresher.refreshNow()).toBe(false)
     expect(apply).toHaveBeenCalledTimes(1)
@@ -79,15 +79,15 @@ describe('TicketRefresher', () => {
   it('hands the store every state found with the ids asked, for it to drop ids not asked about', async () => {
     const { refresher, apply } = setup({
       reply: async () => [
-        { id: 'INT-1', status: 'Done', statusType: 'completed' },
+        { id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' },
         { id: 'OPS-9', status: 'Done', statusType: 'completed' },
       ],
     })
     await refresher.refreshNow()
     expect(apply).toHaveBeenCalledWith(
-      ['INT-1', 'INT-2'],
+      ['SAMPLE-5001', 'SAMPLE-5002'],
       [
-        { id: 'INT-1', status: 'Done', statusType: 'completed' },
+        { id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' },
         { id: 'OPS-9', status: 'Done', statusType: 'completed' },
       ],
       1_000,
@@ -97,7 +97,7 @@ describe('TicketRefresher', () => {
   it('a reply naming only ids it was not asked about still stamps the ids asked, and nothing changed calls no onChange', async () => {
     const { refresher, apply, onChange } = setup({ changed: false, reply: async () => [{ id: 'OPS-9', status: 'Done', statusType: 'completed' }] })
     expect(await refresher.refreshNow()).toBe(false)
-    expect(apply).toHaveBeenCalledWith(['INT-1', 'INT-2'], [{ id: 'OPS-9', status: 'Done', statusType: 'completed' }], 1_000)
+    expect(apply).toHaveBeenCalledWith(['SAMPLE-5001', 'SAMPLE-5002'], [{ id: 'OPS-9', status: 'Done', statusType: 'completed' }], 1_000)
     expect(onChange).not.toHaveBeenCalled()
   })
 
@@ -106,13 +106,13 @@ describe('TicketRefresher', () => {
     let release!: (t: Tickets) => void
     const { hk } = fakeHousekeeper(() => new Promise<Tickets>((r) => (release = r)))
     const apply = vi.fn((_asked: string[], _states: unknown, _at: number) => true)
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['INT-1']), apply, now: () => clock })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['SAMPLE-5001']), apply, now: () => clock })
     const pending = refresher.refreshNow()
     await vi.waitFor(() => expect(release).toBeTypeOf('function'))
     clock = 9_000
-    release([{ id: 'INT-1', status: 'Done', statusType: 'completed' }])
+    release([{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }])
     await pending
-    expect(apply).toHaveBeenCalledWith(['INT-1'], [{ id: 'INT-1', status: 'Done', statusType: 'completed' }], 1_000)
+    expect(apply).toHaveBeenCalledWith(['SAMPLE-5001'], [{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }], 1_000)
   })
 
   it('resolves the housekeeper once its slot comes: turned off while queued, it runs nothing', async () => {
@@ -122,7 +122,7 @@ describe('TicketRefresher', () => {
     const limit = async <T,>(fn: () => Promise<T>): Promise<T> => (await slot, fn())
     const { hk, run } = fakeHousekeeper(async () => [])
     const apply = vi.fn(() => true)
-    const refresher = new TicketRefresher(() => (on ? hk : null), vi.fn(), { openTickets: () => lookups(['INT-1']), apply, limit })
+    const refresher = new TicketRefresher(() => (on ? hk : null), vi.fn(), { openTickets: () => lookups(['SAMPLE-5001']), apply, limit })
     const pending = refresher.refreshNow()
     on = false
     openSlot()
@@ -136,7 +136,7 @@ describe('TicketRefresher', () => {
     const slot = new Promise<void>((r) => (openSlot = r))
     const limit = async <T,>(fn: () => Promise<T>): Promise<T> => (await slot, fn())
     const { hk, run } = fakeHousekeeper(async () => [])
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['INT-1']), apply: vi.fn(() => true), limit })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['SAMPLE-5001']), apply: vi.fn(() => true), limit })
     const pending = refresher.refreshNow()
     refresher.dispose()
     openSlot()
@@ -154,7 +154,7 @@ describe('TicketRefresher', () => {
       })
       expect(await refresher.refreshNow(), reason).toBe(false)
       expect(apply, reason).toHaveBeenCalledTimes(1)
-      expect(apply, reason).toHaveBeenCalledWith(['INT-1', 'INT-2'], [], 1_000)
+      expect(apply, reason).toHaveBeenCalledWith(['SAMPLE-5001', 'SAMPLE-5002'], [], 1_000)
       expect(onChange, reason).not.toHaveBeenCalled()
       expect(log, reason).toHaveBeenCalledTimes(1)
       expect(log.mock.calls[0]![0], reason).toMatch(/ticket.*refresh.*failed/i)
@@ -177,7 +177,7 @@ describe('TicketRefresher', () => {
   it('a rejected lookup rotates to the next ids in the real store order', async () => {
     // A store stand-in that orders as openTicketIds does: never stamped first, then the oldest stamp.
     const stamped = new Map<string, number>()
-    const all = ['INT-1', 'INT-2', 'INT-3']
+    const all = ['SAMPLE-5001', 'SAMPLE-5002', 'SAMPLE-5003']
     const openIds = (limit: number) =>
       [...all].sort((a, b) => (stamped.get(a) ?? -1) - (stamped.get(b) ?? -1)).slice(0, limit)
     const asked: string[][] = []
@@ -195,8 +195,8 @@ describe('TicketRefresher', () => {
     clock = 2_000
     await refresher.refreshNow()
     expect(asked).toEqual([
-      ['INT-1', 'INT-2'],
-      ['INT-3', 'INT-1'],
+      ['SAMPLE-5001', 'SAMPLE-5002'],
+      ['SAMPLE-5003', 'SAMPLE-5001'],
     ])
   })
 
@@ -206,7 +206,7 @@ describe('TicketRefresher', () => {
     const a = refresher.refreshNow()
     const b = refresher.refreshNow()
     expect(b).toBe(a)
-    release([{ id: 'INT-1', status: 'Done', statusType: 'completed' }])
+    release([{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }])
     expect(await a).toBe(true)
     expect(run).toHaveBeenCalledTimes(1)
     // Once settled, the next call runs again.
@@ -221,7 +221,7 @@ describe('TicketRefresher', () => {
     let slots = 0
     const limit = <T,>(fn: () => Promise<T>): Promise<T> => (slots++, fn())
     const { hk, run } = fakeHousekeeper(async () => [])
-    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['INT-1']), apply: vi.fn(() => false), limit })
+    const refresher = new TicketRefresher(() => hk, vi.fn(), { openTickets: () => lookups(['SAMPLE-5001']), apply: vi.fn(() => false), limit })
     await refresher.refreshNow()
     expect(slots).toBe(1)
     expect(run).toHaveBeenCalledTimes(1)
@@ -238,7 +238,7 @@ describe('TicketRefresher', () => {
     const clearIntervalFn = vi.fn()
     const { hk, run } = fakeHousekeeper(async () => [])
     const refresher = new TicketRefresher(() => hk, vi.fn(), {
-      openTickets: () => lookups(['INT-1']),
+      openTickets: () => lookups(['SAMPLE-5001']),
       apply: vi.fn(() => false),
       setInterval: setIntervalFn,
       clearInterval: clearIntervalFn,
@@ -257,9 +257,9 @@ describe('TicketRefresher', () => {
   it('a tick whose store write throws logs instead of rejecting', async () => {
     let tick: (() => void) | undefined
     const log = vi.fn()
-    const { hk } = fakeHousekeeper(async () => [{ id: 'INT-1', status: 'Done', statusType: 'completed' }])
+    const { hk } = fakeHousekeeper(async () => [{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }])
     const refresher = new TicketRefresher(() => hk, vi.fn(), {
-      openTickets: () => lookups(['INT-1']),
+      openTickets: () => lookups(['SAMPLE-5001']),
       apply: () => {
         throw new Error('database is locked')
       },
@@ -286,7 +286,7 @@ describe('TicketRefresher', () => {
     const { refresher, apply, onChange } = setup({ reply: () => new Promise<Tickets>((r) => (release = r)) })
     const pending = refresher.refreshNow()
     refresher.dispose()
-    release([{ id: 'INT-1', status: 'Done', statusType: 'completed' }])
+    release([{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }])
     expect(await pending).toBe(false)
     expect(apply).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()

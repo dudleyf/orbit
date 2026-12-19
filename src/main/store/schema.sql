@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS runs (
   model TEXT,
   effort TEXT,
   fast INTEGER NOT NULL DEFAULT 0,
+  fast_known INTEGER NOT NULL DEFAULT 0,
   permission_profile TEXT,
   folder TEXT,
   native_ref TEXT,
@@ -28,6 +29,8 @@ CREATE TABLE IF NOT EXISTS runs (
   -- The session a run was started under from Orbit's thread view, as provider:native_ref (the shape of
   -- external_sessions.parent_ref); null for a session of its own.
   parent_ref TEXT,
+  -- An agent launched this child through the session tools. A user can also start a child with a parent_ref.
+  agent_started INTEGER NOT NULL DEFAULT 0,
   -- When housekeeping judged the run's latest completed turn to end on a question or choice written as text (ms; no
   -- question card records it); null when not, and once any later turn ends (RUN_WAITS_ON_YOU_SQL).
   waits_on_you_at INTEGER,
@@ -86,6 +89,28 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
+-- Local execution authorization and its delivery claim stay outside the settings bridge and portable drafts.
+CREATE TABLE IF NOT EXISTS managed_runs (
+  agent_id TEXT PRIMARY KEY,
+  binding TEXT NOT NULL CHECK (json_valid(binding))
+);
+
+-- Recent local attempts only. message_seq is set at dispatch and cleared when the associated turn settles.
+CREATE TABLE IF NOT EXISTS managed_attempts (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES managed_runs(agent_id) ON DELETE CASCADE,
+  folder TEXT NOT NULL,
+  folder_id TEXT,
+  at INTEGER NOT NULL,
+  trigger TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  run_id TEXT,
+  message_seq INTEGER,
+  after_seq INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_managed_attempts_agent ON managed_attempts(agent_id);
+CREATE INDEX IF NOT EXISTS idx_managed_attempts_pending ON managed_attempts(run_id) WHERE message_seq IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS for_you_session (
   provider TEXT NOT NULL,
   model TEXT NOT NULL,
@@ -143,6 +168,8 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   -- is judged again, and until then waits_on_you only counts while record_activity_at still equals it.
   waits_on_you INTEGER,
   waiting_judged_at INTEGER,
+  -- Codex reports whole seconds. Its observed turn id distinguishes turns completed in the same second.
+  waiting_turn_id TEXT,
   -- Background jobs (shells, subagents) its record showed started and not yet ended when last read, as JSON (a
   -- BackgroundJob list); null: none. The count is its length. (Databases from before keep an unused background_jobs.)
   background_job_list TEXT,
@@ -160,6 +187,8 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   followups_through TEXT,
   -- The native ref of the session (same provider) that started it as a side session; null when none is known.
   parent_ref TEXT,
+  -- A provider can report a spawn before it resolves the parent session.
+  agent_started INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   UNIQUE (provider, native_ref)
 );
@@ -903,7 +932,19 @@ CREATE TABLE IF NOT EXISTS delegation_workers (
 );
 CREATE INDEX IF NOT EXISTS idx_delegation_lead ON delegation_workers(lead_id, seq);
 
--- Only an agent-created Scratch child gets the exception to the project folder check.
+-- A user-directed launch permits later sends only into this child, in the same project.
+CREATE TABLE IF NOT EXISTS directed_child_projects (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  parent_key TEXT NOT NULL,
+  request_run_id TEXT NOT NULL,
+  request_seq INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  identity TEXT NOT NULL,
+  UNIQUE (request_run_id, request_seq, provider, folder)
+);
+
+-- An agent-created Scratch child has its own workspace and transfer rules.
 CREATE TABLE IF NOT EXISTS side_workspaces (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
   parent_key TEXT NOT NULL,

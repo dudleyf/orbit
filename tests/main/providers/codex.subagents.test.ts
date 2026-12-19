@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { zstdCompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,8 +13,8 @@ import type { CodexCaller } from '../../../src/main/providers/codex/pages'
 import type { Thread } from '../../../src/main/providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../../src/main/providers/codex/protocol/v2/ThreadListParams'
 import type { ThreadListResponse } from '../../../src/main/providers/codex/protocol/v2/ThreadListResponse'
-import { rolloutOpenTurn } from '../../../src/main/providers/codex/rollout'
-import { codexSubagentJobs, SUBAGENT_QUIET_MS } from '../../../src/main/providers/codex/subagents'
+import { rolloutLastTurn, rolloutOpenTurn } from '../../../src/main/providers/codex/rollout'
+import { codexSubagentJobs, readCodexSubagentPage, readCodexSubagents, SUBAGENT_QUIET_MS } from '../../../src/main/providers/codex/subagents'
 import type { ProviderHistory } from '../../../src/main/providers/types'
 import { openDb, stmt } from '../../../src/main/store/db'
 import { markDriven, trackedSessions, upsertExternalSession } from '../../../src/main/store/external'
@@ -23,7 +24,7 @@ import type { BackgroundJob } from '../../../src/shared/types'
 // Every rollout read goes through the real reader, counted, so a test can say which rollouts were never read.
 vi.mock('../../../src/main/providers/codex/rollout', async (original) => {
   const real = await original<typeof import('../../../src/main/providers/codex/rollout')>()
-  return { ...real, rolloutOpenTurn: vi.fn(real.rolloutOpenTurn) }
+  return { ...real, rolloutLastTurn: vi.fn(real.rolloutLastTurn), rolloutOpenTurn: vi.fn(real.rolloutOpenTurn) }
 })
 
 const PARENT = '019a0000-0000-7000-8000-0000000000a0'
@@ -35,6 +36,7 @@ const CREATED = 1_764_842_400
 interface Child {
   parent: string
   thread: Thread
+  archived: boolean
 }
 
 let home: string
@@ -47,7 +49,12 @@ const codex: CodexCaller = {
     if (method !== 'thread/list') throw new Error(`unexpected ${method}`)
     const p = params as ThreadListParams
     asked.push(p)
-    const matching = children.filter((c) => c.parent === p.parentThreadId).map((c) => c.thread)
+    const under = (c: Child): boolean => {
+      if (p.parentThreadId) return c.parent === p.parentThreadId
+      const parent = children.find((o) => o.thread.id === c.parent)
+      return c.parent === p.ancestorThreadId || (parent !== undefined && under(parent))
+    }
+    const matching = children.filter((c) => under(c) && c.archived === !!p.archived).map((c) => c.thread)
     const start = p.cursor ? Number(p.cursor) : 0
     const end = start + pageSize
     const page: ThreadListResponse = { data: matching.slice(start, end), readStates: null, nextCursor: end < matching.length ? String(end) : null, backwardsCursor: null }
@@ -80,7 +87,7 @@ function spawn(
   parent: string,
   id: string,
   lines: string[] | null,
-  names: { nickname?: string | null; role?: string | null; name?: string | null; preview?: string } = {},
+  names: { nickname?: string | null; role?: string | null; name?: string | null; preview?: string; archived?: boolean; createdAt?: number; depth?: number } = {},
 ): string {
   const path = rolloutOf(id)
   if (lines) writeFileSync(path, lines.join('\n') + '\n')
@@ -88,15 +95,16 @@ function spawn(
     id,
     parentThreadId: parent,
     path: lines ? path : null,
-    createdAt: CREATED,
+    createdAt: names.createdAt ?? CREATED,
     updatedAt: CREATED + 60,
+    source: { subAgent: { thread_spawn: { parent_thread_id: parent, depth: names.depth ?? 1, agent_path: null, agent_nickname: null, agent_role: null } } },
     agentNickname: names.nickname === undefined ? 'Euler' : names.nickname,
     agentRole: names.role ?? null,
     name: names.name ?? null,
     preview: names.preview ?? 'Fixture task',
     ephemeral: lines === null,
   } as Thread
-  children.push({ parent, thread })
+  children.push({ parent, thread, archived: names.archived ?? false })
   return path
 }
 
@@ -423,5 +431,145 @@ describe('sub-agent jobs of an outside Codex thread whose children cannot be lis
     record = recordAt(30_000)
     await observeTrackedSessions(db, deps())
     expect(trackedSessions(db, 10).find((t) => t.id === sessionId)!.jobsText).toBeNull()
+  })
+})
+
+describe('readCodexSubagents', () => {
+  const ABORTED = [...RUNNING, event('turn_aborted')]
+
+  it("reads every spawned child of the session, running or not, newest started first, and none of another thread's", async () => {
+    spawn(PARENT, child(1), RUNNING, { createdAt: CREATED + 1 })
+    spawn(PARENT, child(2), FINISHED, { createdAt: CREATED + 2 })
+    spawn(PARENT, child(3), ABORTED, { createdAt: CREATED + 3 })
+    // Open but quiet past the rule the Claude reads share (subagentAtWork), with its session quiet too.
+    const cut = spawn(PARENT, child(4), RUNNING, { createdAt: CREATED + 4 })
+    const old = (Date.now() - 7 * 3_600_000) / 1000
+    utimesSync(cut, old, old)
+    spawn(PARENT, child(5), FINISHED, { createdAt: CREATED + 5, archived: true })
+    spawn(OTHER_PARENT, child(6), RUNNING)
+    const read = await readCodexSubagents(codex, PARENT, async () => null)
+    expect(read.map((s) => [s.id, s.status])).toEqual([
+      [child(5), 'finished'],
+      [child(4), 'unfinished'],
+      [child(3), 'stopped'],
+      [child(2), 'finished'],
+      [child(1), 'working'],
+    ])
+    expect(read.at(-1)).toMatchObject({ name: 'Euler', step: { tool: { name: 'exec_command', summary: 'pnpm test' } }, depth: 1, workflowRunId: null })
+    expect(read[0]!.step).toBeNull()
+    // Asked of the index for spawned children only, archived and not: never Codex's review, compaction or guardian threads.
+    for (const p of asked) expect(p).toMatchObject({ ancestorThreadId: PARENT, sourceKinds: ['subAgentThreadSpawn'], useStateDbOnly: true })
+    expect(asked.map((p) => !!p.archived).sort()).toEqual([false, true])
+  })
+
+  it('keeps an interrupted child unfinished even when compression writes a recent file', async () => {
+    const path = spawn(PARENT, child(1), RUNNING)
+    const old = (Date.now() - 7 * 3_600_000) / 1000
+    utimesSync(path, old, old)
+    const read = async () => (await readCodexSubagents(codex, PARENT, async () => null))[0]?.status
+    expect(await read()).toBe('unfinished')
+    writeFileSync(path + '.zst', zstdCompressSync(Buffer.from(RUNNING.join('\n') + '\n')))
+    rmSync(path)
+    expect(await read()).toBe('unfinished')
+  })
+
+  it('keeps the entire open family cached between polls', async () => {
+    for (let i = 1; i <= 201; i++) spawn(PARENT, child(i), FINISHED)
+    const read = () => readCodexSubagents(codex, PARENT, async () => null)
+    expect(await read()).toHaveLength(201)
+    vi.mocked(rolloutLastTurn).mockClear()
+    expect(await read()).toHaveLength(201)
+    expect(rolloutLastTurn).not.toHaveBeenCalled()
+  })
+
+  it('keeps a stopped child stopped when its rollout is compressed', async () => {
+    const path = spawn(PARENT, child(1), ABORTED)
+    const read = async () => (await readCodexSubagents(codex, PARENT, async () => null))[0]?.status
+    expect(await read()).toBe('stopped')
+    writeFileSync(path + '.zst', zstdCompressSync(Buffer.from(ABORTED.join('\n') + '\n')))
+    rmSync(path)
+    expect(await read()).toBe('stopped')
+  })
+
+  it('reads a compressed completed rollout and leaves out a child with no rollout', async () => {
+    const path = spawn(PARENT, child(1), FINISHED)
+    writeFileSync(path + '.zst', zstdCompressSync(Buffer.from(FINISHED.join('\n') + '\n')))
+    rmSync(path)
+    spawn(PARENT, child(2), null)
+    expect((await readCodexSubagents(codex, PARENT, async () => null)).map((s) => [s.id, s.status])).toEqual([[child(1), 'finished']])
+  })
+
+  it("reads sub-agents spawned by its sub-agents too, with their depth", async () => {
+    spawn(PARENT, child(1), FINISHED, { createdAt: CREATED + 1 })
+    spawn(child(1), child(2), FINISHED, { createdAt: CREATED + 2, depth: 2 })
+    expect((await readCodexSubagents(codex, PARENT, async () => null)).map((s) => [s.id, s.depth])).toEqual([[child(2), 2], [child(1), 1]])
+  })
+
+  it('reads a child that has started no turn yet as working while fresh, never as finished', async () => {
+    const meta = JSON.stringify({ timestamp: '2026-12-04T10:00:00.000Z', type: 'session_meta', payload: { id: child(1) } })
+    const path = spawn(PARENT, child(1), [meta])
+    expect((await readCodexSubagents(codex, PARENT, async () => null)).map((s) => s.status)).toEqual(['working'])
+    const old = (Date.now() - 7 * 3_600_000) / 1000
+    utimesSync(path, old, old)
+    expect((await readCodexSubagents(codex, PARENT, async () => null)).map((s) => s.status)).toEqual(['unfinished'])
+  })
+
+  it("keeps a quiet sub-agent at work while its session is active, as the Claude reads do", async () => {
+    const path = spawn(PARENT, child(1), RUNNING)
+    const hourAgo = (Date.now() - 3_600_000) / 1000
+    utimesSync(path, hourAgo, hourAgo)
+    expect((await readCodexSubagents(codex, PARENT, async () => new Date().toISOString())).map((s) => s.status)).toEqual(['working'])
+  })
+
+  it('has none for a session that spawned none', async () => {
+    const activity = vi.fn(async () => null)
+    expect(await readCodexSubagents(codex, PARENT, activity)).toEqual([])
+    expect(activity).not.toHaveBeenCalled()
+  })
+})
+
+describe('readCodexSubagentPage', () => {
+  const message = (role: 'user' | 'assistant', text: string) =>
+    JSON.stringify({ timestamp: '2026-12-04T10:00:02.000Z', type: 'response_item', payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] } })
+  const CONVERSATION = [message('user', 'Check the fixtures'), ...RUNNING, message('assistant', 'All fixtures pass.'), event('task_complete')]
+
+  it("reads a child's conversation from its rollout, plain or compressed", async () => {
+    spawn(PARENT, child(1), CONVERSATION)
+    const page = await readCodexSubagentPage(codex, PARENT, child(1), null)
+    const texts = (p: typeof page) => p!.messages.flatMap((m) => ('text' in m ? [m.text] : []))
+    expect(texts(page)).toEqual(['Check the fixtures', 'All fixtures pass.'])
+    const path = spawn(PARENT, child(2), CONVERSATION)
+    renameSync(path, path + '.tmp')
+    writeFileSync(path + '.zst', zstdCompressSync(Buffer.from(CONVERSATION.join('\n') + '\n')))
+    rmSync(path + '.tmp')
+    expect(texts(await readCodexSubagentPage(codex, PARENT, child(2), null))).toEqual(['Check the fixtures', 'All fixtures pass.'])
+  })
+
+  it('refreshes a previously listed path when Codex archives a rollout', async () => {
+    const path = spawn(PARENT, child(1), CONVERSATION)
+    await readCodexSubagents(codex, PARENT, async () => null)
+    const archived = path.replace('/sessions/', '/archived_sessions/')
+    mkdirSync(join(home, 'archived_sessions'))
+    renameSync(path, archived)
+    children[0]!.archived = true
+    children[0]!.thread.path = archived
+    expect(await readCodexSubagentPage(codex, PARENT, child(1), null)).toMatchObject({
+      messages: expect.arrayContaining([expect.objectContaining({ text: 'All fixtures pass.' })]),
+    })
+  })
+
+  it('keeps review threads and their descendants out of the panel', async () => {
+    spawn(PARENT, child(1), CONVERSATION)
+    children[0]!.thread.source = { subAgent: 'review' }
+    spawn(child(1), child(2), CONVERSATION)
+    const activity = vi.fn(async () => null)
+    expect(await readCodexSubagents(codex, PARENT, activity)).toEqual([])
+    expect(activity).not.toHaveBeenCalled()
+    expect(await readCodexSubagentPage(codex, PARENT, child(2), null)).toBeNull()
+  })
+
+  it("reads nothing for a thread that is not one of the session's sub-agents", async () => {
+    spawn(OTHER_PARENT, child(1), CONVERSATION)
+    expect(await readCodexSubagentPage(codex, PARENT, child(1), null)).toBeNull()
   })
 })

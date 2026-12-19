@@ -1,0 +1,205 @@
+.card {
+  container-type: inline-size;
+  min-width: 0;
+  background: var(--bg-elevation-1);
+  border: 1px solid var(--border-cards);
+  border-radius: var(--border-radius-component-cards);
+  padding: var(--padding-md) var(--padding-lg);
+  margin-bottom: var(--gap-md);
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--gap-lg);
+}
+
+.mark {
+  color: var(--status-working);
+}
+
+.identity {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.name, .timing, .actions, .footer {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+}
+
+.name {
+  column-gap: var(--gap-md);
+}
+
+.name > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  color: var(--fg-tertiary);
+  font-size: var(--type-body-sm-size);
+  white-space: nowrap;
+}
+
+.status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-ready);
+}
+
+.status[data-status='Active']::before {
+  background: var(--status-ready-to-review);
+}
+
+.status[data-status='Needs approval']::before {
+  background: var(--status-needs-you);
+}
+
+.timing > span::before {
+  content: '·';
+  margin-inline-end: var(--gap-sm);
+}
+
+.pending {
+  margin-top: var(--padding-xs);
+}
+
+@container (max-width: 480px) {
+  .summary {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--gap-sm);
+  }
+
+  .summary > .actions {
+    grid-column: 2;
+  }
+
+  .mark {
+    align-self: start;
+    margin-top: var(--gap-xs);
+  }
+
+  .timing {
+    display: block;
+  }
+
+  .timing > span {
+    display: block;
+  }
+
+  .timing > span::before {
+    content: none;
+  }
+}
+
+.dialog {
+  width: min(560px, calc(100vw - 2 * var(--padding-lg)));
+  max-height: calc(100dvh - 2 * var(--padding-lg));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--padding-lg);
+  border: 1px solid var(--border-cards);
+  box-shadow: 0 14px 48px var(--bg-underlay);
+}
+
+.dialogBody {
+  position: relative;
+  overflow: auto;
+  display: grid;
+  gap: var(--padding-lg);
+  padding: var(--padding-xs);
+  margin: calc(-1 * var(--padding-xs));
+}
+
+.dialogHeader {
+  position: relative;
+  display: grid;
+  gap: var(--gap-xs);
+  padding-inline-end: 42px;
+  overflow-wrap: anywhere;
+}
+
+.dialogHeader h2:focus {
+  outline: none;
+}
+
+.close {
+  position: absolute;
+  inset: 0 0 auto auto;
+}
+
+.fields, .field, .instructions, .history {
+  display: grid;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
+.fields {
+  gap: var(--padding-md);
+}
+
+.repeat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--gap-lg);
+}
+
+.folder.folder {
+  justify-content: start;
+}
+
+.folder > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.instructions, .history, .footer {
+  border-top: 1px solid var(--border-divider);
+  padding-top: var(--padding-md);
+}
+
+.instructionText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--gap-md) var(--padding-lg);
+  font-size: var(--type-body-sm-size);
+  line-height: var(--type-body-sm-line-height);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--fg-secondary);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.exact {
+  display: block;
+  color: var(--fg-tertiary);
+  font-size: var(--type-body-xs-size);
+}
+
+.footer {
+  justify-content: end;
+}

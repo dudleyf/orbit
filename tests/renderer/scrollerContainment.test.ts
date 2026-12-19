@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
  * Every scroller is the containing block of what it holds. Visually hidden labels (VisuallyHidden, Button's srOnly) are
  * absolutely positioned at their static position; inside a scroller that is not positioned, a label scrolled out of it
  * is placed against an ancestor past its clip: a pinned row's scrolled-out tab widened the whole window, and a label far
- * down a thread gave the view's outer scroller a scroll that carried the thread's top row away (TOOL-98). Keeping their
+ * down a thread gave the view's outer scroller a scroll that carried the thread's top row away. Keeping their
  * static position means a screen reader or find in page that scrolls to a label lands by its content. jsdom lays
  * nothing out, so this reads every rule that scrolls, in the renderer and the design system.
  */

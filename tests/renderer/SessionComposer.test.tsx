@@ -39,7 +39,7 @@ function startMode(over: Partial<Extract<ComposerMode, { kind: 'start' }>> = {})
   return {
     kind: 'start',
     onStart: vi.fn(async () => {}),
-    folders: vi.fn(async () => ['/Users/me/work/vale', '/Users/me/notes']),
+    folders: vi.fn(async () => ['/Users/me/work/harbor', '/Users/me/notes']),
     chooseFolder: vi.fn(async () => '/Users/me/picked'),
     settings: fakeSettings(),
     ...over,
@@ -55,7 +55,7 @@ describe('SessionComposer', () => {
     render(<SessionComposer mode={mode} placeholder="Ask Claude, Codex or Gemini to do anything" />)
     expect(box()).toHaveAttribute('placeholder', 'Ask Claude, Codex or Gemini to do anything')
     // The newest recent folder is the default.
-    expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
     type('Draft the release notes')
     fireEvent.keyDown(box(), { key: 'Enter', shiftKey: true })
     expect(mode.onStart).not.toHaveBeenCalled()
@@ -66,7 +66,7 @@ describe('SessionComposer', () => {
         model: 'claude-opus-5-5',
         effort: 'high',
         fast: false,
-        folder: '/Users/me/work/vale',
+        folder: '/Users/me/work/harbor',
         permissionProfile: 'auto',
         text: 'Draft the release notes',
       }),
@@ -78,7 +78,7 @@ describe('SessionComposer', () => {
     const draft = newDraft()
     const mode = startMode()
     render(<SessionComposer mode={mode} draft={draft} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('First')
     type('First draft')
     type('First revised draft')
@@ -87,11 +87,52 @@ describe('SessionComposer', () => {
     await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: 'First revised draft' })))
   })
 
+  it('decorates Markdown as it is entered and sends the same multiline source', async () => {
+    const draft = newDraft()
+    const mode = startMode()
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    const input = box() as HTMLTextAreaElement
+    const block = (kind: string) => input.parentElement!.querySelector(`[data-markdown-block="${kind}"]`)
+    input.focus()
+    type('Before\n``')
+    expect(block('code')).toBeNull()
+    type('Before\n```')
+    expect(block('code')).toHaveTextContent('```')
+    expect(block('code')?.parentElement).toHaveAttribute('aria-hidden', 'true')
+
+    expect(fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })).toBe(true)
+    const code = 'Before\n```\n> literal inside code\n```\n>'
+    type(code)
+    expect(block('code')).toHaveTextContent('> literal inside code')
+    expect(block('quote')).toHaveTextContent('>')
+    type(code + 'quoted')
+    expect(block('quote')).toHaveTextContent('>quoted')
+    type(code.slice(0, -1))
+    expect(block('quote')).toBeNull()
+
+    const message = code + ' Quoted text'
+    const caret = message.indexOf('literal')
+    fireEvent.input(input, { target: { value: message, selectionStart: caret, selectionEnd: caret }, inputType: 'insertText' })
+    expect(box()).toBe(input)
+    expect(input).toHaveFocus()
+    expect(input.selectionStart).toBe(caret)
+    expect(draft.text).toBe(message)
+    input.scrollTop = 40
+    fireEvent.scroll(input)
+    expect(block('quote')?.parentElement?.scrollTop).toBe(40)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: message })))
+    await waitFor(() => expect(block('code')).toBeNull())
+  })
+
   it('keeps edits made while a shell command is starting', async () => {
     let finish!: () => void
     const onShell = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
     render(<SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: null, onReply: vi.fn(), onShell }} />)
     type('!git')
+    type('!git status\n> redirected.txt')
+    expect(box().parentElement!.querySelector('[data-markdown-block]')).toBeNull()
     type('!git status')
     fireEvent.keyDown(box(), { key: 'Enter' })
     expect(onShell).toHaveBeenCalledWith('git status')
@@ -184,9 +225,9 @@ describe('SessionComposer', () => {
   })
 
   it('a reply shows the fixed model and folder, with no pickers', () => {
-    render(<SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work/vale', onReply: vi.fn(async () => {}) }} />)
+    render(<SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work/harbor', onReply: vi.fn(async () => {}) }} />)
     expect(screen.getByText('GPT-6.2 Sol')).toBeInTheDocument()
-    expect(screen.getByText('vale')).toBeInTheDocument()
+    expect(screen.getByText('harbor')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Folder:/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Permissions:/ })).not.toBeInTheDocument()
   })
@@ -196,7 +237,7 @@ describe('SessionComposer', () => {
     const mode = startMode({ settings })
     render(<SessionComposer mode={mode} />)
     // Another recent folder.
-    fireEvent.click(await screen.findByRole('button', { name: 'Folder: vale' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Folder: harbor' }))
     fireEvent.click(within(screen.getByRole('menu', { name: 'Folder' })).getByRole('menuitem', { name: 'notes' }))
     expect(screen.getByRole('button', { name: 'Folder: notes' })).toBeInTheDocument()
     // Then one from the native dialog.
@@ -239,7 +280,7 @@ describe('SessionComposer', () => {
     // The recent list holds only folders that exist; the remembered one was deleted since.
     const mode = startMode({ settings: fakeSettings({ 'composer.folder': '/Users/me/deleted' }) })
     render(<SessionComposer mode={mode} />)
-    expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
   })
 
   it('a fresh install, with no remembered or recent folder, starts in Scratch without asking for a folder', async () => {
@@ -262,7 +303,7 @@ describe('SessionComposer', () => {
     const settings = fakeSettings()
     vi.mocked(settings.set).mockRejectedValueOnce(new Error('Disk full'))
     render(<SessionComposer mode={startMode({ settings })} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     fireEvent.click(screen.getByRole('button', { name: 'Permissions: Auto' }))
     fireEvent.click(within(screen.getByRole('menu', { name: 'Permissions' })).getByRole('menuitemradio', { name: 'Full access' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: Disk full')
@@ -273,7 +314,7 @@ describe('SessionComposer', () => {
     const settings = fakeSettings({ 'composer.folder': '/Users/me/notes' })
     vi.mocked(settings.get).mockRejectedValue(new Error('locked'))
     render(<SessionComposer mode={startMode({ settings })} />)
-    expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^Could not read: locked$/))
   })
 })
@@ -290,7 +331,7 @@ describe("SessionComposer's model picker", () => {
   /** A new-session box, its folder loaded, so a send starts at once. */
   async function ready(mode = startMode(), wrap: (ui: JSX.Element) => JSX.Element = (ui) => ui) {
     render(wrap(<SessionComposer mode={mode} />))
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     return mode
   }
 
@@ -484,14 +525,14 @@ describe("SessionComposer's draft", () => {
   it('a sent message leaves no draft behind; a rejected one stays', async () => {
     const draft = newDraft()
     render(<SessionComposer mode={startMode()} draft={draft} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('Ship it')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() => expect(box()).toHaveValue(''))
     cleanup()
     render(<SessionComposer mode={startMode({ onStart: vi.fn(async () => Promise.reject(new Error('no'))) })} draft={draft} />)
     expect(box()).toHaveValue('')
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('Try again')
     fireEvent.keyDown(box(), { key: 'Enter' })
     expect(await screen.findByText('no')).toBeInTheDocument()
@@ -660,7 +701,7 @@ describe('SessionComposer for a new session under a card', () => {
   it('a top session with no folder starts from the most recent one, never the remembered one; Cancel goes back', async () => {
     const { mode, onCancel } = childMode(defaults({ folder: null }))
     render(<SessionComposer mode={mode} />)
-    expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
     expect(mode.settings.get).not.toHaveBeenCalledWith('composer.folder')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onCancel).toHaveBeenCalled()
@@ -686,10 +727,10 @@ describe("SessionComposer's / menu", () => {
         <SessionComposer mode={mode} />
       </CommandList.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('/')
     const options = within(await commandMenu()).getAllByRole('option')
-    expect(fetch).toHaveBeenCalledWith({ provider: 'claude', folder: '/Users/me/work/vale' })
+    expect(fetch).toHaveBeenCalledWith({ provider: 'claude', folder: '/Users/me/work/harbor' })
     // Orbit's own first.
     expect(options.map((o) => o.textContent)).toEqual([
       expect.stringMatching(/^\/modelPick the modelOrbit$/),
@@ -710,7 +751,7 @@ describe("SessionComposer's / menu", () => {
         <SessionComposer mode={mode} />
       </CommandList.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('/')
     await commandMenu()
     type('/model opus')
@@ -726,12 +767,12 @@ describe("SessionComposer's / menu", () => {
         <SessionComposer mode={startMode()} />
       </CommandList.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
     type('/')
     await commandMenu()
-    expect(fetch).toHaveBeenCalledWith({ provider: 'codex', folder: '/Users/me/work/vale' })
+    expect(fetch).toHaveBeenCalledWith({ provider: 'codex', folder: '/Users/me/work/harbor' })
     expect(fetch).not.toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude' }))
   })
 
@@ -877,7 +918,7 @@ describe("SessionComposer's / menu", () => {
         <SessionComposer mode={startMode()} />
       </CommandList.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('/')
     const options = within(await commandMenu()).getAllByRole('option')
     expect(options.map((o) => o.textContent)).not.toContainEqual(expect.stringContaining('/clear'))
@@ -964,12 +1005,12 @@ describe("/goal is the agent's own command, never Orbit's", () => {
         <SessionComposer mode={mode} />
       </CommandList.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
     type('/goal')
     await commandMenu()
-    expect(fetch).toHaveBeenCalledWith({ provider: 'codex', folder: '/Users/me/work/vale' })
+    expect(fetch).toHaveBeenCalledWith({ provider: 'codex', folder: '/Users/me/work/harbor' })
     const description = CODEX_COMMANDS.find((c) => c.name === 'goal')!.description
     expect(rows()).toEqual([`/goal${description}Built-in`])
     fireEvent.keyDown(box(), { key: 'Enter' })
@@ -1013,7 +1054,7 @@ describe("SessionComposer's extra folders", () => {
     kind: 'reply',
     model: 'claude-opus-5-5',
     provider: 'claude',
-    folder: '~/work/vale',
+    folder: '~/work/harbor',
     onReply: vi.fn(async () => {}),
     extraFolders: [],
     editFolders: edit(),
@@ -1021,9 +1062,9 @@ describe("SessionComposer's extra folders", () => {
   })
   /** A reply's folder edits: main saves the list as given; the recent folders and the dialog's pick as Chad has them. */
   const edit = (over: Partial<NonNullable<Extract<ComposerMode, { kind: 'reply' }>['editFolders']>> = {}) => ({
-    runFolder: '/Users/me/work/vale',
+    runFolder: '/Users/me/work/harbor',
     save: vi.fn(async (folders: string[]) => folders),
-    recent: vi.fn(async () => ['/Users/me/work/vale', '/Users/me/notes', '/Users/me/site']),
+    recent: vi.fn(async () => ['/Users/me/work/harbor', '/Users/me/notes', '/Users/me/site']),
     choose: vi.fn(async (): Promise<string | null> => '/Users/me/picked'),
     ...over,
   })
@@ -1032,7 +1073,7 @@ describe("SessionComposer's extra folders", () => {
 
   it('the + button opens a menu with Attach files and Add folder; Add folder lists the recent folders and Choose folder', async () => {
     render(<SessionComposer mode={startMode()} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(within(screen.getByRole('menu', { name: 'Add' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['Attach files', 'Add folder', 'Paste last screenshot'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
@@ -1043,7 +1084,7 @@ describe("SessionComposer's extra folders", () => {
 
   it('a picked folder shows as a chip named by its folder, titled with its path; its remove drops it', async () => {
     render(<SessionComposer mode={startMode()} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     expect(chips().map((c) => c.textContent)).toEqual(['notes'])
     expect(chip('notes')).toHaveAttribute('title', '/Users/me/notes')
@@ -1059,19 +1100,19 @@ describe("SessionComposer's extra folders", () => {
         <SessionComposer mode={mode} />
       </FileList.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     fireEvent.click(within(await openFolderRows()).getByRole('menuitem', { name: 'Choose folder…' }))
     await waitFor(() => expect(chips().map((c) => c.textContent)).toEqual(['notes', 'picked']))
     type('@')
     await waitFor(() =>
-      expect(files).toHaveBeenCalledWith({ provider: 'claude', folder: '/Users/me/work/vale' }, ['/Users/me/notes', '/Users/me/picked']),
+      expect(files).toHaveBeenCalledWith({ provider: 'claude', folder: '/Users/me/work/harbor' }, ['/Users/me/notes', '/Users/me/picked']),
     )
     type('Compare the two')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() =>
       expect(mode.onStart).toHaveBeenCalledWith(
-        expect.objectContaining({ folder: '/Users/me/work/vale', extraFolders: ['/Users/me/notes', '/Users/me/picked'], text: 'Compare the two' }),
+        expect.objectContaining({ folder: '/Users/me/work/harbor', extraFolders: ['/Users/me/notes', '/Users/me/picked'], text: 'Compare the two' }),
       ),
     )
   })
@@ -1079,7 +1120,7 @@ describe("SessionComposer's extra folders", () => {
   it('a start with no extra folders sends none', async () => {
     const mode = startMode()
     render(<SessionComposer mode={mode} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('Plain start')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() => expect(mode.onStart).toHaveBeenCalled())
@@ -1091,11 +1132,11 @@ describe("SessionComposer's extra folders", () => {
     // Main's validator, as the start's refusal reaches the box.
     const onStart = vi.fn(async (input: NewSession) => {
       if (input.extraFolders?.includes(input.folder)) {
-        throw new Error("Error invoking remote method 'orbit:sessions:start': Error: Extra folder ~/work/vale overlaps the main folder, which the session already has")
+        throw new Error("Error invoking remote method 'orbit:sessions:start': Error: Extra folder ~/work/harbor overlaps the main folder, which the session already has")
       }
     })
     render(<SessionComposer mode={startMode({ chooseFolder, onStart })} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     // The same folder again, from the dialog: no second chip, nothing to say.
     fireEvent.click(within(await openFolderRows()).getByRole('menuitem', { name: 'Choose folder…' }))
@@ -1103,29 +1144,29 @@ describe("SessionComposer's extra folders", () => {
     expect(chips().map((c) => c.textContent)).toEqual(['notes'])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     // The main folder, from the dialog: the box holds it (the rows never offer it); main refuses it when the session starts.
-    chooseFolder.mockResolvedValueOnce('/Users/me/work/vale')
+    chooseFolder.mockResolvedValueOnce('/Users/me/work/harbor')
     fireEvent.click(within(await openFolderRows()).getByRole('menuitem', { name: 'Choose folder…' }))
-    await waitFor(() => expect(chips().map((c) => c.textContent)).toEqual(['notes', 'vale']))
+    await waitFor(() => expect(chips().map((c) => c.textContent)).toEqual(['notes', 'harbor']))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     type('Read both')
     fireEvent.keyDown(box(), { key: 'Enter' })
-    expect(await screen.findByRole('alert')).toHaveTextContent('Extra folder ~/work/vale overlaps the main folder, which the session already has')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Extra folder ~/work/harbor overlaps the main folder, which the session already has')
     expect(onStart).toHaveBeenCalledTimes(1)
     expect(box()).toHaveValue('Read both')
-    expect(chips().map((c) => c.textContent)).toEqual(['notes', 'vale'])
+    expect(chips().map((c) => c.textContent)).toEqual(['notes', 'harbor'])
   })
 
   it("the board's extra folders outlive its box, as its text does, and go with the start, which clears them", async () => {
     const draft = newDraft()
     const mode = startMode()
     render(<SessionComposer mode={mode} draft={draft} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     type('Later')
     // A card opened: the board's box unmounts, and mounts again on the way back.
     cleanup()
     render(<SessionComposer mode={mode} draft={draft} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     expect(chips().map((c) => c.textContent)).toEqual(['notes'])
     expect(box()).toHaveValue('Later')
     fireEvent.keyDown(box(), { key: 'Enter' })
@@ -1133,14 +1174,14 @@ describe("SessionComposer's extra folders", () => {
     await waitFor(() => expect(chips()).toEqual([]))
     cleanup()
     render(<SessionComposer mode={startMode()} draft={draft} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     expect(chips()).toEqual([])
   })
 
   it("a box's draft holds a pick of extra folders only while it differs from the box's own: one added and taken out again leaves nothing", async () => {
     const draft = newDraft()
     render(<SessionComposer mode={startMode()} draft={draft} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     expect(draft.extraFolders).toEqual(['/Users/me/notes'])
     fireEvent.click(within(chip('notes')!).getByRole('button', { name: 'Remove folder notes' }))
@@ -1155,13 +1196,13 @@ describe("SessionComposer's extra folders", () => {
       model: 'claude-opus-5-5',
       fast: false,
       effort: null,
-      folder: '/Users/me/work/vale',
+      folder: '/Users/me/work/harbor',
       extraFolders: ['/Users/me/notes'],
       forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
       live: false,
     }
     render(<SessionComposer mode={startMode({ child: { defaults, onCancel: vi.fn() } })} draft={child} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     fireEvent.click(within(chip('notes')!).getByRole('button', { name: 'Remove folder notes' }))
     await waitFor(() => expect(chips()).toEqual([]))
     expect(child.extraFolders).toEqual([])
@@ -1181,7 +1222,7 @@ describe("SessionComposer's extra folders", () => {
         </DotProvider>
       </AgentsProvider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     const pick = async (name: string) => {
       fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
@@ -1213,7 +1254,7 @@ describe("SessionComposer's extra folders", () => {
         <SessionComposer mode={mode} />
       </GoneFolders.Provider>,
     )
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     await addRecent('notes')
     fireEvent.click(within(await openFolderRows()).getByRole('menuitem', { name: 'Choose folder…' }))
     await waitFor(() => expect(chips()).toHaveLength(2))
@@ -1239,13 +1280,13 @@ describe("SessionComposer's extra folders", () => {
       model: 'claude-opus-5-5',
       fast: false,
       effort: null,
-      folder: '/Users/me/work/vale',
+      folder: '/Users/me/work/harbor',
       extraFolders: ['/Users/me/site'],
       forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
       live: false,
     }
     render(<SessionComposer mode={startMode({ onStart, child: { defaults, onCancel: vi.fn() } })} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     expect(chips().map((c) => c.textContent)).toEqual(['site'])
     type('Carry on')
     fireEvent.keyDown(box(), { key: 'Enter' })
@@ -1261,7 +1302,7 @@ describe("SessionComposer's extra folders", () => {
       model: 'claude-opus-5-5',
       fast: false,
       effort: null,
-      folder: '/Users/me/work/vale',
+      folder: '/Users/me/work/harbor',
       extraFolders: ['/Users/me/site'],
       forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
       live: false,
@@ -1269,7 +1310,7 @@ describe("SessionComposer's extra folders", () => {
     for (const model of [null, 'GPT-6.2 Astra']) {
       const onStart = vi.fn(async () => {})
       render(<SessionComposer mode={startMode({ onStart, child: { defaults, onCancel: vi.fn() } })} />)
-      await screen.findByRole('button', { name: 'Folder: vale' })
+      await screen.findByRole('button', { name: 'Folder: harbor' })
       if (model) {
         fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 5.5' }))
         fireEvent.click(screen.getByRole('option', { name: model }))
@@ -1311,7 +1352,7 @@ describe("SessionComposer's extra folders", () => {
     let readUnopened = false
     const folders = vi.fn(async () => {
       readUnopened ||= !opened
-      return ['/Users/me/work/vale', '/Users/me/notes']
+      return ['/Users/me/work/harbor', '/Users/me/notes']
     })
     const editFolders = edit({ recent: folders })
     const { rerender } = render(<SessionComposer mode={reply({ editFolders: undefined })} />)
@@ -1458,7 +1499,7 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     onTell: vi.fn(async () => ({ reply: null })),
     extraFolders: [],
     onSetExtraFolders: vi.fn(async () => {}),
-    folders: vi.fn(async () => ['/Users/me/work/vale', '/Users/me/notes']),
+    folders: vi.fn(async () => ['/Users/me/work/harbor', '/Users/me/notes']),
     chooseFolder: vi.fn(async () => '/Users/me/picked'),
     ...over,
   })
@@ -1552,10 +1593,10 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     type('first')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await screen.findByText('Noted.')
-    type('close the Elvex one')
+    type('close the Northwind one')
     fireEvent.keyDown(box(), { key: 'Enter' })
     expect(await screen.findByRole('alert')).toHaveTextContent('Tasks is off')
-    expect(box()).toHaveValue('close the Elvex one')
+    expect(box()).toHaveValue('close the Northwind one')
     expect(screen.queryByText('Noted.')).not.toBeInTheDocument()
   })
 
@@ -1569,7 +1610,7 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     // Tasks has no main folder: every recent one not added yet is offered.
     await waitFor(() =>
-      expect(within(screen.getByRole('menu', { name: 'Add folder' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['vale', 'notes', 'Choose folder…']),
+      expect(within(screen.getByRole('menu', { name: 'Add folder' })).getAllByRole('menuitem').map((r) => r.textContent)).toEqual(['harbor', 'notes', 'Choose folder…']),
     )
     fireEvent.click(screen.getByRole('menuitem', { name: 'notes' }))
     await waitFor(() => expect(onSetExtraFolders).toHaveBeenCalledWith(['/Users/me/site', '/Users/me/notes']))
@@ -1648,12 +1689,12 @@ describe('FolderSet', () => {
 
   it('with useExtraFolders: a chip removes, and its own menu offers the recent folders not added, read once it opens', async () => {
     const save = vi.fn(async (_next: string[]) => {})
-    const recent = vi.fn(async () => ['/Users/me/work/vale', '/Users/me/site', '/Users/me/docs'])
+    const recent = vi.fn(async () => ['/Users/me/work/harbor', '/Users/me/site', '/Users/me/docs'])
     const Harness = (props: ExtraFolderOptions) => {
       const { chips, menu } = useExtraFolders(useAction(), props)
       return <FolderSet chips={chips} menu={menu} />
     }
-    const options = { main: '/Users/me/work/vale', recent, save, chooseFolder: vi.fn(async () => '/Users/me/picked') }
+    const options = { main: '/Users/me/work/harbor', recent, save, chooseFolder: vi.fn(async () => '/Users/me/picked') }
     render(<Harness extras={['/Users/me/site', '/Users/me/notes']} {...options} />)
     fireEvent.click(screen.getByRole('button', { name: 'Remove folder site' }))
     await waitFor(() => expect(save).toHaveBeenCalledWith(['/Users/me/notes']))
@@ -1690,7 +1731,7 @@ describe("SessionComposer's Add to a shift", () => {
     await waitFor(() =>
       expect(add).toHaveBeenCalledExactlyOnceWith({
         task: 'Tidy the export tests',
-        folder: '/Users/me/work/vale',
+        folder: '/Users/me/work/harbor',
         model: null,
         effort: null,
         check: '',
@@ -1700,7 +1741,7 @@ describe("SessionComposer's Add to a shift", () => {
     )
     await waitFor(() => expect(box()).toHaveValue(''))
     const added = await screen.findByRole('status')
-    expect(added).toHaveTextContent('Added to Night shift in vale')
+    expect(added).toHaveTextContent('Added to Night shift in harbor')
     fireEvent.click(within(added).getByRole('button', { name: 'Open Shifts' }))
     expect(shift.onOpenShifts).toHaveBeenCalledTimes(1)
   })
@@ -1756,7 +1797,7 @@ describe("SessionComposer's Add to a shift", () => {
     render(<SessionComposer mode={startMode({ shift, folders: vi.fn(() => new Promise<string[]>((resolve) => (read = resolve))) })} />)
     type('Tidy the export tests')
     expect(addButton()).toBeNull()
-    await act(async () => read(['/Users/me/work/vale']))
+    await act(async () => read(['/Users/me/work/harbor']))
     expect(await screen.findByRole('button', { name: 'Add to a shift' })).toBeEnabled()
   })
 
@@ -1791,7 +1832,7 @@ describe("SessionComposer's Add to a shift", () => {
     await startBox(startMode({ shift }))
     type('Tidy the export tests')
     fireEvent.click(addButton()!)
-    expect(await screen.findByRole('status')).toHaveTextContent('Added to Night shift in vale')
+    expect(await screen.findByRole('status')).toHaveTextContent('Added to Night shift in harbor')
     type('Next')
     expect(screen.queryByText(/Added to Night shift/)).toBeNull()
   })
@@ -1852,7 +1893,7 @@ describe("SessionComposer's Add to a shift", () => {
       onTell: vi.fn(async () => ({ reply: null })),
       extraFolders: [],
       onSetExtraFolders: vi.fn(async () => {}),
-      folders: vi.fn(async () => ['/Users/me/work/vale']),
+      folders: vi.fn(async () => ['/Users/me/work/harbor']),
       chooseFolder: vi.fn(async () => null),
       ...(shift ? { shift } : {}),
     })

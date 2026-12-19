@@ -9,7 +9,7 @@ const ticket = (id: string, statusType: TicketStateType | null, over: Partial<Li
   id,
   title: `${id} title`,
   description: `${id} description`,
-  url: `https://linear.app/sectionai/issue/${id}/slug`,
+  url: `https://linear.app/example-workspace/issue/${id}/slug`,
   status: statusType === null ? null : { triage: 'Triage', backlog: 'Backlog', unstarted: 'Todo', started: 'In Progress', completed: 'Done', canceled: 'Canceled' }[statusType],
   statusType,
   updatedAt: null,
@@ -39,27 +39,27 @@ describe('ticketLook', () => {
 
 describe('TicketChip', () => {
   it('single ticket shows its id with started color', () => {
-    render(<TicketChip tickets={[ticket('INT-2548', 'started')]} />)
-    const chip = screen.getByRole('button', { name: 'Linear ticket INT-2548, In Progress' })
-    expect(chip).toHaveTextContent('INT-2548')
+    render(<TicketChip tickets={[ticket('SAMPLE-7548', 'started')]} />)
+    const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-7548, In Progress' })
+    expect(chip).toHaveTextContent('SAMPLE-7548')
     expect(colorOf(chip)).toBe('var(--status-working)')
     expect(chip.querySelector('svg')).not.toBeNull()
   })
 
   it('canceled is struck through', () => {
-    render(<TicketChip tickets={[ticket('INT-7', 'canceled')]} />)
-    const chip = screen.getByRole('button', { name: 'Linear ticket INT-7, Canceled' })
-    expect(within(chip).getByText('INT-7').className).toMatch(/struck/)
+    render(<TicketChip tickets={[ticket('SAMPLE-5007', 'canceled')]} />)
+    const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-5007, Canceled' })
+    expect(within(chip).getByText('SAMPLE-5007').className).toMatch(/struck/)
     expect(colorOf(chip)).toBe('var(--fg-tertiary)')
   })
 
   it('a ticket with no known state is named as such and stays tertiary', () => {
-    render(<TicketChip tickets={[ticket('INT-8', null)]} />)
-    expect(colorOf(screen.getByRole('button', { name: 'Linear ticket INT-8, state unknown' }))).toBe('var(--fg-tertiary)')
+    render(<TicketChip tickets={[ticket('SAMPLE-5008', null)]} />)
+    expect(colorOf(screen.getByRole('button', { name: 'Linear ticket SAMPLE-5008, state unknown' }))).toBe('var(--fg-tertiary)')
   })
 
   it('uses a neutral icon for a current named status without a type and preserves the URL fallback', () => {
-    const created = ticket('INT-8', 'completed')
+    const created = ticket('SAMPLE-5009', 'completed')
     const live = { id: 'issue', key: created.id, title: 'Updated title', projectId: null }
     const open = vi.fn()
     const { rerender } = render(
@@ -67,29 +67,29 @@ describe('TicketChip', () => {
         <TicketChip tickets={[ticketForIssue({ ...live, status: 'In Review' }, created)]} />
       </OpenExternal.Provider>,
     )
-    const chip = screen.getByRole('button', { name: 'Linear ticket INT-8, In Review' })
+    const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-5009, In Review' })
     expect(colorOf(chip)).toBe('var(--fg-tertiary)')
     fireEvent.click(chip)
     expect(open).toHaveBeenCalledExactlyOnceWith(created.url)
     expect(ticketForIssue({ ...live, statusType: 'started' }, created)).toMatchObject({ status: null, statusType: 'started' })
     rerender(<TicketChip tickets={[ticketForIssue(live, created)]} />)
-    expect(colorOf(screen.getByRole('button', { name: 'Linear ticket INT-8, Done' }))).toBe('var(--status-done)')
+    expect(colorOf(screen.getByRole('button', { name: 'Linear ticket SAMPLE-5009, Done' }))).toBe('var(--status-done)')
   })
 
   it('several show done/total and the aggregate color', () => {
     const { rerender } = render(
-      <TicketChip tickets={[ticket('INT-1', 'completed'), ticket('INT-2', 'canceled'), ticket('INT-3', 'completed')]} />,
+      <TicketChip tickets={[ticket('SAMPLE-5001', 'completed'), ticket('SAMPLE-5002', 'canceled'), ticket('SAMPLE-5003', 'completed')]} />,
     )
     let chip = screen.getByRole('button', { name: '3 Linear tickets, 3 done' })
     expect(chip).toHaveTextContent('3/3')
     expect(colorOf(chip)).toBe('var(--status-done)')
 
-    rerender(<TicketChip tickets={[ticket('INT-1', 'completed'), ticket('INT-2', 'started'), ticket('INT-3', 'backlog')]} />)
+    rerender(<TicketChip tickets={[ticket('SAMPLE-5001', 'completed'), ticket('SAMPLE-5002', 'started'), ticket('SAMPLE-5003', 'backlog')]} />)
     chip = screen.getByRole('button', { name: '3 Linear tickets, 1 done' })
     expect(chip).toHaveTextContent('1/3')
     expect(colorOf(chip)).toBe('var(--status-working)')
 
-    rerender(<TicketChip tickets={[ticket('INT-1', 'completed'), ticket('INT-3', 'backlog')]} />)
+    rerender(<TicketChip tickets={[ticket('SAMPLE-5001', 'completed'), ticket('SAMPLE-5003', 'backlog')]} />)
     chip = screen.getByRole('button', { name: '2 Linear tickets, 1 done' })
     expect(colorOf(chip)).toBe('var(--fg-tertiary)')
   })
@@ -98,7 +98,7 @@ describe('TicketChip', () => {
     vi.useFakeTimers()
     render(
       <TicketChip
-        tickets={[ticket('INT-1', 'started', { description: 'Atlas cannot migrate views' }), ticket('INT-2', 'completed', { description: null })]}
+        tickets={[ticket('SAMPLE-5001', 'started', { description: 'Save the last completed batch to resume an import' }), ticket('SAMPLE-5002', 'completed', { description: null })]}
        
       />,
     )
@@ -108,13 +108,13 @@ describe('TicketChip', () => {
     act(() => vi.advanceTimersByTime(300))
     const rows = within(screen.getByRole('tooltip')).getAllByRole('listitem')
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveTextContent('INT-1')
+    expect(rows[0]).toHaveTextContent('SAMPLE-5001')
     expect(rows[0]).toHaveTextContent('In Progress')
-    expect(rows[0]).toHaveTextContent('Atlas cannot migrate views')
+    expect(rows[0]).toHaveTextContent('Save the last completed batch to resume an import')
     // No description: its title stands in.
-    expect(rows[1]).toHaveTextContent('INT-2')
+    expect(rows[1]).toHaveTextContent('SAMPLE-5002')
     expect(rows[1]).toHaveTextContent('Done')
-    expect(rows[1]).toHaveTextContent('INT-2 title')
+    expect(rows[1]).toHaveTextContent('SAMPLE-5002 title')
   })
 
   it('one ticket: hover shows its state and description, and a click opens it in Linear with no menu', () => {
@@ -124,21 +124,21 @@ describe('TicketChip', () => {
     render(
       <OpenExternal.Provider value={openExternal}>
         <div onClick={outer}>
-          <TicketChip tickets={[ticket('TOOL-9', 'started', { description: 'Board host filter beside the search bar' })]} />
+          <TicketChip tickets={[ticket('DEMO-4009', 'started', { description: 'Board host filter beside the search bar' })]} />
         </div>
       </OpenExternal.Provider>,
     )
-    const chip = screen.getByRole('button', { name: 'Linear ticket TOOL-9, In Progress' })
+    const chip = screen.getByRole('button', { name: 'Linear ticket DEMO-4009, In Progress' })
     expect(chip).not.toHaveAttribute('aria-haspopup')
     fireEvent.mouseEnter(chip.parentElement!)
     act(() => vi.advanceTimersByTime(300))
     const row = within(screen.getByRole('tooltip')).getByRole('listitem')
-    expect(row).toHaveTextContent('TOOL-9')
+    expect(row).toHaveTextContent('DEMO-4009')
     expect(row).toHaveTextContent('In Progress')
     expect(row).toHaveTextContent('Board host filter beside the search bar')
-    expect(chip).toHaveAccessibleDescription('TOOL-9 title. Opens in Linear')
+    expect(chip).toHaveAccessibleDescription('DEMO-4009 title. Opens in Linear')
     fireEvent.click(chip)
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://linear.app/sectionai/issue/TOOL-9/slug')
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://linear.app/example-workspace/issue/DEMO-4009/slug')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(outer).not.toHaveBeenCalled()
   })
@@ -147,13 +147,13 @@ describe('TicketChip', () => {
     const openExternal = vi.fn()
     render(
       <OpenExternal.Provider value={openExternal}>
-        <TicketChip tickets={[ticket('INT-9', 'backlog', { url: null })]} />
+        <TicketChip tickets={[ticket('SAMPLE-5009', 'backlog', { url: null })]} />
       </OpenExternal.Provider>,
     )
-    const chip = screen.getByRole('button', { name: 'Linear ticket INT-9, Backlog' })
+    const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-5009, Backlog' })
     expect(chip).toHaveAttribute('aria-disabled', 'true')
     expect(chip).not.toBeDisabled()
-    expect(chip).toHaveAccessibleDescription('INT-9 title')
+    expect(chip).toHaveAccessibleDescription('SAMPLE-5009 title')
     fireEvent.click(chip)
     expect(openExternal).not.toHaveBeenCalled()
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
@@ -166,7 +166,7 @@ describe('TicketChip', () => {
       // A click on the chip is its own: it never reaches a card or row around it.
       <OpenExternal.Provider value={openExternal}>
         <div onClick={outer}>
-          <TicketChip tickets={[ticket('INT-1', 'started'), ticket('INT-2', 'backlog')]} />
+          <TicketChip tickets={[ticket('SAMPLE-5001', 'started'), ticket('SAMPLE-5002', 'backlog')]} />
         </div>
       </OpenExternal.Provider>,
     )
@@ -176,30 +176,30 @@ describe('TicketChip', () => {
     expect(chip).toHaveAttribute('aria-expanded', 'true')
     const items = within(screen.getByRole('menu', { name: 'Linear tickets' })).getAllByRole('menuitem')
     // Named by id, state and title; each row shows what the hover list shows (id, state, description), read too.
-    expect(items.map((i) => i.getAttribute('aria-label'))).toEqual(['INT-1 · In Progress · INT-1 title', 'INT-2 · Backlog · INT-2 title'])
-    expect(items.map((i) => i.textContent)).toEqual(['INT-1In ProgressINT-1 description', 'INT-2BacklogINT-2 description'])
-    expect(items[0]).toHaveAccessibleDescription('INT-1 description')
+    expect(items.map((i) => i.getAttribute('aria-label'))).toEqual(['SAMPLE-5001 · In Progress · SAMPLE-5001 title', 'SAMPLE-5002 · Backlog · SAMPLE-5002 title'])
+    expect(items.map((i) => i.textContent)).toEqual(['SAMPLE-5001In ProgressSAMPLE-5001 description', 'SAMPLE-5002BacklogSAMPLE-5002 description'])
+    expect(items[0]).toHaveAccessibleDescription('SAMPLE-5001 description')
     // Shown on the row, so no hover tooltip repeats it.
     fireEvent.mouseEnter(items[0]!)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     fireEvent.click(items[1]!)
-    expect(openExternal).toHaveBeenCalledWith('https://linear.app/sectionai/issue/INT-2/slug')
+    expect(openExternal).toHaveBeenCalledWith('https://linear.app/example-workspace/issue/SAMPLE-5002/slug')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(outer).not.toHaveBeenCalled()
   })
 
   it('a menu open on several tickets is gone when the list shrinks to one, and the hover list shows again', () => {
     vi.useFakeTimers()
-    const { rerender } = render(<TicketChip tickets={[ticket('INT-1', 'started'), ticket('INT-2', 'backlog')]} />)
+    const { rerender } = render(<TicketChip tickets={[ticket('SAMPLE-5001', 'started'), ticket('SAMPLE-5002', 'backlog')]} />)
     fireEvent.click(screen.getByRole('button', { name: '2 Linear tickets, 0 done' }))
     expect(screen.getByRole('menu', { name: 'Linear tickets' })).toBeInTheDocument()
-    rerender(<TicketChip tickets={[ticket('INT-1', 'started')]} />)
+    rerender(<TicketChip tickets={[ticket('SAMPLE-5001', 'started')]} />)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
-    const chip = screen.getByRole('button', { name: 'Linear ticket INT-1, In Progress' })
+    const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-5001, In Progress' })
     expect(chip).not.toHaveAttribute('aria-expanded')
     fireEvent.mouseEnter(chip.parentElement!)
     act(() => vi.advanceTimersByTime(300))
-    expect(screen.getByRole('tooltip')).toHaveTextContent('INT-1 description')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('SAMPLE-5001 description')
   })
 
   it('no tickets renders nothing', () => {

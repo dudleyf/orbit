@@ -10,100 +10,69 @@
   gap: var(--gap-lg);
 }
 
-.spinning {
-  animation: spin 1.2s linear infinite;
+/* Home columns wrap as the window narrows. An open draft takes a row of its own. */
+.columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--padding-2xl);
+  align-items: flex-start;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinning {
-    animation: none;
-  }
-}
-
-/* Sections: the board's column head over the rows, no fills (as Tasks' are). */
 .section {
-  display: flex;
-  flex-direction: column;
+  composes: column from '../board/Board.module.css';
+  flex: 1 1 324px;
+  overflow-wrap: anywhere;
 }
 
-.quietIcon {
-  color: var(--fg-tertiary);
+.columnHead {
+  min-height: var(--size-height-standard-sm);
+  flex-wrap: wrap;
 }
 
-.rows,
-.runs {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.rows {
+  composes: cards from '../board/Board.module.css';
 }
 
-/* A row, divided from the next by the faintest rule, as a Tasks row is. */
+/* Keep Home's band, softened for title contrast in Solarized and One Dark Pro. */
+.card {
+  composes: card fresh from '../board/Board.module.css';
+  --card-status: color-mix(in srgb, var(--agent-color) 66%, transparent);
+}
+
 .row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--padding-xs);
-  padding: var(--padding-xs) 0;
-  border-bottom: var(--border-width-thin) solid var(--border-disabled);
+  composes: card;
+  --agent-color: var(--status-ready);
+  font-size: var(--type-body-sm-size);
+  color: var(--fg-secondary);
 }
 
-/* Every line on the page shares these columns, so they line up across sections: the name, the schedule, On or Paused,
-   the last run, the next run (or how fresh), and the row's action. */
-.line {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 124px 52px 156px 168px var(--size-height-standard-xs);
-  align-items: center;
-  column-gap: var(--gap-lg);
-  min-height: 32px;
-  min-width: 0;
+.rows .row {
+  gap: var(--padding-sm);
 }
 
-/* The name cell: the fold chevron (or its empty place), the brand mark, then the name. */
+.row[data-state='scheduled'] {
+  --agent-color: var(--status-recent);
+}
+
+.row[data-state='running'] {
+  --agent-color: var(--status-working);
+}
+
+.row[data-state='needs-you'] {
+  --agent-color: var(--status-needs-you);
+}
+
+.row[data-state='failed'] {
+  --agent-color: var(--fg-system-destructive);
+}
+
 .toggle {
-  display: grid;
-  grid-template-columns: 14px 14px minmax(0, 1fr);
-  align-items: center;
-  column-gap: var(--gap-md);
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  color: inherit;
-  text-align: left;
-  font: inherit;
-}
-
-/* A running job's name takes the schedule's and switch's columns too: it has neither. */
-.wide {
-  grid-column: span 3;
-}
-
-button.toggle {
-  cursor: pointer;
-}
-
-button.toggle:hover .clip {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.toggle:focus-visible,
-.session:focus-visible {
-  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
-  outline-offset: var(--border-width-thick);
-  border-radius: var(--border-radius-2xs);
+  composes: open bandOpen from '../board/Board.module.css';
 }
 
 .chevron,
 .chevronOpen {
-  color: var(--fg-tertiary);
+  color: var(--fg-secondary);
   transition: transform 120ms ease;
 }
 
@@ -118,84 +87,62 @@ button.toggle:hover .clip {
   }
 }
 
-/* The brand mark takes the text's tertiary color, as a card's host mark does. */
 .mark {
   display: inline-flex;
+  margin-left: auto;
+}
+
+.details {
+  composes: foot from '../board/Board.module.css';
+  column-gap: var(--padding-md);
+}
+
+.details > :nth-child(2) {
+  margin-left: auto;
+}
+
+.on {
+  color: var(--status-recent);
+}
+
+.paused {
   color: var(--fg-tertiary);
 }
 
-.cell {
-  min-width: 0;
-}
-
-.clip {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A result: its mark (or the Needs you chip) and its words. */
 .result {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--gap-md);
-  min-width: 0;
-}
-
-.action {
-  display: inline-flex;
-  justify-self: end;
-}
-
-/* A running job's name, then "in" and its session, which goes to it. */
-.jobName {
-  display: flex;
-  align-items: baseline;
-  gap: var(--gap-md);
-  min-width: 0;
-}
-
-.jobLabel {
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .session {
-  padding: 0;
-  border: none;
-  background: none;
-  color: inherit;
+  composes: open titleLine from '../board/Board.module.css';
+}
+
+.row .session {
+  display: block;
+  align-self: flex-start;
   font: inherit;
-  cursor: pointer;
+  color: var(--fg-accent-blue);
 }
 
 .session:hover {
-  color: var(--fg-secondary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-/* A row's runs, unfolded under it: each run's time under the name, past the chevron and the mark. */
 .runs {
-  padding-bottom: var(--padding-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.runs .line {
-  min-height: 28px;
-}
-
-.runTime {
-  padding-left: calc(28px + 2 * var(--gap-md));
-}
-
-.problem {
-  padding: var(--padding-md) 0;
-}
-
-.rowError {
-  padding-left: calc(28px + 2 * var(--gap-md));
+.run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto var(--size-height-standard-xs);
+  align-items: center;
+  gap: var(--gap-lg);
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  padding: var(--padding-xs) 0;
+  min-height: var(--size-height-standard-sm);
 }

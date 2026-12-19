@@ -10,19 +10,28 @@ struct WriteTarget: Equatable {
     let folder: String?
     let command: String?
     let generation: String?
+    let turnGeneration: String?
+    let promptGeneration: String?
+    let answers: [MobileChoice]?
 
-    init(_ page: ResultPage) {
+    init(_ page: ResultPage) { self.init(page, answers: nil) }
+
+    init(_ page: ResultPage, answers: [MobileChoice]?) {
         session = page.session
         title = page.title
         folder = page.folder
         command = page.command
         generation = page.generation
+        turnGeneration = page.controls?.generation
+        promptGeneration = page.prompt?.generation
+        self.answers = answers
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         // Swift String equality can equate different Unicode spellings of a command or path.
         let fields = [(lhs.session, rhs.session), (lhs.title, rhs.title), (lhs.folder, rhs.folder),
-                      (lhs.command, rhs.command), (lhs.generation, rhs.generation)]
+                      (lhs.command, rhs.command), (lhs.generation, rhs.generation),
+                      (lhs.turnGeneration, rhs.turnGeneration), (lhs.promptGeneration, rhs.promptGeneration)]
         return fields.allSatisfy { left, right in
             guard let left, let right else { return left == nil && right == nil }
             return left.utf8.elementsEqual(right.utf8)
@@ -34,7 +43,7 @@ struct PendingWrite {
     let request: Request
     let target: WriteTarget
 
-    var isDecision: Bool { request.action == "allow" || request.action == "deny" }
+    var isDecision: Bool { ["allow", "deny", "allowOnce", "denyRequest", "answer"].contains(request.action) }
 
     var retryLabel: String {
         switch request.action {
@@ -46,13 +55,25 @@ struct PendingWrite {
 
     func matches(_ page: ResultPage, mode: SessionMode) -> Bool {
         guard pins(page) else { return false }
+        if request.isControl {
+            guard mode == .home, target == WriteTarget(page) else { return false }
+            switch request.action {
+            case "queue": return page.controls?.queue == true
+            case "steer": return page.controls?.steer == true
+            case "stop": return page.controls?.stop == true
+            case "allowOnce": return page.prompt?.allow == true
+            case "denyRequest": return page.prompt?.deny == true
+            case "answer": return page.prompt?.kind == "question"
+            default: return false
+            }
+        }
         if isDecision { return page.command != nil && (mode == .pilot || page.generation != nil) }
-        return page.command == nil && (mode == .pilot || page.blocked == nil) &&
+        return page.command == nil && page.prompt == nil && page.controls == nil && (mode == .pilot || page.blocked == nil) &&
             (request.images == nil || page.attachments == true)
     }
 
     func pins(_ page: ResultPage) -> Bool {
-        if isDecision { return target == WriteTarget(page) }
+        if isDecision && !request.isControl { return target == WriteTarget(page) }
         guard let session = target.session, let current = page.session else { return false }
         return session.utf8.elementsEqual(current.utf8)
     }
@@ -63,11 +84,13 @@ struct PendingWrite {
         var composer = MobileDraft()
         var notice = ""
         var pending: PendingWrite?
+        var queued: PendingWrite?
         var replyOutcomeUnknown = false
         var decided: WriteTarget?
         var refreshNeeded = false
     }
 
+    var macTheme: MobileTheme?
     var page: ResultPage?
     var thread = ThreadState()
     var draft: String {
@@ -99,6 +122,10 @@ struct PendingWrite {
 
     func applyReceipt(_ status: String, mode: SessionMode) {
         guard let pending else { return }
+        if pending.request.isControl {
+            applyControlReceipt(status, write: pending)
+            return
+        }
         switch status {
         case "missing" where !pending.isDecision && !thread.replyOutcomeUnknown:
             self.pending = nil
@@ -116,6 +143,61 @@ struct PendingWrite {
         default:
             break
         }
+    }
+
+    func applyControlReceipt(_ status: String, write: PendingWrite) {
+        switch status {
+        case "missing", "unknown", "conflict":
+            thread.replyOutcomeUnknown = true
+            notice = "Check the previous request on your Mac before trying again."
+            return
+        case "accepted":
+            if let text = write.request.text, draft.utf8.elementsEqual(text.utf8) { clearDraft() }
+            notice = "Message delivered."
+        case "answered":
+            decided = write.target
+            notice = ""
+        case "stopRequested":
+            notice = "Stop requested."
+        case "queued", "sending":
+            clearDraft()
+            thread.queued = write
+            notice = "Follow-up queued."
+        case "dropped":
+            notice = "The queued follow-up was dropped. Your draft is ready to edit."
+        case "invalid", "denied":
+            notice = "The Mac rejected this request."
+        case "stale", "unavailable":
+            notice = "The session changed. Review the current request."
+        case "busy":
+            notice = "The Mac is busy. Check the session before trying again."
+        default:
+            notice = "No confirmation. The request’s outcome is unknown."
+            return
+        }
+        pending = nil
+        thread.replyOutcomeUnknown = false
+    }
+
+    func applyQueueReceipt(_ status: String) {
+        guard let queued = thread.queued else { return }
+        switch status {
+        case "accepted":
+            notice = "Follow-up delivered."
+        case "dropped":
+            if !composer.hasContent, let text = queued.request.text { draft = text }
+            notice = "The queued follow-up was dropped."
+        case "queued", "sending":
+            return
+        default:
+            if pending == nil {
+                pending = queued
+                thread.replyOutcomeUnknown = true
+            }
+            notice = "Check the queued follow-up on your Mac before sending again."
+            if pending?.request.id != queued.request.id { return }
+        }
+        thread.queued = nil
     }
 
     func refresh(using phone: Phone, mode: SessionMode,
@@ -147,55 +229,47 @@ struct PendingWrite {
         }
         if decided != WriteTarget(result) { decided = nil }
         refreshNeeded = false
+        macTheme = result.theme
         page = result
     }
 }
 
 struct Conversation: View {
-    private enum ScrollPoint: Hashable {
-        case approval
-        case latest
-    }
-
-    private enum ScrollFocus: Equatable {
-        case approval(WriteTarget)
-        #if os(iOS)
-        case transcript(count: Int, last: Data?)
-        #else
-        case latest(session: String?, messageCount: Int, last: String?)
-        #endif
-    }
-
+    @Environment(\.orbitTheme) private var theme
     @Bindable var session: Session
     let mode: SessionMode
     let checking: Bool
     let submit: @MainActor (String, WriteTarget?) -> Void
+    @State private var confirmStop = false
+    @State private var stopTarget: WriteTarget?
 
     #if os(iOS)
     @FocusState private var composing: Bool
-    @State private var nearLatest = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var playback = MobilePlayback(source: OnDevicePlayback())
 
-    private enum TranscriptSpace: Hashable { case scroll }
-
-    private struct LatestEdge: PreferenceKey {
-        static let defaultValue: CGFloat? = nil
-
-        static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-            value = nextValue() ?? value
-        }
+    private var playbackAllowed: Bool {
+        // The focused composer also exposes Apple's keyboard dictation.
+        session.page != nil && scenePhase == .active && isEnabled && !confirmStop &&
+            !voiceOver && !composing && !session.composer.isDictating
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if let page = session.page {
                 let target = WriteTarget(page)
-                header(page)
+                HStack(spacing: 0) {
+                    header(page)
+                    PlaybackControls(playback: playback, allowed: playbackAllowed)
+                }
                 Divider()
                 transcript(page, target: target)
-                    .id([page.session, page.folder].map { $0.map { Data($0.utf8) } })
+                    .id(page.session.map { Data($0.utf8) })
                 dock(page, target: target)
+                    .disabled(confirmStop)
                     .layoutPriority(1)
             } else {
                 ProgressView("Opening session…")
@@ -203,9 +277,18 @@ struct Conversation: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { canvas.ignoresSafeArea(.container, edges: .bottom) }
-        .tint(accent)
-        .preferredColorScheme(.dark)
+        .foregroundStyle(theme.primary)
+        .background { theme.canvas.ignoresSafeArea(.container, edges: .bottom) }
+        .environment(\.mobilePlayback, playback)
+        .onDisappear { playback.stop() }
+        .onChange(of: session.page?.session.map { Data($0.utf8) }) { _, _ in playback.stop() }
+        .onChange(of: playbackAllowed) { _, allowed in if !allowed { playback.stop() } }
+        .alert("Stop this turn?", isPresented: $confirmStop, presenting: stopTarget) { target in
+            Button("Stop turn", role: .destructive) { submit("stop", target) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Orbit will ask the Mac to stop this session’s current work. Waiting follow-ups may be dropped.")
+        }
     }
 
     private func header(_ page: ResultPage) -> some View {
@@ -217,12 +300,12 @@ struct Conversation: View {
             if mode == .pilot {
                 Text("Pilot · Simulated agent · No commands run")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
             }
             if let folder = page.folder, !folder.isEmpty {
                 Text(verbatim: folder)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
@@ -233,136 +316,71 @@ struct Conversation: View {
         .padding(.vertical, 10)
     }
 
-    private func transcript(_ page: ResultPage, target: WriteTarget) -> some View {
-        let messages = page.messages ?? []
-        let focus: ScrollFocus = page.command == nil
-            ? .transcript(count: messages.count, last: (page.lastMessage ?? messages.last).map { Data($0.utf8) })
-            : .approval(target)
+    private struct TranscriptRow: Equatable {
+        let message: String
+        let detail: MessageDetail?
+        let isUser: Bool
+    }
 
-        return GeometryReader { viewport in
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if let command = page.command {
-                            approval(command, page: page, target: target)
-                                .padding(16)
-                                .background(surface, in: RoundedRectangle(cornerRadius: 16))
-                                .padding(.bottom, 20)
-                                .id(ScrollPoint.approval)
-                            if !messages.isEmpty {
-                                Text("Conversation history")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .padding(.bottom, 16)
-                            }
-                        } else if messages.isEmpty {
-                            emptyTranscript
-                                .frame(minHeight: max(0, viewport.size.height - 32))
-                        }
-                        LazyVStack(alignment: .leading, spacing: 22) {
-                            ForEach(Array(messages.enumerated()), id: \.offset) { index, message in
-                                let isUser = mode.isLive
-                                    ? page.roles?[index] == "user" : index.isMultiple(of: 2)
-                                messageRow(message, detail: page.detail(at: index), isUser: isUser)
-                            }
-                        }
-                        Color.clear.frame(height: 1)
-                            .padding(.top, messages.isEmpty ? 0 : 16)
-                            .id(ScrollPoint.latest)
-                            .background {
-                                GeometryReader { edge in
-                                    Color.clear.preference(
-                                        key: LatestEdge.self,
-                                        value: edge.frame(in: .named(TranscriptSpace.scroll)).maxY
-                                    )
-                                }
-                            }
-                            .accessibilityHidden(true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
+    private func transcript(_ page: ResultPage, target: WriteTarget) -> some View {
+        let rows = (page.messages ?? []).enumerated().map { index, message in
+            let isUser = mode.isLive ? page.roles?[index] == "user" : index.isMultiple(of: 2)
+            return TranscriptRow(message: message, detail: page.detail(at: index), isUser: isUser)
+        }
+        let revision = (page.lastMessage ?? page.messages?.last).map { Data($0.utf8) }
+        let thread = page.session.map { Data($0.utf8) }
+        return PhoneTranscript(incoming: TranscriptHistory(rows: rows, revision: revision),
+                               approval: page.command == nil && page.prompt == nil ? nil : target) { emptyHeight, visibleRows in
+            if page.command != nil || page.prompt != nil {
+                currentRequest(page, target: target)
+                    .padding(16)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.bottom, 20)
+                if !visibleRows.isEmpty {
+                    Text("Conversation history")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(theme.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 16)
                 }
-                .coordinateSpace(name: TranscriptSpace.scroll)
-                .scrollDismissesKeyboard(.interactively)
-                .onPreferenceChange(LatestEdge.self) { edge in
-                    guard let edge else { return }
-                    nearLatest = edge <= viewport.size.height + 56
-                }
-                .onAppear {
-                    nearLatest = true
-                    reveal(focus, with: scroll)
-                }
-                .onChange(of: focus) { previous, current in
-                    switch (previous, current) {
-                    case (_, .approval), (.approval, .transcript):
-                        reveal(current, with: scroll)
-                    case (.transcript, .transcript):
-                        if nearLatest { reveal(current, with: scroll) }
-                    }
-                }
-                .onChange(of: viewport.size.height) { _, _ in
-                    if nearLatest, page.command == nil {
-                        scroll.scrollTo(ScrollPoint.latest, anchor: .bottom)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if page.command == nil, !nearLatest, !messages.isEmpty {
-                        Button {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                                scroll.scrollTo(ScrollPoint.latest, anchor: .bottom)
-                            }
-                        } label: {
-                            Label("Latest", systemImage: "arrow.down")
-                                .font(.footnote.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background { Capsule().fill(canvas).overlay { Capsule().fill(surface) } }
-                                .overlay { Capsule().strokeBorder(.white.opacity(0.14)) }
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(accent)
-                        .accessibilityLabel("Jump to latest message")
-                        .padding([.trailing, .bottom], 12)
-                    }
+            } else if visibleRows.isEmpty {
+                emptyTranscript(page).frame(minHeight: emptyHeight)
+            }
+            // A mobile page is bounded. Measure every row so the bottom target is
+            // placed after even a very tall first message or Markdown block.
+            VStack(alignment: .leading, spacing: 22) {
+                ForEach(Array(visibleRows.enumerated()), id: \.offset) { index, row in
+                    messageRow(row.message, detail: row.detail, isUser: row.isUser, index: index, thread: thread)
                 }
             }
         }
     }
 
-    private func reveal(_ focus: ScrollFocus, with scroll: ScrollViewProxy) {
-        switch focus {
-        case .approval:
-            scroll.scrollTo(ScrollPoint.approval, anchor: .top)
-        case .transcript:
-            scroll.scrollTo(ScrollPoint.latest, anchor: .bottom)
-        }
-    }
-
-    private var emptyTranscript: some View {
-        VStack(spacing: 6) {
-            Text("No messages yet")
+    private func emptyTranscript(_ page: ResultPage) -> some View {
+        let waitingForMac = mode.isLive && page.blocked == "Waiting for the Mac to finish."
+        return VStack(spacing: 6) {
+            Text(waitingForMac ? "Waiting for messages from the Mac…" : "No messages yet")
                 .font(.headline)
-            if !session.busy, !session.refreshNeeded, session.pending == nil,
-               !(mode.isLive && session.page?.blocked != nil) {
+            if !session.busy, !session.refreshNeeded, session.pending == nil, page.controls == nil,
+               !(mode.isLive && page.blocked != nil) {
                 Text("Send a message to start the conversation.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
             }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder private func messageRow(_ message: String, detail: MessageDetail?, isUser: Bool) -> some View {
+    @ViewBuilder private func messageRow(_ message: String, detail: MessageDetail?, isUser: Bool,
+                                         index: Int, thread: Data?) -> some View {
         if isUser {
             HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 36)
                 TranscriptContent(message: message, detail: detail)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 17))
+                    .background(theme.tinted(theme.accent), in: RoundedRectangle(cornerRadius: 17))
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("You")
             }
@@ -371,9 +389,17 @@ struct Conversation: View {
                 HStack {
                     Text("Assistant")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.secondary)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
+                    if let text = PlaybackText.reply(message, markdown: detail?.markdown) {
+                        PlaybackButton(label: "Play assistant reply", icon: "play.fill", id: "transcript.voice.play.\(index)") {
+                            guard thread == session.page?.session.map({ Data($0.utf8) }) else { return }
+                            playback.play(text, allowed: playbackAllowed && !UIAccessibility.isVoiceOverRunning)
+                        }
+                        .disabled(!playbackAllowed)
+                        .accessibilityHint(voiceOver ? Text("VoiceOver can read the reply.") : Text(""))
+                    }
                     CopyMessageButton(message: message)
                         .id(Data(message.utf8))
                 }
@@ -385,6 +411,7 @@ struct Conversation: View {
     }
 
     private struct CopyMessageButton: View {
+        @Environment(\.orbitTheme) private var theme
         let message: String
         @State private var copyEvent: UUID?
 
@@ -396,7 +423,7 @@ struct Conversation: View {
             } label: {
                 Image(systemName: copyEvent == nil ? "doc.on.doc" : "checkmark")
                     .font(.subheadline.weight(copyEvent == nil ? .regular : .semibold))
-                    .foregroundStyle(copyEvent == nil ? .secondary : accent)
+                    .foregroundStyle(copyEvent == nil ? theme.secondary : theme.accent)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -412,7 +439,7 @@ struct Conversation: View {
     }
 
     private func dock(_ page: ResultPage, target: WriteTarget) -> some View {
-        let showsComposer = page.command == nil && !session.refreshNeeded && session.pending == nil
+        let showsComposer = page.command == nil && page.prompt == nil && !session.refreshNeeded && session.pending == nil
 
         return VStack(alignment: .leading, spacing: 8) {
             if session.busy {
@@ -422,34 +449,66 @@ struct Conversation: View {
             if !session.notice.isEmpty {
                 Text(verbatim: session.notice)
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .textSelection(.enabled)
             }
-            if let blocked = page.blocked, mode.isLive {
+            if let blocked = page.blocked, mode.isLive, page.prompt == nil,
+               page.controls == nil || blocked != "Waiting for the Mac to finish." {
                 Text(verbatim: blocked.isEmpty ? "The Mac is blocking new messages." : blocked)
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .textSelection(.enabled)
+            }
+            if let controls = page.controls {
+                let flow = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    : AnyLayout(HStackLayout(spacing: 16))
+                flow {
+                    Label(controls.queued ? "Follow-up queued" : "Working",
+                          systemImage: controls.queued ? "clock" : "waveform")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(theme.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if showsComposer && controls.steer && session.composer.hasContent {
+                        dockAction("Send now") { submit("steer", target) }
+                            .disabled(!session.composer.canSend || !session.composer.items.isEmpty)
+                            .accessibilityHint("Sends your message into the current turn instead of queuing it.")
+                    }
+                    if controls.stop {
+                        Button {
+                            stopTarget = target
+                            confirmStop = true
+                        } label: {
+                            Label("Stop", systemImage: "stop.circle")
+                                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        }
+                        .accessibilityLabel("Stop turn")
+                        .tint(.red)
+                        .disabled(controlsDisabled || session.pending != nil || session.refreshNeeded)
+                    }
+                }
             }
             if session.refreshNeeded {
                 if session.notice.isEmpty && !session.busy {
                     Text("Could not refresh the session.")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.warning)
                 }
                 dockAction("Refresh session") { submit("refresh", nil) }
-            } else if let pending = session.pending, !pending.isDecision {
+            } else if let pending = session.pending, !pending.isDecision || pending.request.isControl {
                 if session.notice.isEmpty && !session.busy {
                     Text("Waiting for confirmation from the Mac.")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.secondary)
                 }
                 if mode.isLive {
                     dockAction("Check delivery") { submit("check", nil) }
                 }
                 if session.thread.replyOutcomeUnknown {
-                    dockAction("I checked the Mac. Edit draft") { submit("edit", pending.target) }
-                } else if pending.matches(page, mode: mode) {
+                    dockAction(pending.request.isControl ? "I checked the Mac" : "I checked the Mac. Edit draft") {
+                        submit("edit", pending.target)
+                    }
+                } else if !pending.request.isControl && pending.matches(page, mode: mode) {
                     dockAction(pending.retryLabel) { submit("retry", pending.target) }
                 } else if pending.request.images != nil && page.attachments != true {
                     dockAction("Edit draft") { submit("edit", pending.target) }
@@ -475,18 +534,27 @@ struct Conversation: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(controlsDisabled ? .secondary : accent)
+        .foregroundStyle(controlsDisabled ? theme.secondary : theme.accent)
         .disabled(controlsDisabled)
     }
 
     private func composer(_ page: ResultPage, target: WriteTarget) -> some View {
-        let blocked = mode.isLive && page.blocked != nil
-        return MessageComposer(draft: session.composer,
-                               prompt: mode.isLive ? "Message the session" : "Message the test agent",
-                               sendLabel: "Send message", editing: $composing, locked: session.busy,
-                               supportsAttachments: page.attachments == true, sendAllowed: !controlsDisabled && !blocked) {
-            submit("reply", target)
-        }.id(ObjectIdentifier(session.composer))
+        let controls = page.controls
+        let blocked = mode.isLive && page.blocked != nil && controls == nil
+        return VStack(alignment: .leading, spacing: 4) {
+            if controls != nil && !session.composer.items.isEmpty {
+                Text("Remove attachments to send while the session is working.")
+                    .font(.footnote).foregroundStyle(theme.secondary)
+            }
+            MessageComposer(draft: session.composer,
+                            prompt: controls == nil ? (mode.isLive ? "Message the session" : "Message the test agent") : (controls?.queued == true ? "Draft a message" : "Queue a follow-up"),
+                            sendLabel: controls == nil ? "Send message" : "Queue follow-up",
+                            editing: $composing, locked: session.busy,
+                            supportsAttachments: controls == nil && page.attachments == true,
+                            sendAllowed: !controlsDisabled && !blocked && (controls?.queue ?? true)) {
+                submit(controls == nil ? "reply" : "queue", target)
+            }.id(ObjectIdentifier(session.composer))
+        }
     }
 
     private func approvalActions(_ target: WriteTarget) -> some View {
@@ -511,24 +579,34 @@ struct Conversation: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(highlighted ? canvas : (controlsDisabled ? .secondary : .primary))
-                .background(highlighted ? accent : surface, in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(highlighted ? theme.canvas : (controlsDisabled ? theme.secondary : theme.primary))
+                .background(highlighted ? theme.accent : theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
     #else
+    private enum ScrollPoint: Hashable {
+        case approval
+        case latest
+    }
+
+    private enum ScrollFocus: Equatable {
+        case approval(WriteTarget)
+        case latest(session: String?, messageCount: Int, last: String?)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label("Orbit Mobile", systemImage: "laptopcomputer")
+                Label("Orbit", systemImage: "laptopcomputer")
                 Spacer()
                 Text(session.route).foregroundStyle(.mint)
             }.font(.callout)
             if let page = session.page {
                 let target = WriteTarget(page)
-                let focus: ScrollFocus = page.command == nil
+                let focus: ScrollFocus = page.command == nil && page.prompt == nil
                     ? .latest(session: page.session, messageCount: page.messages?.count ?? 0, last: page.lastMessage ?? page.messages?.last)
                     : .approval(target)
                 VStack(alignment: .leading, spacing: 4) {
@@ -545,14 +623,15 @@ struct Conversation: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            if let command = page.command {
-                                approval(command, page: page, target: target).id(ScrollPoint.approval)
+                            if page.command != nil || page.prompt != nil {
+                                currentRequest(page, target: target).id(ScrollPoint.approval)
                             }
-                            if let blocked = page.blocked, mode.isLive {
+                            if let blocked = page.blocked, mode.isLive, page.prompt == nil,
+                               page.controls == nil || blocked != "Waiting for the Mac to finish." {
                                 Text(verbatim: blocked.isEmpty ? "The Mac is blocking new messages." : blocked)
                                     .foregroundStyle(.orange)
                             }
-                            if page.command != nil && page.messages?.isEmpty == false {
+                            if (page.command != nil || page.prompt != nil) && page.messages?.isEmpty == false {
                                 Divider()
                                 Text("Conversation history").font(.caption).foregroundStyle(.secondary)
                                     .accessibilityAddTraits(.isHeader)
@@ -572,33 +651,46 @@ struct Conversation: View {
                 }
                 if session.busy { ProgressView("Working…") }
                 if !session.notice.isEmpty { Text(verbatim: session.notice).foregroundStyle(.orange) }
+                if page.controls?.stop == true {
+                    Button("Stop turn") {
+                        stopTarget = target
+                        confirmStop = true
+                    }.disabled(controlsDisabled || session.pending != nil || session.refreshNeeded)
+                }
                 if session.refreshNeeded {
                     if session.notice.isEmpty && !session.busy {
                         Text("Could not refresh the session.").foregroundStyle(.orange)
                     }
                     Button("Refresh session") { submit("refresh", nil) }.disabled(controlsDisabled)
                 } else if let pending = session.pending {
-                    if !pending.isDecision {
+                    if !pending.isDecision || pending.request.isControl {
                         if mode.isLive {
                             Button("Check delivery") { submit("check", nil) }.disabled(controlsDisabled)
                         }
                         if session.thread.replyOutcomeUnknown {
-                            Button("I checked the Mac. Edit draft") { submit("edit", pending.target) }.disabled(controlsDisabled)
-                        } else if pending.matches(page, mode: mode) {
+                            Button(pending.request.isControl ? "I checked the Mac" : "I checked the Mac. Edit draft") {
+                                submit("edit", pending.target)
+                            }.disabled(controlsDisabled)
+                        } else if !pending.request.isControl && pending.matches(page, mode: mode) {
                             Button(pending.retryLabel) { submit("retry", pending.target) }.disabled(controlsDisabled)
                         }
                     }
-                } else if page.command == nil {
+                } else if page.command == nil && page.prompt == nil {
                     HStack {
                         TextField(mode.isLive ? "Message the session" : "Message the test agent",
                                   text: $session.draft, axis: .vertical)
                             .lineLimit(1...4).textFieldStyle(.roundedBorder)
                             .disabled(session.busy)
-                        Button { submit("reply", target) } label: {
+                        if page.controls?.steer == true {
+                            Button("Send into this turn") { submit("steer", target) }
+                                .disabled(controlsDisabled || !session.composer.canSend)
+                        }
+                        Button { submit(page.controls == nil ? "reply" : "queue", target) } label: {
                             Image(systemName: "arrow.up.circle.fill").font(.title)
                         }.buttonStyle(.plain).foregroundStyle(.cyan)
-                            .accessibilityLabel("Send message")
-                            .disabled(controlsDisabled || (mode.isLive && page.blocked != nil) ||
+                            .accessibilityLabel(page.controls == nil ? "Send message" : "Queue follow-up")
+                            .disabled(controlsDisabled || (mode.isLive && page.blocked != nil && page.controls == nil) ||
+                                      page.controls?.queue == false ||
                                       session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -607,6 +699,12 @@ struct Conversation: View {
         .padding(22)
         .background(Color(white: 0.07))
         .preferredColorScheme(.dark)
+        .alert("Stop this turn?", isPresented: $confirmStop, presenting: stopTarget) { target in
+            Button("Stop turn", role: .destructive) { submit("stop", target) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Orbit will ask the Mac to stop this session’s current work. Waiting follow-ups may be dropped.")
+        }
     }
 
     private func messages(_ page: ResultPage) -> some View {
@@ -624,20 +722,54 @@ struct Conversation: View {
 
     private var controlsDisabled: Bool { session.busy || checking }
 
+    @ViewBuilder private func currentRequest(_ page: ResultPage, target: WriteTarget) -> some View {
+        if let command = page.command {
+            approval(command, page: page, target: target)
+        } else if let prompt = page.prompt {
+            let available = !controlsDisabled && !session.refreshNeeded && session.pending == nil && session.decided != target
+            if prompt.kind == "approval" {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(prompt.title ?? "Current approval", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(theme.warning).accessibilityAddTraits(.isHeader)
+                    exactText(page.folder ?? "").foregroundStyle(theme.secondary)
+                    exactText(prompt.details ?? "").monospaced()
+                    ViewThatFits(in: .horizontal) {
+                        HStack { requestButtons(prompt, target: target) }
+                        VStack(alignment: .leading) { requestButtons(prompt, target: target) }
+                    }.disabled(!available)
+                }
+            } else if prompt.kind == "question", let questions = prompt.questions, !questions.isEmpty {
+                MobileQuestionForm(questions: questions, available: available) { answers in
+                    submit("answer", WriteTarget(page, answers: answers))
+                }.id(Data(prompt.generation.utf8))
+            }
+        }
+    }
+
+    @ViewBuilder private func requestButtons(_ prompt: MobilePrompt, target: WriteTarget) -> some View {
+        if prompt.deny == true {
+            Button("Deny") { submit("denyRequest", target) }.buttonStyle(.bordered).controlSize(.large)
+        }
+        if prompt.allow == true {
+            Button("Allow once") { submit("allowOnce", target) }.buttonStyle(.borderedProminent)
+                .controlSize(.large).tint(theme.accent)
+        }
+    }
+
     private func approval(_ command: String, page: ResultPage, target: WriteTarget) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Current approval", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            Label("Current approval", systemImage: "exclamationmark.triangle").foregroundStyle(theme.warning)
                 .accessibilityAddTraits(.isHeader)
             if mode.isLive {
-                Text("Target").font(.caption).foregroundStyle(.secondary)
+                Text("Target").font(.caption).foregroundStyle(theme.secondary)
                 exactText(page.title ?? "")
                 exactText(page.folder ?? "")
                 exactText(page.session ?? "").font(.caption)
-                Text("Command").font(.caption).foregroundStyle(.secondary)
+                Text("Command").font(.caption).foregroundStyle(theme.secondary)
             }
             exactText(command).monospaced()
             if session.decided == target {
-                Text("Waiting for the Mac to update this approval.").foregroundStyle(.secondary)
+                Text("Waiting for the Mac to update this approval.").foregroundStyle(theme.secondary)
             } else if !session.refreshNeeded {
                 if let pending = session.pending {
                     if pending.isDecision && pending.target == target {
@@ -665,5 +797,70 @@ struct Conversation: View {
     private func exactText(_ value: String) -> some View {
         Text(verbatim: value).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
+    }
+}
+
+private struct MobileQuestionForm: View {
+    @Environment(\.orbitTheme) private var theme
+    let questions: [MobilePrompt.Question]
+    let available: Bool
+    let submit: ([MobileChoice]) -> Void
+    @State private var answers: [MobileChoice]
+
+    init(questions: [MobilePrompt.Question], available: Bool, submit: @escaping ([MobileChoice]) -> Void) {
+        self.questions = questions
+        self.available = available
+        self.submit = submit
+        _answers = State(initialValue: Array(repeating: MobileChoice(), count: questions.count))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Question from the session", systemImage: "questionmark.bubble")
+                .foregroundStyle(theme.accent).accessibilityAddTraits(.isHeader)
+            ForEach(questions.indices, id: \.self) { index in
+                let question = questions[index]
+                VStack(alignment: .leading, spacing: 8) {
+                    if !question.header.isEmpty {
+                        Text(verbatim: question.header).font(.caption).foregroundStyle(theme.secondary)
+                    }
+                    Text(verbatim: question.text).font(.headline).accessibilityAddTraits(.isHeader)
+                    ForEach(question.options.indices, id: \.self) { option in
+                        let choice = question.options[option]
+                        let selected = answers[index].choices.contains(option)
+                        Button {
+                            if question.multiSelect {
+                                if selected { answers[index].choices.removeAll { $0 == option } }
+                                else { answers[index].choices.append(option) }
+                            } else {
+                                answers[index] = MobileChoice(choices: [option])
+                            }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(theme.accent).accessibilityHidden(true)
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: choice.label)
+                                    if !choice.description.isEmpty {
+                                        Text(verbatim: choice.description).font(.footnote).foregroundStyle(theme.secondary)
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                    if question.freeText {
+                        TextField(question.options.isEmpty ? "Your answer" : "Other answer", text: $answers[index].text, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: answers[index].text) { _, value in
+                                if !question.multiSelect && !value.isEmpty { answers[index].choices = [] }
+                            }
+                    }
+                }
+            }
+            Button("Send answers") { submit(answers) }
+                .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
+                .disabled(answers.contains { $0.text.utf16.count > 500 ||
+                    ($0.choices.isEmpty && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) })
+        }.disabled(!available)
     }
 }

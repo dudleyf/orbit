@@ -2,7 +2,7 @@ import { Text, VisuallyHidden } from '@orbit/design-system'
 import styles from './NavTabs.module.css'
 
 /**
- * A tab's title in a strip (the top strip, the pinned row, a card's sessions): cut to fit, in emphasis when `emphasis`.
+ * A tab's title in the top strip or the pins menu: cut to fit, in emphasis when `emphasis`.
  * Icon only, it is kept for the tab's accessible name but not shown.
  */
 export function TabTitle({ title, emphasis, iconOnly }: { title: string; emphasis: boolean; iconOnly: boolean }) {

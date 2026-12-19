@@ -200,7 +200,7 @@ describe('release history', () => {
   it("rewrites a commit's note, or leaves it out, by its SHA, in the history and the GitHub Release alike", async () => {
     await ship('Base')
     await git('tag', 'v0.1.0')
-    await ship('Wide mode: a button beside Terminal (TOOL-9)')
+    await ship('Wide mode: a button beside Terminal (DEMO-9)')
     const rewritten = await git('rev-parse', 'HEAD')
     await ship('Bump a dependency')
     const suppressed = await git('rev-parse', 'HEAD')
@@ -216,7 +216,7 @@ describe('release history', () => {
     // releaseEntries takes the rewrites to use, the repo's own file by default.
     const end = await git('rev-parse', 'HEAD')
     const entries = releaseEntries({ end, tag: 'v0.1.1', version: '0.1.1', released: null, rewrites: { [suppressed]: 'Dependencies are current.' }, cwd: repo })
-    expect(entries.at(-1)?.notes).toEqual(['Wide mode: a button beside Terminal (TOOL-9)', 'Dependencies are current.', 'Kept as written'])
+    expect(entries.at(-1)?.notes).toEqual(['Wide mode: a button beside Terminal (DEMO-9)', 'Dependencies are current.', 'Kept as written'])
   })
 
   it('fails when the commit does not exist, and with usage when an argument is missing', async () => {

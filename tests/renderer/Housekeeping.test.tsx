@@ -7,6 +7,7 @@ import { openSettingsSection } from './settingsPage'
 import { everyAgent } from '../../src/shared/agents'
 
 const ALL = everyAgent('installed')
+const OFF_NOTE = 'Suggested replies are off. New follow-ups in plain text stay in Recent. Question cards and approvals still show in Needs you.'
 
 /** The housekeeping select lives in the settings page's General section. */
 const trigger = async () => within(await openSettingsSection('General')).findByRole('button', { name: /^Housekeeping:/ })
@@ -30,21 +31,17 @@ describe('Housekeeping control', () => {
   it('shows Haiku when the setting is unset: housekeeping is on by default', async () => {
     render(<App bridge={createFixtureBridge({ settings: {} })} />)
     expect(await trigger()).toHaveAccessibleName('Housekeeping: Haiku')
-    expect(screen.queryByText(/plain text are not detected/)).not.toBeInTheDocument()
+    expect(screen.queryByText(OFF_NOTE)).not.toBeInTheDocument()
   })
 
-  it('Off says new plain-text questions are not detected; a model pick drops the note', async () => {
+  it('Off explains plain-text follow-ups; a model pick drops the note', async () => {
     const bridge = createFixtureBridge({ settings: { 'housekeeping.backend': 'off' } })
     render(<App bridge={bridge} />)
     const panel = await openSettingsSection('General')
-    expect(
-      within(panel).getByText(
-        'New questions asked in plain text are not detected, so those sessions stay in Recent. Question cards and approvals still show in Needs you.',
-      ),
-    ).toBeInTheDocument()
+    expect(within(panel).getByText(OFF_NOTE)).toBeInTheDocument()
     fireEvent.click(await trigger())
     fireEvent.click(screen.getByRole('option', { name: 'Haiku' }))
-    await waitFor(() => expect(within(panel).queryByText(/plain text are not detected/)).not.toBeInTheDocument())
+    await waitFor(() => expect(within(panel).queryByText(OFF_NOTE)).not.toBeInTheDocument())
   })
 
   it('shows the stored backend', async () => {

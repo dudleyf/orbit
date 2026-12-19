@@ -32,7 +32,6 @@ export function ChromeLine({ provider, settings, installed }: { provider: Chrome
             options={ON_OFF_OPTIONS}
             value={value}
             onValueChange={(next) => write(next, [[key, next]])}
-            size="xs"
             hierarchy="secondary"
           />
         )}

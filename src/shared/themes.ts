@@ -47,7 +47,7 @@ export interface ThemeFiles {
   errors: ThemeFileError[]
 }
 
-const ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const THEME_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 /**
  * Levels that own a fixed set of variables. A text theme colors only the thread viewer, so any other variable (an
@@ -59,7 +59,7 @@ const LEVEL_VARS: Partial<Record<ThemeLevel, ReadonlySet<string>>> = { text: TEX
 export function checkThemeDef(value: unknown): ThemeDef {
   if (!isRecord(value)) throw new Error('a theme is not an object')
   const { id, label, level, kind, data } = value
-  if (typeof id !== 'string' || !ID.test(id)) throw new Error(`id ${JSON.stringify(id)} is not lowercase letters, digits and dashes`)
+  if (typeof id !== 'string' || !THEME_ID.test(id)) throw new Error(`id ${JSON.stringify(id)} is not lowercase letters, digits and dashes`)
   if (typeof label !== 'string' || !label.trim()) throw new Error(`theme "${id}" has no label`)
   if (!isLevel(level)) throw new Error(`theme "${id}" has unknown level ${JSON.stringify(level)} (color, text or icon)`)
   if (kind !== undefined && kind !== 'light' && kind !== 'dark') throw new Error(`theme "${id}" kind must be light or dark`)
@@ -112,6 +112,7 @@ export function themeFileLevels(text: string): ThemeLevel[] {
 export interface WindowGround {
   kind: ThemeKind
   background: string
+  customTheme?: { id: string; colors: Record<string, number> }
 }
 export const WINDOW_GROUND_KEY = 'window.ground'
 /** The color theme a first run starts on: Orbit's own of the Mac's light or dark (ids of the built-in color themes). */
@@ -125,5 +126,35 @@ export const GROUND_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d.,\s%]+\))$/i
 export function checkWindowGround(value: unknown): WindowGround {
   if (!isRecord(value) || (value.kind !== 'light' && value.kind !== 'dark') || typeof value.background !== 'string' || !GROUND_COLOR.test(value.background))
     throw new Error('Invalid window ground')
-  return { kind: value.kind, background: value.background }
+  const ground: WindowGround = { kind: value.kind, background: value.background }
+  const custom = value.customTheme
+  if (isRecord(custom) && typeof custom.id === 'string' && THEME_ID.test(custom.id) && isRecord(custom.colors)) {
+    const colors: Record<string, number> = {}
+    for (const key of Object.keys(MOBILE_TOKENS)) {
+      const rgba = custom.colors[key]
+      if (typeof rgba !== 'number' || !Number.isInteger(rgba) || rgba < 0 || rgba > 0xffffffff) return ground
+      colors[key] = rgba
+    }
+    ground.customTheme = { id: custom.id, colors }
+  }
+  return ground
+}
+
+// Only these semantic colors cross to a phone. Built-ins are resolved at iPhone build
+// time, file themes by the renderer after CSS variables and color functions resolve.
+const MOBILE_TOKENS = {
+  canvas: '--bg-base', surface: '--bg-elevation-1', primary: '--fg-primary', secondary: '--fg-secondary',
+  accent: '--fg-accent-blue', warning: '--fg-system-warning', working: '--status-working',
+  needsYou: '--status-needs-you', recent: '--status-recent', ready: '--status-ready',
+  border: '--border-cards',
+}
+
+export function mobileColors(read: (name: string) => number[] | null): Record<string, number> | undefined {
+  const colors: Record<string, number> = {}
+  for (const [key, token] of Object.entries(MOBILE_TOKENS)) {
+    const bytes = read(token)
+    if (!bytes || bytes.length !== 4 || bytes.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return
+    colors[key] = bytes.reduce((value, byte) => value * 256 + byte, 0)
+  }
+  return colors
 }

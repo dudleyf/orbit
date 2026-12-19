@@ -1,8 +1,8 @@
 import { useEffect } from 'react'
 import { errorMessage } from '../../../shared/errors'
-import { APPEARANCE_KEY, type Appearance, GROUND_COLOR, GROUNDS, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
+import { APPEARANCE_KEY, type Appearance, GROUND_COLOR, GROUNDS, mobileColors, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
 import type { OrbitBridge } from '../../../shared/types'
-import { activeTheme, applyAppearance, chosenAppearance, colorBytes, registerFileThemes } from '.'
+import { activeTheme, applyAppearance, chosenAppearance, colorBytes, isBuiltIn, registerFileThemes } from '.'
 
 type Bridge = Pick<OrbitBridge, 'settings' | 'themes' | 'onChange'>
 
@@ -34,8 +34,20 @@ let lastGround = ''
  * native chrome follows it and the next launch's window opens on it.
  */
 function reportGround(bridge: Bridge): void {
-  const kind = activeTheme('color')?.kind ?? 'dark'
-  const ground = { kind, background: groundColor(getComputedStyle(document.body).backgroundColor, kind) }
+  const theme = activeTheme('color')
+  const kind = theme?.kind ?? 'dark'
+  const style = getComputedStyle(document.body)
+  const colors = theme && !isBuiltIn(theme) ? mobileColors(name => {
+    const value = style.getPropertyValue(name).trim()
+    if (!value) return null
+    // colorBytes treats fully transparent pixels as absent for window backgrounds.
+    // A file theme can deliberately make a border (or another token) transparent.
+    return colorBytes(value) ?? (globalThis.CSS?.supports?.('color', value) ? [0, 0, 0, 0] : null)
+  }) : undefined
+  const ground = {
+    kind, background: groundColor(style.backgroundColor, kind),
+    ...(theme && colors ? { customTheme: { id: theme.id, colors } } : {}),
+  }
   const key = JSON.stringify(ground)
   if (key === lastGround) return
   lastGround = key

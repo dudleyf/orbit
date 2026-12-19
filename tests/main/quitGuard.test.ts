@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { quitButton, quitChoiceAt, quitDialog, QuitGuard, type QuitChoice } from '../../src/main/quitGuard'
+import { quitButton, quitChoiceAt, quitDialog, restartDialog, QuitGuard, type QuitChoice } from '../../src/main/quitGuard'
 import { deferred } from '../deferred'
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
@@ -293,6 +293,15 @@ describe('QuitGuard', () => {
 })
 
 describe('quit dialog', () => {
+  it('requires an explicit click for a restart into the named update and defaults to cancellation', () => {
+    const options = restartDialog('1.2.4')
+    expect(options.message).toContain('1.2.4')
+    expect(options.detail).toContain('terminals')
+    expect(options.buttons).toEqual(['Cancel', 'Restart When Idle'])
+    expect(options.defaultId).toBe(0)
+    expect(options.cancelId).toBe(0)
+  })
+
   it('Enter picks quit when idle and Esc picks hide, so neither key stops a turn', () => {
     const d = quitDialog(2)
     expect(quitChoiceAt(d.defaultId!)).toBe('idle')
@@ -308,5 +317,45 @@ describe('quit dialog', () => {
     expect(quitDialog(1).message).toBe('1 background task is still running')
     expect(quitDialog(3).message).toBe('3 background tasks are still running')
     expect(quitDialog(3).detail).toBe('Quitting now stops them. Claude and Codex sessions keep running, except a turn in a Claude terminal.')
+  })
+})
+
+describe('connector idle quit', () => {
+  it('rechecks for work that began after confirmation and before the first idle check', async () => {
+    vi.useFakeTimers()
+    try {
+      const { guard, deps } = setup(0)
+      let busy = false
+      guard.restartWhenIdle(() => busy, vi.fn())
+      busy = true
+      await vi.advanceTimersByTimeAsync(0)
+      expect(deps.prepare).not.toHaveBeenCalled()
+      busy = false
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(deps.prepare).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['manual quit', 'system shutdown'] as const)('a %s supersedes a restart still waiting for idle', async (action) => {
+    vi.useFakeTimers()
+    try {
+      const { guard, deps } = setup(1)
+      const cancel = vi.fn()
+      guard.restartWhenIdle(() => false, cancel)
+      if (action === 'manual quit') {
+        expect(guard.holds()).toBe(true)
+        expect(deps.ask).toHaveBeenCalledWith(1)
+      } else {
+        guard.allow()
+        expect(deps.prepare).toHaveBeenCalledTimes(1)
+      }
+      expect(cancel).toHaveBeenCalledTimes(1)
+      await vi.runOnlyPendingTimersAsync()
+      expect(deps.quit).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

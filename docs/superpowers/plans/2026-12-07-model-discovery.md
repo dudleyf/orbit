@@ -78,7 +78,7 @@
 
 - [ ] **Step 4: Run** the two test files, then `pnpm typecheck` and the existing `tests/renderer/ModelPicker.test.tsx tests/renderer/Composer.test.tsx tests/shared`; expected PASS (existing tests unchanged in meaning).
 
-- [ ] **Step 5: Commit** `TOOL-309: live model catalog with families and shown rules`.
+- [ ] **Step 5: Commit** `feat: live model catalog with families and shown rules`.
 
 ---
 
@@ -121,7 +121,7 @@ Depends on Task 1. Runs in parallel with Task 3.
 
 - [ ] **Step 6: Live check** in a temp data root: `ORBIT_HOME=$(mktemp -d)` script that calls the three fetchers once against the real CLIs and prints ids and current flags; expected the lists above. Stop every process it started (`ps` check).
 
-- [ ] **Step 7: Commit** `TOOL-309: discover models from Claude Code, Codex and agy`.
+- [ ] **Step 7: Commit** `feat: discover models from Claude Code, Codex and agy`.
 
 ---
 
@@ -152,7 +152,7 @@ Depends on Task 1. Runs in parallel with Task 2 (uses the bridge types from Task
 
 - [ ] **Step 5: Look at it** with the fixture preview (vite + fixture bridge + Playwright on installed Chrome, per the renderer fixture preview workflow): screenshot Settings > Providers and the open picker with More expanded, light and dark. Compare spacing with the Show and Chrome lines beside it.
 
-- [ ] **Step 6: Commit** `TOOL-309: picker and Settings read the discovered models`.
+- [ ] **Step 6: Commit** `feat: picker and Settings read the discovered models`.
 
 ---
 
@@ -160,4 +160,3 @@ Depends on Task 1. Runs in parallel with Task 2 (uses the bridge types from Task
 
 - [ ] `pnpm typecheck && node --run test` green.
 - [ ] `ORBIT_HOME=$(mktemp -d) pnpm dev` (never the real root): after launch, Settings > Providers lists each provider's models from the real CLIs; the picker shows Opus 5.5, GPT-6.2 Sol, GPT-6.2 Astra on top, and Luna under More. Screenshot. Stop the dev server and check `ps`.
-- [ ] Update TOOL-309 with what shipped.

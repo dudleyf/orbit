@@ -66,6 +66,8 @@ export class AttachmentContentError extends Error {}
 
 /** A message to an agent once main has saved its attachments: what every send path carries. */
 export interface UserMessage {
+  /** Original Mac composer text, marked in main before adding context. Never taken from provider transcripts. */
+  composerRequest?: string
   /** Set only by the shift runner for its one check repair. Never inferred from prompt text. */
   shiftRepair?: true
   text: string
@@ -84,8 +86,8 @@ export interface UserMessage {
    */
   mentions?: string[]
   /**
-   * Orbit's id for posting it, for a provider that posts with one (the dot): its idempotency token, so Send again of a
-   * post that may have landed reuses it and never posts twice. Set by the supervisor, never by the renderer.
+   * Orbit's message ID, set by the supervisor. The dot reuses this idempotency token on resend. A managed Codex
+   * prompt uses it to identify its own turn if Orbit closes before storing the turn's start.
    */
   requestId?: string
 }

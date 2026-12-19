@@ -13,6 +13,7 @@ import {
 } from '../../shared/terminal'
 import { claimMenuSlot, menuAnchor, terminalMenuTemplate } from '../contextMenu'
 import { parseSessionRef } from '../sessions'
+import { QUITTING } from '../supervisor'
 import type { TerminalManager } from './manager'
 import type { SessionTerminals } from './sessionTerminals'
 
@@ -25,7 +26,7 @@ export function sendTerminalData(id: string, data: string): void {
  * The terminal panel's channels. Keystrokes and sizes are one-way sends; the rest answer. Every call waits for `ready`
  * (the database and supervisor), as the rest of Orbit's IPC does. Nothing a terminal shows or is sent is logged.
  */
-export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTerminals, terminals: TerminalManager): void {
+export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTerminals, terminals: TerminalManager, quitting = () => false): void {
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
     trustedHandle(channel, (_event, ...args: unknown[]) => fn(...args), ready)
   const terminalId = (id: unknown): string => {
@@ -34,6 +35,7 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
   }
   handle('orbit:terminals:list', (ref) => sessions.list(parseSessionRef(ref)))
   handle('orbit:terminals:open', (ref, kind, cols, rows) => {
+    if (quitting()) throw new Error(QUITTING)
     if (!isTerminalKind(kind)) throw new Error('Invalid terminal kind')
     return sessions.open(parseSessionRef(ref), kind, checkTerminalSize(cols, rows))
   })
@@ -41,7 +43,7 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
   handle('orbit:terminals:replay', (id) => terminals.replay(terminalId(id)))
   handle('orbit:terminals:close', (id) => terminals.close(terminalId(id)))
   trustedOn('orbit:terminals:input', (_e, id: unknown, data: unknown) => {
-    if (isUuid(id) && typeof data === 'string' && data.length <= TERMINAL_INPUT_MAX) terminals.input(id, data)
+    if (!quitting() && isUuid(id) && typeof data === 'string' && data.length <= TERMINAL_INPUT_MAX) terminals.input(id, data)
   })
   // Each window's pauses, so one that goes away (closed, reloaded, crashed) before catching up lets its ptys read again.
   const pausedBy = new Map<WebContents, Set<string>>()

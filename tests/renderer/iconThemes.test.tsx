@@ -213,7 +213,7 @@ describe('ToolIcon', () => {
     expect(iconOf('claude', 'Bash', 'cat src/a.ts')).toBe('terminal')
     expect(iconOf('claude', 'Grep', 'TODO')).toBe('search')
     expect(iconOf('codex', 'shell', 'cat package.json')).toBe('file-text')
-    expect(iconOf('claude', 'mcp__linear__save_issue', 'INT-1')).toBe('tool')
+    expect(iconOf('claude', 'mcp__linear__save_issue', 'SAMPLE-5001')).toBe('tool')
   })
 
   it('a file call with no target falls back to its tool kind', () => {

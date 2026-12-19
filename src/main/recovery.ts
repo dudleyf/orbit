@@ -5,8 +5,8 @@ import type { ProviderAdapter, ProviderHistory, ProviderHistoryTurn, StoredTurn 
 import { waitAtMost, withDeadline } from './timeout'
 
 export type Reconciled =
-  | { kind: 'recovered'; assistantFinal: string }
-  | { kind: 'interrupted' }
+  | { kind: 'recovered'; assistantFinal: string; turnId?: string; requestId?: string }
+  | { kind: 'interrupted'; failed?: true; turnId?: string; requestId?: string }
   | { kind: 'delivery_uncertain'; text: string }
 
 const ELLIPSIS = '…'
@@ -56,9 +56,13 @@ export function reconcileRun(stored: StoredTurn, history: ProviderHistory | null
   const at = sentAt(stored.lastUserAt, history)
   const match = history?.turns.findLast((t) => sameMessage(t.userText, sent) && !endedBefore(t, at))
   if (match) {
-    return match.status === 'completed' && match.assistantFinal !== null
-      ? { kind: 'recovered', assistantFinal: match.assistantFinal }
-      : { kind: 'interrupted' }
+    const identity = {
+      ...(match.turnId && { turnId: match.turnId }), ...(match.requestId && { requestId: match.requestId }),
+    }
+    if (match.status === 'completed' && match.assistantFinal !== null)
+      return { kind: 'recovered', assistantFinal: match.assistantFinal, ...identity }
+    // The session still reopens interrupted. Its attempt can report the provider's explicit failure.
+    return match.status === 'failed' ? { kind: 'interrupted', failed: true, ...identity } : { kind: 'interrupted' }
   }
   // In whole seconds, activity in the send's own second may be after it, so it counts.
   const activityAfter =

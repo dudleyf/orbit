@@ -15,7 +15,11 @@ const gear = () => screen.getByRole('button', { name: 'Settings' })
 /** The navigation strip; it has a Tasks tab of its own, so strip tabs are found here and section tabs in `sections`. */
 const strip = () => within(screen.getByRole('tablist', { name: 'Navigation' }))
 /** The pinned tabs' row. */
-const pinned = () => within(screen.getByRole('tablist', { name: 'Pinned' }))
+const pinned = () => {
+  const button = screen.getByRole('button', { name: 'Pins' })
+  if (button.getAttribute('aria-expanded') === 'false') fireEvent.click(button)
+  return within(screen.getByRole('tablist', { name: 'Pinned' }))
+}
 const onPage = () => screen.queryByRole('heading', { name: 'Settings' }) !== null
 
 /** Renders the app and waits until the tab strip is up. */

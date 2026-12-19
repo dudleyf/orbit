@@ -1,14 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../shared/errors'
 import type { DetectedAgents } from '../shared/agents'
-import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, housekeepingChoice } from '../shared/housekeeping'
+import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingChoice } from '../shared/housekeeping'
 import type { NormalizedEvent, Run } from '../shared/types'
 import { readPreferredAgent } from './agents'
 import { createHousekeeper } from './housekeeping'
 import type { Housekeeper, HousekeepingBackend } from './housekeeping'
-import type { TitleOutput } from './housekeeping/types'
-import { judgeWaiting } from './housekeeping/waiting'
-import { fitsRunTitle, listEventsForRun, previousTurnEndSeq, runInstruction, setGeneratedTitle, setWaitsOnYou } from './store/runs'
+import { HousekeepingOffError, type TitleOutput } from './housekeeping/types'
+import { ContextualReplies } from './housekeeping/contextualReplies'
+import { assessWaiting } from './housekeeping/waiting'
+import { fitsRunTitle, hasNewerTurnActivity, listEventsForRun, previousTurnEndSeq, reportsToAgent, runInstruction, setGeneratedTitle, setWaitsOnYou } from './store/runs'
 import { getSetting } from './store/settings'
 import type { RunHooks } from './supervisor'
 
@@ -54,16 +55,20 @@ export interface JobDeps {
 }
 
 /** The turn's final assistant message (else its last one), from events up to the turn's end. */
-function turnAnswer(events: NormalizedEvent[]): string | null {
+function turnMessages(events: NormalizedEvent[]) {
+  let request: string | null = null
   let answered: string | null = null
   let fallback: string | null = null
   for (const e of events) {
-    if (e.type !== 'message') continue
-    if (e.role === 'user') answered = fallback = null
+    if (e.type !== 'message' || e.historical) continue
+    if (e.role === 'user') {
+      answered = fallback = null
+      request = e.automaticCorrection || e.requiresFreshInputs ? null : e.text
+    }
     else if (e.final) answered = e.text
     else fallback = e.text
   }
-  return answered ?? fallback
+  return { answer: answered ?? fallback, request }
 }
 
 /** A counting semaphore: at most `size` holders at once, the rest wait in order. */
@@ -98,6 +103,9 @@ export class HousekeeperJobs implements RunHooks {
    * sequence, so a waiting judgment is current while no later turn has ended since.
    */
   private latestEnded = new Map<string, { afterSeq: number; uptoSeq: number }>()
+  readonly replies = new ContextualReplies(
+    () => this.housekeeper(), () => getSetting(this.db, SUGGESTED_REPLIES_KEY) !== 'off',
+  )
   private slots = new Slots(MAX_CONCURRENT_CALLS)
   private disposed = false
   private log: (message: string) => void
@@ -122,6 +130,7 @@ export class HousekeeperJobs implements RunHooks {
     // Whatever the run's earlier turn asked was answered or overtaken by this one: only this turn, once judged, can
     // wait on Chad. Cleared before the judging, so a failed or interrupted turn keeps no older question.
     this.latestEnded.set(run.id, { afterSeq: this.latestEnded.get(run.id)?.uptoSeq ?? 0, uptoSeq })
+    this.replies.forget({ type: 'run', id: run.id })
     if (setWaitsOnYou(this.db, run.id, false)) this.broadcast()
   }
 
@@ -134,7 +143,7 @@ export class HousekeeperJobs implements RunHooks {
     const span = this.latestEnded.get(run.id)
     const afterSeq = span?.uptoSeq === uptoSeq && span.afterSeq > 0 ? span.afterSeq : previousTurnEndSeq(this.db, run.id, uptoSeq)
     const ownMessages = () => listEventsForRun(this.db, run.id, { afterSeq, uptoSeq, type: 'message' })
-    this.enqueue(run, 'waiting', () => this.waiting(run, ownMessages(), stillLatest))
+    this.enqueue(run, 'waiting', () => this.waiting(run, uptoSeq, ownMessages(), stillLatest))
   }
 
   /** Runs `fn` in one of the shared MAX_CONCURRENT_CALLS model-call slots (other housekeeping callers use this too). */
@@ -150,6 +159,7 @@ export class HousekeeperJobs implements RunHooks {
   /** Quit: starts no further model job. The housekeepers themselves are disposed by their source (housekeeperFromSettings). */
   dispose(): void {
     this.disposed = true
+    this.replies.clear()
   }
 
   /** Chains a model job on the run's queue. The job returns true when it wrote, and the change is then broadcast. */
@@ -181,18 +191,29 @@ export class HousekeeperJobs implements RunHooks {
     return true
   }
 
-  /**
-   * Judges whether the turn waits on Chad by its final message, and stores it when it does;
-   * `stillLatest` is false once a later turn ended (that turn's end cleared it, and an older judgment must not set it
-   * again). The housekeeper is resolved in the call's slot: with housekeeping off by then, nothing is sent or stored.
-   */
-  private async waiting(run: Run, messages: NormalizedEvent[], stillLatest: () => boolean): Promise<boolean> {
-    const answered = turnAnswer(messages)
-    if (!answered || !stillLatest()) return false
-    const waits = await this.limited(async () => {
-      const hk = this.housekeeper()
-      return hk !== null && judgeWaiting(hk, answered)
+  /** Assess the latest completed turn once a shared model-call slot opens. */
+  private async waiting(run: Run, endSeq: number, messages: NormalizedEvent[], stillLatest: () => boolean): Promise<boolean> {
+    const { answer, request } = turnMessages(messages)
+    if (!answer?.trim() || reportsToAgent(this.db, run.id)) return false
+    return this.limited(async () => {
+      const scope = this.replies.scope()
+      const hk = scope.housekeeper
+      const current = () => scope === this.replies.scope() && stillLatest()
+      if (!hk || !current()) return false
+      try {
+        const revision = this.replies.revision
+        const suggest = () => revision === this.replies.revision && this.replies.enabled() &&
+          !hasNewerTurnActivity(this.db, run.id, endSeq)
+        const assessment = await assessWaiting(hk, answer, request, { current, suggest })
+        if (!current()) return false
+        const changed = assessment.waiting && setWaitsOnYou(this.db, run.id, true)
+        if (!assessment.reply || !suggest()) return changed
+        this.replies.keep({ type: 'run', id: run.id }, { endSeq, endedAt: run.lastEventAt }, answer, assessment.reply)
+        return true
+      } catch (err) {
+        if (err instanceof HousekeepingOffError) return false
+        throw err
+      }
     })
-    return waits && stillLatest() && setWaitsOnYou(this.db, run.id, true)
   }
 }

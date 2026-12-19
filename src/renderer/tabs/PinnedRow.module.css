@@ -1,60 +1,102 @@
-/* The row under the top navigation, ruled off below: the tabs, then (in the left layout) search at the far right.
-   Tall enough for a tab when there are none, so the row does not change height as pins come and go. */
 .bar {
   display: flex;
   align-items: center;
-  gap: var(--padding-xl);
-  flex: none;
+  gap: var(--padding-md);
   min-width: 0;
   min-height: var(--size-height-standard-md);
   padding: 0 var(--padding-2xl);
   border-bottom: var(--border-width-thin) solid var(--border-primary);
 }
 
-/* Pinned cards, then (in a thread) the card's sessions, in the top strip's tab look (underline for the open one, no
-   fills), scrolling sideways when they do not fit. */
-.row {
+.anchor {
   position: relative;
   display: flex;
-  align-items: stretch;
-  align-self: stretch;
-  gap: var(--padding-xl);
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  border-right: var(--border-width-thin) solid var(--border-primary);
+  padding-right: var(--padding-md);
 }
 
-/* While a pinned tab is dragged: a scroller Chromium could autoscroll would slide every tab along under a drag held near
-   its edge, carrying the open tab out of sight. Hidden overflow keeps the scroll position and takes no autoscroll. A tab
-   out of view is then no drop target; its menu's Move left and Move right still reach it. */
+.badge {
+  position: absolute;
+  top: -1px;
+  right: var(--padding-sm);
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: var(--border-radius-rounded);
+  background: var(--fg-accent-blue);
+  color: var(--bg-base);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.end {
+  margin-left: auto;
+  min-width: 0;
+}
+
+.dropdown {
+  width: 340px;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--padding-md) var(--padding-lg);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.row {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--padding-sm);
+}
+
 .row[data-dragging] {
   overflow: hidden;
 }
 
-/* One tablist in the row: the pinned tabs, or the card's sessions (FamilyTabs composes this and .tab; titles are TabTitle's). */
-.list {
-  display: flex;
-  align-items: stretch;
-  gap: var(--padding-xl);
-  flex: none;
+.empty {
+  margin: var(--padding-md);
 }
 
-/* Between the pinned cards and the sessions of the card on screen. */
-.divider {
-  flex: none;
-  align-self: center;
-  width: var(--border-width-thin);
-  height: var(--padding-xl);
-  background: var(--border-primary);
+.list {
+  display: flex;
+  flex-direction: column;
 }
 
 .tab {
-  composes: tab from './NavTabs.module.css';
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+  padding: var(--padding-md);
+  background: none;
+  color: var(--fg-primary);
+  border: none;
+  border-radius: var(--border-radius-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.tab[aria-selected='true'] {
+  background: var(--bg-interactive-ghost-focus);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--border-input-controls-primary-focus);
+  outline-offset: -2px;
 }
 
 .tab > svg {
-  flex-shrink: 0;
+  flex: none;
 }
 
 .groupMark {

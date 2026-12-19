@@ -139,8 +139,8 @@ describe('ensureApprovalHook', () => {
         answer: { command: forwarderCommand(fwd, sock, 'claude', { approve: 1800 }), timeout: 1810 },
       }
     }
-    await ensureApprovalHook({ settingsPath, ...entries('/Users/chad/Documents/orbit') })
-    const moved = entries('/Users/chad/Library/Application Support/Orbit/Data')
+    await ensureApprovalHook({ settingsPath, ...entries('/Users/example/Documents/orbit') })
+    const moved = entries('/Users/example/Library/Application Support/Orbit/Data')
     await ensureApprovalHook({ settingsPath, ...moved })
     expect(orbitEntries('Notification')).toEqual([{ matcher: 'permission_prompt', hooks: [{ type: 'command', command: moved.notify, timeout: 10 }] }])
     expect(orbitEntries('PermissionRequest')).toEqual([{ matcher: '*', hooks: [{ type: 'command', ...moved.answer }] }])

@@ -1,27 +1,28 @@
-/* Labels read as titles. */
-.button {
-  text-transform: capitalize;
+.button:not([data-icon-only], [data-hierarchy='link']) {
+  padding: var(--padding-xs) var(--padding-md);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.button[data-size='xs']:not([data-hierarchy='link']) {
-  padding: 0 var(--padding-sm);
-}
-
-.button[data-size='sm']:not([data-hierarchy='link']) {
-  padding: 0 var(--padding-lg);
+.button[data-size='xs']:not([data-icon-only], [data-hierarchy='link']) {
+  padding-inline: var(--padding-sm);
 }
 
 /* Icon only: a circle as wide as it is tall. */
 .button[data-icon-only] {
   padding: 0;
+  border-radius: var(--border-radius-rounded);
 }
 
 .button[data-icon-only][data-size='xs'] {
   width: var(--size-height-standard-xs);
+  height: var(--size-height-standard-xs);
+  min-height: 0;
 }
 
 .button[data-icon-only][data-size='sm'] {
   width: var(--size-height-standard-sm);
+  height: var(--size-height-standard-sm);
 }
 
 .srOnly {

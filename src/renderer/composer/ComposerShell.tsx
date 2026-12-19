@@ -1,6 +1,6 @@
 import { Button, HStack, HoverTooltip, Text, useHoverTooltip } from '@orbit/design-system'
-import { ArrowRight, ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
-import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { STOPPING } from '../../shared/runs'
 import type { CommandTarget } from '../../shared/commands'
@@ -14,6 +14,7 @@ import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
 import { useVoiceFor } from '../voice/VoiceProvider'
 import { AttachmentProblem, AttachmentStrip } from './Attachments'
+import { composerMarkdown } from './composerMarkdown'
 import { labelled } from './labelled'
 import type { FolderMenu } from './FolderSet'
 import { PlusMenu } from './PlusMenu'
@@ -85,6 +86,7 @@ export interface ComposerShellProps extends ShellProps {
   resend?: number
   /** Where the session can take extra folders: the `+` menu's Add folder (PlusMenu, useExtraFolders). None without it. */
   folders?: FolderMenu | undefined
+  canDraftSchedule?: boolean | undefined
   /** False leaves the `+` menu out: a box that takes words only (the Shifts page's add box). */
   attach?: boolean
   /**
@@ -136,6 +138,7 @@ export function ComposerShell({
   resend = 0,
   draft,
   folders,
+  canDraftSchedule,
   attach = true,
   shift,
   label,
@@ -163,7 +166,8 @@ export function ComposerShell({
   const sending = busy || draftSending
   const empty = kind === 'empty' && attachments.files.length === 0
   // One way out at a time: a send and an Add to a shift never take the same words together.
-  const canSend = attachments.canSend(kind !== 'empty') && !sending && !shiftAdd.busy && !blocked && modeReady
+  const readyToSend = attachments.canSend(true) && !sending && !shiftAdd.busy && !blocked && modeReady
+  const canSend = readyToSend && !empty
   const showStop = (stopping || working) && !!onStop && empty
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
@@ -278,7 +282,7 @@ export function ComposerShell({
           commands={commands}
           prompts={prompts}
           placeholder={placeholder}
-          suggestion={empty && !sending && !voice.on && !shiftAdd.busy && suggestion?.id !== dismissed ? suggestion : null}
+          suggestion={empty && readyToSend && !voice.on && suggestion?.id !== dismissed ? suggestion : null}
           label={label}
           canSend={canSend}
           typingShell={typingShell}
@@ -289,7 +293,12 @@ export function ComposerShell({
         />
         <div className={styles.row}>
           <HStack gap="gap-sm" align="center" className={styles.pickers}>
-            {attach && <PlusMenu focusBox={() => input.current?.focus()} attachments={attachments} folders={folders} disabled={sending} label={label} />}
+            {attach && <PlusMenu focusBox={() => input.current?.focus()} attachments={attachments} folders={folders}
+              disabled={sending} label={label} draftSchedule={canDraftSchedule && !blocked && !typingShell ? () => {
+                const prompt = 'Draft an Orbit managed agent for this conversation. Ask me what it should do and when if either is unclear.'
+                updateDraft(kept, { text: [kept.text.trimEnd(), prompt].filter(Boolean).join('\n\n') })
+                input.current?.focus()
+              } : undefined} />}
             {pickers}
           </HStack>
           {/* The row's right end: the session's cost, then voice and Send. It never wraps, and stays
@@ -404,11 +413,21 @@ function ComposerInput({
     files: useContext(FileList),
   })
   const history = usePromptHistory(prompts, text, setText)
-  const hint = !text ? suggestion : null
-  const acceptHint = () => {
-    if (!hint || draft.text) return
+  const markdown = useMemo(() => typingShell ? null : composerMarkdown(text), [text, typingShell])
+  const decorations = useRef<HTMLDivElement>(null)
+  const scrollDecorations = (box: HTMLTextAreaElement | null) => {
+    if (box && decorations.current) decorations.current.scrollTop = box.scrollTop
+  }
+  const boxRef = slash.boxProps.ref
+  useLayoutEffect(() => scrollDecorations(boxRef.current), [boxRef, markdown])
+  const hint = !text && !slash.open ? suggestion : null
+  const takeHint = () => {
+    // A draft can change before the textarea and its suggestion render again.
+    const box = slash.boxProps.ref.current
+    if (!hint || !box || box.value || draft.text || draft.files.length ||
+      draft.reading.count || draft.sending || draft.dismissedSuggestion === hint.id) return
     updateDraft(draft, { dismissedSuggestion: hint.id, text: hint.text })
-    slash.boxProps.ref.current?.focus()
+    return hint.text
   }
 
   // The line under the box after an add stays until new words are typed.
@@ -416,9 +435,10 @@ function ComposerInput({
     if (text) clearShift?.()
   }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const send = (watched = false) => {
-    if (canSend) slash.sendOrRun(text, () => deliver(text, slash.pickedFor(text), watched))
+  const sendText = (message: string, watched = false) => {
+    slash.sendOrRun(message, () => deliver(message, slash.pickedFor(message), watched))
   }
+  const send = (watched = false) => { if (canSend) sendText(text, watched) }
   useImperativeHandle(actions, () => ({ focus: () => slash.boxProps.ref.current?.focus(), send }))
 
   // A send asked for from outside the box (a held start let go), on the render that carries the new picks.
@@ -427,13 +447,15 @@ function ComposerInput({
   }, [resend]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // An input method (pinyin, kana) owns the keys that select and confirm its candidate.
+    if (e.defaultPrevented || composing(e)) return
     // While the `/` menu is open, its keys are its own (Enter and Tab complete, not send), but for the arrows while a
     // recalled prompt shows.
     if (history(e, slash.open) || slash.onKeyDown(e)) return
-    if (hint && !composing(e) && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-      if (e.key === 'ArrowRight') {
-        e.preventDefault()
-        acceptHint()
+    const useHint = hint && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+    if (useHint) {
+      if (e.key === 'Tab' || e.key === 'ArrowRight') {
+        if (takeHint()) e.preventDefault()
         return
       }
       if (e.key === 'Escape') {
@@ -444,33 +466,37 @@ function ComposerInput({
       }
     }
     if (e.key !== 'Enter' || e.shiftKey) return
-    // An input method (pinyin, kana) confirms its candidate with Enter; that Enter is not a send.
-    if (composing(e)) return
     e.preventDefault()
-    if (!confirmSend) send()
+    if (e.repeat || confirmSend) return
+    if (useHint) {
+      const accepted = takeHint()
+      if (accepted) sendText(accepted)
+    } else send()
   }
 
   return (
     <>
       <SlashMenu menu={slash} />
-      <textarea
-        {...slash.boxProps}
-        aria-label={label ?? 'Message'}
-        rows={1}
-        className={styles.input}
-        placeholder={hint ? '' : placeholder}
-        aria-description={hint ? `Suggested reply. ${hint.text} Press Right Arrow to edit or Escape to dismiss.` : undefined}
-        onKeyDown={onKeyDown}
-      />
-      {hint && (
-        <div className={styles.suggestion}>
-          <span aria-hidden>{hint.text}</span>
-          <Button size="xs" hierarchy="secondary" endIcon={<ArrowRight />}
-            aria-label={`Use suggested reply. ${hint.text}`} title={hint.text} onClick={acceptHint}>
-            Use
-          </Button>
-        </div>
-      )}
+      <div className={styles.editor}>
+        {markdown && (
+          <div ref={decorations} className={styles.markdownDraft} aria-hidden>
+            {markdown.map(({ kind, text }, index) => (
+              <div key={index} data-markdown-block={kind}>{text}{text.endsWith('\n') && '\u200b'}</div>
+            ))}
+          </div>
+        )}
+        <textarea
+          {...slash.boxProps}
+          aria-label={label ?? 'Message'}
+          rows={1}
+          className={styles.input}
+          placeholder={hint ? '' : placeholder}
+          aria-description={hint ? `Suggested reply. ${hint.text} Press Tab or Right Arrow to edit, Enter to send, or Escape to dismiss.` : undefined}
+          onKeyDown={onKeyDown}
+          onScroll={({ currentTarget }) => scrollDecorations(currentTarget)}
+        />
+        {hint && <div className={styles.suggestion} aria-hidden>{hint.text}</div>}
+      </div>
     </>
   )
 }

@@ -10,7 +10,7 @@
 
 - Read only on every provider store (`~/.claude`, `~/.codex`, `~/Library/Application Support/Claude`); writes only through the CLIs.
 - Tests use a temp `ORBIT_HOME` and never touch `~/Documents/orbit`. No live CLI calls in unit tests.
-- No em dash characters anywhere. No grey fills, no left accent stripes, no cards inside cards; design-system components and tokens only (`@section/design-system`, `src/renderer/theme.css`).
+- No em dash characters anywhere. No grey fills, no left accent stripes, no cards inside cards; design-system components and tokens only (`@example/design-system`, `src/renderer/theme.css`).
 - Comments in the repo's voice: say what a thing is and why, plainly.
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 

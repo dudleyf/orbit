@@ -40,8 +40,8 @@ describe('isCheckThread', () => {
     ['orbit', '', false],
     ['orbit', '/tmp', true],
     // Chad's real work: Orbit's own runs in real folders, Tasks' folder, and anything the Codex app started.
-    ['orbit', '/Users/chadupton/Documents/github/orbit', false],
-    ['orbit', '/Users/chadupton/Library/Application Support/Orbit/Data/for-you', false],
+    ['orbit', '/Users/example/Documents/github/orbit', false],
+    ['orbit', '/Users/example/Library/Application Support/Orbit/Data/for-you', false],
     ['Codex Desktop', '/private/tmp/scratch', false],
     ['codex_exec', '/tmp/x', false],
     [null, '/tmp/x', false],
@@ -60,7 +60,7 @@ describe('the default temp roots', () => {
       expect(isCheckThread(thread('a', 'orbit', '/var/folders/dz/x/T/orbit-bang-work-1'))).toBe(true)
       expect(isCheckThread(thread('b', 'orbit', '/private/var/folders/dz/x/T/orbit-bang-work-2'))).toBe(true)
       expect(isCheckThread(thread('c', 'orbit', '/private/tmp/livee2e'))).toBe(true)
-      expect(isCheckThread(thread('d', 'orbit', '/Users/chadupton/Library/Application Support/Orbit/Data/for-you'))).toBe(false)
+      expect(isCheckThread(thread('d', 'orbit', '/Users/example/Library/Application Support/Orbit/Data/for-you'))).toBe(false)
     } finally {
       if (before === undefined) delete process.env['TMPDIR']
       else process.env['TMPDIR'] = before

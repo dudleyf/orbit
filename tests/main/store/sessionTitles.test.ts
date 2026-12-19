@@ -20,8 +20,8 @@ import { REAL_SOURCES } from '../outside/fakeSources'
 
 const HOME = '/Users/placeholder'
 const SOURCES = Object.values(REAL_SOURCES)
-const REF = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
-const OTHER = '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7'
+const REF = '00000003-0000-4000-8000-000000000001'
+const OTHER = '00000000-0000-7000-8000-000000000107'
 
 let root: string
 let db: DatabaseSync
@@ -40,7 +40,7 @@ afterEach(() => {
 const row = (provider: Provider = 'claude', ref = REF) => titleOf(db, provider, ref)
 
 const listOutside = (provider: Provider = 'claude', nativeRef = REF, title: string | null = 'Listed title') =>
-  upsertExternalSession(db, { provider, nativeRef, folder: `${HOME}/work/vale`, title, firstMessage: 'Placeholder first ask', lastActivityAt: 1_000 }).id
+  upsertExternalSession(db, { provider, nativeRef, folder: `${HOME}/work/harbor`, title, firstMessage: 'Placeholder first ask', lastActivityAt: 1_000 }).id
 
 const boardRun = (provider: Provider = 'claude', nativeRef: string | null = REF, instruction = 'Placeholder ask') =>
   createRun(db, {
@@ -49,15 +49,15 @@ const boardRun = (provider: Provider = 'claude', nativeRef: string | null = REF,
     model: 'placeholder-model',
     effort: null,
     permissionProfile: 'auto',
-    folder: `${HOME}/work/vale`,
+    folder: `${HOME}/work/harbor`,
     nativeRef,
   })
 
 describe('renaming in Orbit', () => {
   it('stores the trimmed name with no app title and nothing pending', () => {
-    expect(renameInOrbit(db, 'claude', REF, '  Vale release notes  ')).toBe(true)
-    expect(row()).toMatchObject({ title: 'Vale release notes', appTitle: null, sync: null })
-    expect(titleOf(db, 'claude', REF)).toMatchObject({ provider: 'claude', nativeRef: REF, title: 'Vale release notes', appTitle: null, sync: null })
+    expect(renameInOrbit(db, 'claude', REF, '  Harbor release notes  ')).toBe(true)
+    expect(row()).toMatchObject({ title: 'Harbor release notes', appTitle: null, sync: null })
+    expect(titleOf(db, 'claude', REF)).toMatchObject({ provider: 'claude', nativeRef: REF, title: 'Harbor release notes', appTitle: null, sync: null })
   })
 
   it('refuses an empty name and one over 200 characters, counting code points', () => {
@@ -70,10 +70,10 @@ describe('renaming in Orbit', () => {
   })
 
   it('the name it already has is a no-op that touches nothing', () => {
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     db.prepare("UPDATE session_titles SET updated_at = 1, sync = 'failed', sync_error = 'Placeholder reason'").run()
-    expect(renameInOrbit(db, 'claude', REF, ' Vale release notes ')).toBe(false)
-    expect(row()).toMatchObject({ title: 'Vale release notes', sync: { state: 'failed', error: 'Placeholder reason' }, updatedAt: 1 })
+    expect(renameInOrbit(db, 'claude', REF, ' Harbor release notes ')).toBe(false)
+    expect(row()).toMatchObject({ title: 'Harbor release notes', sync: { state: 'failed', error: 'Placeholder reason' }, updatedAt: 1 })
   })
 
   it('a new name replaces the old one and supersedes what its push left in sync, keeping the app title', () => {
@@ -156,13 +156,13 @@ describe('an app title seen', () => {
   it("the first app title read for a row an Orbit rename made is the app's baseline, not a rename: the name and its push stand", () => {
     for (const sync of ['queued', 'sending', null] as const) {
       const ref = `${REF}-${sync ?? 'none'}`
-      renameInOrbit(db, 'claude', ref, 'Vale release notes')
+      renameInOrbit(db, 'claude', ref, 'Harbor release notes')
       if (sync) setSync(db, 'claude', ref, sync)
       expect(observeAppTitle(db, 'claude', ref, 'Old desktop title', true)).toBe('none')
-      expect(titleOf(db, 'claude', ref)).toMatchObject({ title: 'Vale release notes', appTitle: 'Old desktop title', sync: sync && { state: sync, error: null } })
+      expect(titleOf(db, 'claude', ref)).toMatchObject({ title: 'Harbor release notes', appTitle: 'Old desktop title', sync: sync && { state: sync, error: null } })
       // Measured from that baseline, the app then showing the Orbit name is the push landing (or, with nothing pending, nothing new).
-      expect(observeAppTitle(db, 'claude', ref, 'Vale release notes', true)).toBe(sync ? 'landed' : 'none')
-      expect(titleOf(db, 'claude', ref)).toMatchObject({ title: 'Vale release notes', appTitle: 'Vale release notes', sync: null })
+      expect(observeAppTitle(db, 'claude', ref, 'Harbor release notes', true)).toBe(sync ? 'landed' : 'none')
+      expect(titleOf(db, 'claude', ref)).toMatchObject({ title: 'Harbor release notes', appTitle: 'Harbor release notes', sync: null })
     }
   })
 

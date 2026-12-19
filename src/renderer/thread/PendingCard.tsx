@@ -82,7 +82,7 @@ function ApprovalBody({
           </Text>
         )}
         {view.sessionScope && (
-          // Outside the button: the design-system Button title-cases its label, and a grant must read exactly.
+          // Keep the exact scope of the grant visible separately from the action.
           <Text variant="body-sm" tone="secondary" className={styles.verbatim} data-testid="session-scope">
             For this session: {view.sessionScope}
           </Text>
@@ -95,7 +95,7 @@ function ApprovalBody({
           <Button hierarchy="primary" size="sm" disabled={locked || !!view.acceptBlocked} onClick={() => send({ kind: 'approval', decision: 'accept' })}>
             {view.decisions.accept}
           </Button>
-          <Button hierarchy="secondary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'decline' })}>
+          <Button hierarchy="secondary" size="sm" disabled={locked || view.declineDisabled} onClick={() => send({ kind: 'approval', decision: 'decline' })}>
             {view.decisions.decline}
           </Button>
           {view.sessionScope && (

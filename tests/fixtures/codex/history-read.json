@@ -1,9 +1,9 @@
 {
   "thread": {
-    "id": "01a21905-163d-72f1-aa91-f8be98e7914c",
+    "id": "00000001-0000-7000-8000-000000000011",
     "environments": null,
     "extra": null,
-    "sessionId": "01a21905-163d-72f1-aa91-f8be98e7914c",
+    "sessionId": "00000001-0000-7000-8000-000000000011",
     "forkedFromId": null,
     "attachedToThreadId": null,
     "parentThreadId": null,
@@ -16,9 +16,9 @@
     "modelProvider": "openai",
     "model": "gpt-6.1-terra",
     "reasoningEffort": "high",
-    "createdAt": 1795716093,
-    "updatedAt": 1795716099,
-    "recencyAt": 1795716099,
+    "createdAt": 1741888893,
+    "updatedAt": 1741888899,
+    "recencyAt": 1741888899,
     "status": {
       "type": "notLoaded"
     },
@@ -37,12 +37,12 @@
     "daybreakProgramPropagationEnrolled": null,
     "turns": [
       {
-        "id": "01a21905-16a1-7cb0-a214-be543cf44781",
-        "rootTurnId": "01a21905-16a1-7cb0-a214-be543cf44781",
+        "id": "00000001-0000-7000-8000-000000000012",
+        "rootTurnId": "00000001-0000-7000-8000-000000000012",
         "items": [
           {
             "type": "userMessage",
-            "id": "01a21905-1e28-7c11-b548-3706ace9553e",
+            "id": "00000001-0000-7000-8000-000000000013",
             "clientId": null,
             "content": [
               {
@@ -51,36 +51,36 @@
                 "text_elements": []
               }
             ],
-            "startedAtMs": 1795716095529,
-            "completedAtMs": 1795716095529
+            "startedAtMs": 1741888895529,
+            "completedAtMs": 1741888895529
           },
           {
             "type": "agentMessage",
             "moderation": null,
-            "id": "msg_0bf9ea79b5b9553e016b087400e21487d2b7ca67b68bfe8ff9",
+            "id": "msg_000000000000000000000000000000000000000000000024",
             "text": "Assistant reply 1",
             "phase": "final_answer",
             "memoryCitation": null,
             "delivery": null,
             "questions": null,
-            "startedAtMs": 1795716096893,
-            "completedAtMs": 1795716096983
+            "startedAtMs": 1741888896893,
+            "completedAtMs": 1741888896983
           }
         ],
         "itemsView": "full",
         "status": "completed",
         "error": null,
-        "startedAt": 1795716093,
-        "completedAt": 1795716097,
+        "startedAt": 1741888893,
+        "completedAt": 1741888897,
         "durationMs": 3419
       },
       {
-        "id": "01a21905-2409-71b2-86d1-b514c42f3cfe",
-        "rootTurnId": "01a21905-2409-71b2-86d1-b514c42f3cfe",
+        "id": "00000001-0000-7000-8000-000000000014",
+        "rootTurnId": "00000001-0000-7000-8000-000000000014",
         "items": [
           {
             "type": "userMessage",
-            "id": "01a21905-24ae-7272-9de0-0b1d8148349f",
+            "id": "00000001-0000-7000-8000-000000000015",
             "clientId": null,
             "content": [
               {
@@ -89,32 +89,32 @@
                 "text_elements": []
               }
             ],
-            "startedAtMs": 1795716097198,
-            "completedAtMs": 1795716097199
+            "startedAtMs": 1741888897198,
+            "completedAtMs": 1741888897199
           },
           {
             "type": "reasoning",
-            "id": "rs_0bf9ea79b5b9553e016b08740267ec87d2af9eea91fca82aac",
+            "id": "rs_000000000000000000000000000000000000000000000002",
             "summary": [],
             "content": [],
-            "startedAtMs": 1795716098419,
-            "completedAtMs": 1795716098419
+            "startedAtMs": 1741888898419,
+            "completedAtMs": 1741888898419
           }
         ],
         "itemsView": "full",
         "status": "interrupted",
         "error": null,
-        "startedAt": 1795716097,
-        "completedAt": 1795716099,
+        "startedAt": 1741888897,
+        "completedAt": 1741888899,
         "durationMs": 2514
       },
       {
-        "id": "01a21905-2de3-7380-b429-e4ff6296c4d5",
-        "rootTurnId": "01a21905-2de3-7380-b429-e4ff6296c4d5",
+        "id": "00000001-0000-7000-8000-000000000016",
+        "rootTurnId": "00000001-0000-7000-8000-000000000016",
         "items": [
           {
             "type": "userMessage",
-            "id": "01a21905-2e83-78d1-bc53-dbe583d0b072",
+            "id": "00000001-0000-7000-8000-000000000017",
             "clientId": null,
             "content": [
               {
@@ -123,14 +123,14 @@
                 "text_elements": []
               }
             ],
-            "startedAtMs": 1795716099716,
-            "completedAtMs": 1795716099716
+            "startedAtMs": 1741888899716,
+            "completedAtMs": 1741888899716
           }
         ],
         "itemsView": "full",
         "status": "interrupted",
         "error": null,
-        "startedAt": 1795716099,
+        "startedAt": 1741888899,
         "completedAt": null,
         "durationMs": null
       }
@@ -139,8 +139,8 @@
   "readState": {
     "firstUnread": {
       "type": "turn",
-      "turnId": "01a21905-16a1-7cb0-a214-be543cf44781"
+      "turnId": "00000001-0000-7000-8000-000000000012"
     },
-    "revision": "da693349-84c8-41d2-8675-92d813a12846"
+    "revision": "00000001-0000-4000-8000-0000000000c8"
   }
 }

@@ -19,7 +19,6 @@ const REAL_PROCESSES = [
   'tests/main/ipc.test.ts',
   'tests/main/keeper/**/*.test.ts',
   'tests/main/openrouter/**/*.process.test.ts',
-  'tests/main/outside/liveness.test.ts',
   'tests/main/outside/watcher.process.test.ts',
   'tests/main/outside/worktreeCleanup.test.ts',
   'tests/main/providers/claude.keeper.test.ts',
@@ -28,6 +27,7 @@ const REAL_PROCESSES = [
   'tests/main/providers/common.test.ts',
   'tests/main/providers/fakeCodex.test.ts',
   'tests/main/sessionTools/relay.process.test.ts',
+  'tests/main/sessionTools/tools.test.ts',
   'tests/main/shell.test.ts',
   'tests/main/shifts/**/*.process.test.ts',
   'tests/main/sites/**/*.process.test.ts',
@@ -39,9 +39,18 @@ const REAL_PROCESSES = [
 // This suite compiles and launches a native stand-in, then replaces it repeatedly. Keep the first
 // macOS scan of each new executable out of the queue of concurrent git and keeper process starts.
 const NATIVE_SERVER = ['tests/main/providers/codex.server.test.ts']
+// Measures registry unlink notifications with a real child process. Keep the process limits and isolate file writes.
+const REGISTRY_WATCH = ['tests/main/outside/liveness.test.ts']
 // These exercise real macOS folder notifications, including the delay from a write to its scan.
-// Keep other suites’ filesystem churn out of that measurement, with the normal unit test limits.
-const FOLDER_WATCHES = ['tests/main/outside/watcher.test.ts', 'tests/main/outside/appTitles.test.ts']
+// Run before the other suites. Even after their workers exit, queued filesystem activity can
+// delay native folder notifications until after the assertion deadline.
+const FOLDER_WATCHES = [
+  'tests/main/outside/watcher.test.ts',
+  'tests/main/outside/appTitles.test.ts',
+  'tests/main/outside/jobsLive.test.ts',
+  'tests/main/themes.test.ts',
+  'tests/main/watchFiles.test.ts',
+]
 const EXCLUDE = ['tests/live/**', 'node_modules/**']
 
 // On a Mac with an endpoint-security agent every start of one that is
@@ -63,15 +72,18 @@ export default defineConfig({
     css: { include: [/tokens\.css/, /renderer\/theme\.css/] },
     // Each project names its own files: a project that extends the root adds to its include rather than replacing it.
     exclude: EXCLUDE,
+    pool: 'forks',
+    poolOptions: { forks: { execArgv: [`--require=${resolve(__dirname, 'tests/fixtures/vitestWorkerLifetime.cjs')}`] } },
     // A quarter of the cores: each real-process test's worker starts children that need CPU of their own. Measured
     // 2026-12-03 on 14 cores: one worker per core failed 40 of these on time limits, half the cores 40, four workers 4
     // (the keeper races since fixed), and four took no longer in all (198 s against 195 s).
     maxWorkers: '25%',
     projects: [
-      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], exclude: [...EXCLUDE, ...REAL_PROCESSES, ...NATIVE_SERVER, ...FOLDER_WATCHES] } },
-      { extends: true, test: { name: 'processes', include: REAL_PROCESSES, sequence: { groupOrder: 1 }, ...PROCESS_TIMEOUTS } },
-      { extends: true, test: { name: 'native-server', include: NATIVE_SERVER, sequence: { groupOrder: 2 }, ...PROCESS_TIMEOUTS } },
-      { extends: true, test: { name: 'folder-watches', include: FOLDER_WATCHES, sequence: { groupOrder: 3 }, poolOptions: { forks: { singleFork: true } } } },
+      { extends: true, test: { name: 'folder-watches', include: FOLDER_WATCHES, poolOptions: { forks: { singleFork: true } } } },
+      { extends: true, test: { name: 'unit', include: ['tests/**/*.test.{ts,tsx}'], sequence: { groupOrder: 1 }, exclude: [...EXCLUDE, ...REAL_PROCESSES, ...NATIVE_SERVER, ...REGISTRY_WATCH, ...FOLDER_WATCHES] } },
+      { extends: true, test: { name: 'processes', include: REAL_PROCESSES, sequence: { groupOrder: 2 }, ...PROCESS_TIMEOUTS } },
+      { extends: true, test: { name: 'native-server', include: NATIVE_SERVER, sequence: { groupOrder: 3 }, ...PROCESS_TIMEOUTS } },
+      { extends: true, test: { name: 'registry-watch', include: REGISTRY_WATCH, sequence: { groupOrder: 4 }, ...PROCESS_TIMEOUTS } },
     ],
   },
 })

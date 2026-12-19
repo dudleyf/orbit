@@ -16,7 +16,7 @@ import { type FollowedSession, followedSessions, pruneWorkFolders, setWorkFolder
 
 const REPO = '/Users/placeholder/fixture/repo'
 const WORKTREE = `${REPO}/.claude/worktrees/feat`
-const REF = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
+const REF = '00000003-0000-4000-8000-000000000001'
 
 const line = (o: Record<string, unknown>) => JSON.stringify(o)
 const entry = (cwd: string, extra: Record<string, unknown> = {}) =>

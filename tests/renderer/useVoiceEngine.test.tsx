@@ -105,7 +105,7 @@ describe('useVoiceEngine', () => {
 
   it('a start as soon as it is on screen, before passive effects run, makes an engine', async () => {
     // A click can land between the commit and the passive effects (a loaded renderer runs them late); its start once
-    // found the hook "not mounted", made nothing, and left voice on Starting for good (TOOL-98). A layout effect runs
+    // found the hook "not mounted", made nothing, and left voice on Starting for good. A layout effect runs
     // in that same window.
     FakeEngine.made = []
     const hook = renderHook(() => {

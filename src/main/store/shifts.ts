@@ -166,14 +166,31 @@ const toRun = (r: RunRow, items: ShiftRunItem[]): ShiftRun => ({
 /** `json_each(?)` over a JSON list of ids: one prepared statement whatever the list's size. */
 const IDS = 'SELECT value FROM json_each(?)'
 
-/** Run rows as runs, their items read for all of them at once, each run's in position order. */
-function runsOf(db: DatabaseSync, rows: RunRow[]): ShiftRun[] {
+// Keep failures in the companion's bounded brief before other items that need attention.
+const BRIEF_PRIORITY = `CASE
+  WHEN shown_phase IN ('failed', 'check_failed') THEN 0
+  WHEN shown_phase IN ('needs_you', 'not_started') THEN 1
+  ELSE 2 END`
+
+/** Run rows in item position order, with priority items first when the list is capped. */
+function runsOf(db: DatabaseSync, rows: RunRow[], itemLimit?: number): ShiftRun[] {
   if (rows.length === 0) return []
-  const items = groupBy(
-    stmt(db, `SELECT i.*, ${SHOWN_PHASE_SQL} AS shown_phase FROM shift_items i WHERE i.shift_run_id IN (${IDS}) ORDER BY i.position`).all(JSON.stringify(rows.map((r) => r.id))) as unknown as ItemRow[],
-    (i) => i.shift_run_id!,
-  )
+  const ids = JSON.stringify(rows.map(row => row.id))
+  const select = `SELECT i.*, ${SHOWN_PHASE_SQL} AS shown_phase FROM shift_items i WHERE i.shift_run_id IN (${IDS})`
+  // Rank once per shift. Keep the full desktop read in its original position order.
+  const result = itemLimit === undefined ? stmt(db, `${select} ORDER BY i.position`).all(ids)
+    : stmt(db, `WITH ranked AS (
+        SELECT *, row_number() OVER (PARTITION BY shift_run_id ORDER BY ${BRIEF_PRIORITY}, position) AS priority
+        FROM (${select})
+      ) SELECT * FROM ranked WHERE priority <= ? ORDER BY priority`).all(ids, itemLimit)
+  const items = groupBy(result as unknown as ItemRow[], item => item.shift_run_id!)
   return rows.map((r) => toRun(r, (items.get(r.id) ?? []).map(toRunItem)))
+}
+
+export function recentShiftRuns(db: DatabaseSync, limit: number, itemLimit: number) {
+  const rows = stmt(db, `SELECT * FROM shift_runs
+    ORDER BY finished_at IS NOT NULL, started_at DESC, rowid DESC LIMIT ?`).all(limit) as unknown as RunRow[]
+  return runsOf(db, rows, itemLimit).map((run, index) => ({ run, active: rows[index]!.finished_at === null }))
 }
 
 /** Everything the Shifts page shows, in one read. */

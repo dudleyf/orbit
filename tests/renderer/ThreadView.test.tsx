@@ -35,7 +35,7 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
     title: 'Tidy the release script',
     sync: null,
     renamable: true,
-    folder: '~/work/vale',
+    folder: '~/work/harbor',
     extraFolders: [],
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
@@ -124,20 +124,19 @@ function fakeBridge(first: SessionThread) {
 const showFolders = (t: SessionThread, ref: SessionRef = t.ref) => {
   const f = fakeBridge(t)
   Object.assign(f.fake.sessions, {
-    folders: vi.fn(async () => ['/Users/me/work/vale', '/Users/me/work/section']),
+    folders: vi.fn(async () => ['/Users/me/work/harbor', '/Users/me/work/cypress']),
     chooseFolder: vi.fn(async () => null),
     setExtraFolders: vi.fn(async (_ref: SessionRef, folders: string[]) => folders),
   })
-  render(<ThreadView bridge={f.bridge} sessionRef={ref} onBack={vi.fn()} onShow={vi.fn()} />)
+  render(<ThreadView bridge={f.bridge} sessionRef={ref} onShow={vi.fn()} />)
   return f as typeof f & { fake: { sessions: { setExtraFolders: MockInstance } } }
 }
 
 const show = (t: SessionThread, ref: SessionRef = t.ref) => {
   const f = fakeBridge(t)
-  const onBack = vi.fn()
   const onShow = vi.fn()
-  const view = render(<ThreadView bridge={f.bridge} sessionRef={ref} onBack={onBack} onShow={onShow} />)
-  return { ...f, onBack, onShow, view }
+  const view = render(<ThreadView bridge={f.bridge} sessionRef={ref} onShow={onShow} />)
+  return { ...f, onShow, view }
 }
 
 const approval = (id: string, command: string): PendingRequest =>
@@ -167,25 +166,26 @@ function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clien
 }
 
 describe('ThreadView', () => {
-  describe('follow-up suggestions', () => {
+  describe('contextual replies', () => {
+    const suggested = 'Compare the rollback and packaging checks before release.'
     const finished = (over: Partial<SessionThread> = {}) => thread({
       thread: { items: [
         { kind: 'user', id: 'u', text: 'Check the release script', at: null },
         { kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null },
       ] },
+      contextualReply: { id: 'a', text: suggested },
       ...over,
     })
-    const use = { name: /Use suggested reply/ }
     const message = { name: 'Message' }
 
-    it.each(['claude', 'codex', 'gemini', 'dot'] as const)('lets a %s reply be edited before sending', async (provider) => {
+    it.each(['claude', 'codex', 'gemini'] as const)('lets a %s reply be edited before sending', async (provider) => {
       const { fake } = show(finished({ provider, run: null, ref: OUTSIDE_REF, answerComplete: true }))
-      const button = await screen.findByRole('button', use)
+      expect(await screen.findByText(suggested)).toBeVisible()
       const box = screen.getByRole('combobox', message)
       expect(box).toHaveValue('')
-      fireEvent.keyDown(box, { key: 'Enter' })
-      fireEvent.click(button)
-      expect(box).toHaveValue('Could you review the release checklist?')
+      act(() => box.focus())
+      expect(fireEvent.keyDown(box, { key: 'ArrowRight' })).toBe(false)
+      expect(box).toHaveValue(suggested)
       expect(box).toHaveFocus()
       expect(fake.sessions.reply).not.toHaveBeenCalled()
       fireEvent.change(box, { target: { value: 'Review only the packaging steps.' } })
@@ -193,37 +193,151 @@ describe('ThreadView', () => {
       await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledWith(OUTSIDE_REF, 'Review only the packaging steps.', []))
     })
 
+    it('Tab puts the complete visible suggestion into an editable draft and keeps focus', async () => {
+      const topic = 'the release checklist for packaging desktop builds and testing updates on supported Macs'
+      const prompt = `Could you review ${topic}?`
+      const { fake } = show(finished({
+        contextualReply: { id: 'a', text: prompt },
+        thread: { items: [{ kind: 'assistant', id: 'a', text: `I can review ${topic}.`, at: null }] },
+      }))
+      const suggestion = await screen.findByText(prompt)
+      expect(suggestion).toBeVisible()
+      expect(screen.queryByRole('button', { name: /^Use\b/ })).toBeNull()
+      const box = screen.getByRole('combobox', message)
+      act(() => box.focus())
+      expect(box).toHaveValue('')
+      expect(box).toHaveAccessibleDescription(`Suggested reply. ${prompt} Press Tab or Right Arrow to edit, Enter to send, or Escape to dismiss.`)
+      expect(fireEvent.keyDown(box, { key: 'Tab' })).toBe(false)
+      expect(box).toHaveValue(prompt)
+      expect(box).toHaveFocus()
+      expect(box).toHaveProperty('selectionStart', prompt.length)
+      expect(box).not.toHaveAttribute('aria-description')
+      expect(suggestion).not.toBeInTheDocument()
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+      expect(fireEvent.keyDown(box, { key: 'Tab' })).toBe(true)
+    })
+
+    it('Enter sends the visible suggestion once and leaves a rejected reply ready to edit and retry', async () => {
+      const { fake } = show(finished())
+      const sent = deferred<SessionRef>()
+      fake.sessions.reply.mockReturnValueOnce(sent.promise)
+      const suggestion = await screen.findByText(suggested)
+      const box = screen.getByRole('combobox', message)
+      act(() => box.focus())
+      fireEvent.keyDown(box, { key: 'Enter' })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(fake.sessions.reply).toHaveBeenCalledExactlyOnceWith(RUN_REF, suggested, [])
+      expect(suggestion).not.toBeInTheDocument()
+      await act(async () => sent.reject(new Error('Reply failed')))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Reply failed')
+      expect(box).toHaveValue(suggested)
+      expect(box).toHaveFocus()
+      fireEvent.keyDown(box, { key: 'Enter', repeat: true })
+      expect(fake.sessions.reply).toHaveBeenCalledOnce()
+      fireEvent.change(box, { target: { value: 'Review the packaging steps.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(box).toHaveValue(''))
+      expect(fake.sessions.reply).toHaveBeenNthCalledWith(2, RUN_REF, 'Review the packaging steps.', [])
+      expect(screen.queryByText(suggested)).toBeNull()
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(fake.sessions.reply).toHaveBeenCalledTimes(2)
+    })
+
     it('respects an existing draft, IME keys, dismissal and later turns', async () => {
       const { set, emit, fake } = show(finished())
-      await screen.findByRole('button', use)
+      await screen.findByText(suggested)
       const box = screen.getByRole('combobox', message)
       fireEvent.change(box, { target: { value: ' ' } })
-      expect(screen.queryByRole('button', use)).toBeNull()
+      expect(screen.queryByText(suggested)).toBeNull()
       fireEvent.keyDown(box, { key: 'ArrowRight' })
+      expect(fireEvent.keyDown(box, { key: 'Tab' })).toBe(true)
+      fireEvent.keyDown(box, { key: 'Enter' })
       expect(box).toHaveValue(' ')
       fireEvent.change(box, { target: { value: '' } })
+      expect(screen.getByText(suggested)).toBeVisible()
       fireEvent.keyDown(box, { key: 'ArrowRight', isComposing: true })
       fireEvent.keyDown(box, { key: 'ArrowRight', shiftKey: true })
+      expect(fireEvent.keyDown(box, { key: 'Tab', isComposing: true })).toBe(true)
+      expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true)
+      fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 })
+      fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
+      fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
       expect(box).toHaveValue('')
-      fireEvent.keyDown(box, { key: 'Escape' })
-      expect(screen.queryByRole('button', use)).toBeNull()
-      set(finished({ thread: { items: [{ kind: 'assistant', id: 'b', text: 'I can draft a welcome email.', at: null }] } }))
+      expect(fireEvent.keyDown(box, { key: 'Escape', isComposing: true })).toBe(true)
+      expect(screen.getByText(suggested)).toBeVisible()
+      expect(fireEvent.keyDown(box, { key: 'Escape' })).toBe(false)
+      expect(screen.queryByText(suggested)).toBeNull()
+      fireEvent.keyDown(box, { key: 'Enter' })
+      set(finished({ contextualReply: { id: 'b', text: 'Could you draft a welcome email?' }, thread: { items: [{ kind: 'assistant', id: 'b', text: 'I can draft a welcome email.', at: null }] } }))
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
-      await screen.findByRole('button', use)
+      await screen.findByText('Could you draft a welcome email?')
       fireEvent.keyDown(box, { key: 'ArrowRight' })
       expect(box).toHaveValue('Could you draft a welcome email?')
       expect(fake.sessions.reply).not.toHaveBeenCalled()
     })
 
+    it('shows no template for old records and rejects stale or malformed replies', async () => {
+      const { set, emit, fake } = show(finished({ contextualReply: undefined }))
+      const box = await screen.findByRole('combobox', message)
+      expect(screen.queryByText(suggested)).toBeNull()
+      expect(screen.queryByText('Could you review the release checklist?')).toBeNull()
+      for (const hint of [
+        { id: 'old-answer', text: suggested },
+        { id: 'a', text: '/deploy' },
+        { id: 'a', text: 'Review packaging.\nDeploy now.' },
+      ]) {
+        set(finished({ contextualReply: hint }))
+        await act(async () => emit({ kind: 'thread', key: 'run:r1' }))
+        expect(box).not.toHaveAttribute('aria-description')
+        fireEvent.keyDown(box, { key: 'Enter' })
+      }
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+      set(finished())
+      act(() => emit({ kind: 'sessions' }))
+      expect(await screen.findByText(suggested)).toBeVisible()
+    })
+
+    it('retires the hint on a setting change before the refreshed thread arrives', async () => {
+      const { fake, emit } = show(finished())
+      await screen.findByText(suggested)
+      const reply = deferred<SessionThread>()
+      fake.sessions.thread.mockReturnValueOnce(reply.promise)
+      act(() => emit({ kind: 'settings', key: 'housekeeping.suggestedReplies' }))
+      const box = screen.getByRole('combobox', message)
+      expect(screen.queryByText(suggested)).toBeNull()
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+      await act(async () => reply.resolve(finished({ contextualReply: undefined })))
+      expect(screen.queryByText(suggested)).toBeNull()
+    })
+
+    it('does not accept a suggestion while a file is being read or attached', async () => {
+      const { fake } = show(finished())
+      await screen.findByText(suggested)
+      const box = screen.getByRole('combobox', message)
+      pasteFiles(box, [new File(['notes'], 'notes.txt', { type: 'text/plain' })])
+      expect(screen.queryByText(suggested)).toBeNull()
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(fake.sessions.reply).not.toHaveBeenCalled()
+      await screen.findByRole('button', { name: 'Remove notes.txt' })
+      expect(screen.queryByText(suggested)).toBeNull()
+      expect(fireEvent.keyDown(box, { key: 'Tab' })).toBe(true)
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledExactlyOnceWith(RUN_REF, '', [
+        expect.objectContaining({ name: 'notes.txt' }),
+      ]))
+    })
+
     it('retires the old suggestion as soon as a handwritten reply succeeds, before the thread refresh', async () => {
       const { fake } = show(finished())
-      await screen.findByRole('button', use)
+      await screen.findByText(suggested)
       const box = screen.getByRole('combobox', message)
       fireEvent.change(box, { target: { value: 'Check the rollback steps instead.' } })
       fireEvent.keyDown(box, { key: 'Enter' })
       await waitFor(() => expect(box).toHaveValue(''))
       expect(fake.sessions.reply).toHaveBeenCalledOnce()
-      expect(screen.queryByRole('button', use)).toBeNull()
+      expect(screen.queryByText(suggested)).toBeNull()
     })
 
     it.each<Partial<SessionThread>>([
@@ -236,7 +350,7 @@ describe('ThreadView', () => {
     ])('gives work in progress and pending actions precedence (%o)', async (over) => {
       show(finished(over))
       await screen.findByText('I can review the release checklist.')
-      expect(screen.queryByRole('button', use)).toBeNull()
+      expect(screen.queryByText(suggested)).toBeNull()
     })
   })
 
@@ -401,7 +515,7 @@ describe('ThreadView', () => {
   })
 
   it('a session started in a worktree shows the branch mark first in the host corner; one outside a worktree has none', async () => {
-    const { view } = show(thread({ worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' } }))
+    const { view } = show(thread({ worktree: { name: 'fix-login', path: '~/work/harbor/.claude/worktrees/fix-login' } }))
     const header = (await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!
     const mark = header.querySelector('[data-worktree="fix-login"]')!
     expect(mark.parentElement!.firstElementChild).toBe(mark)
@@ -412,23 +526,23 @@ describe('ThreadView', () => {
   })
 
   it('a session with extra folders shows +N after the folder name, every folder in the hover title', async () => {
-    show(thread({ extraFolders: ['~/work/orbit', '~/work/section'] }))
+    show(thread({ extraFolders: ['~/work/orbit', '~/work/cypress'] }))
     const header = (await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!
-    const label = header.querySelector('[title^="~/work/vale"]')!
-    expect(label).toHaveAttribute('title', '~/work/vale\n~/work/orbit\n~/work/section')
-    expect(label).toHaveTextContent(/^· vale \+2$/)
+    const label = header.querySelector('[title^="~/work/harbor"]')!
+    expect(label).toHaveAttribute('title', '~/work/harbor\n~/work/orbit\n~/work/cypress')
+    expect(label).toHaveTextContent(/^· harbor \+2$/)
   })
 
   it("a run's composer shows its extra folders as chips, and adding one from + saves the run's new list", async () => {
-    const { fake } = showFolders(thread({ extraFolders: ['~/work/orbit'], run: run({ id: 'r1', provider: 'claude', folder: '/Users/me/work/vale', extraFolders: ['/Users/me/work/orbit'] }) }))
+    const { fake } = showFolders(thread({ extraFolders: ['~/work/orbit'], run: run({ id: 'r1', provider: 'claude', folder: '/Users/me/work/harbor', extraFolders: ['/Users/me/work/orbit'] }) }))
     const list = await screen.findByRole('list', { name: 'Extra folders' })
     expect(within(list).getByRole('listitem')).toHaveAttribute('title', '/Users/me/work/orbit')
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'section' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('menuitem', { name: 'section' }))
-    await waitFor(() => expect(fake.sessions.setExtraFolders).toHaveBeenCalledWith(RUN_REF, ['/Users/me/work/orbit', '/Users/me/work/section']))
-    await waitFor(() => expect(within(list).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['orbit', 'section']))
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'cypress' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cypress' }))
+    await waitFor(() => expect(fake.sessions.setExtraFolders).toHaveBeenCalledWith(RUN_REF, ['/Users/me/work/orbit', '/Users/me/work/cypress']))
+    await waitFor(() => expect(within(list).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['orbit', 'cypress']))
   })
 
   it('a session Orbit does not run offers no Add folder', async () => {
@@ -442,7 +556,7 @@ describe('ThreadView', () => {
 
   it('a session whose folder git has read shows the git chip on the meta line after the folder', async () => {
     const git = { branch: 'fix-login', head: 'a1b2c3d', state: 'committed' as const, changed: 0, ahead: 2, base: 'main', gone: false }
-    show(thread({ worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' }, git }))
+    show(thread({ worktree: { name: 'fix-login', path: '~/work/harbor/.claude/worktrees/fix-login' }, git }))
     const header = (await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!
     const chip = header.querySelector('[data-git="committed"]')!
     expect(chip.querySelector('[data-git-face]')!.textContent).toBe('fix-login · committed')
@@ -450,7 +564,7 @@ describe('ThreadView', () => {
     // worktree badge.
     const meta = chip.parentElement!
     expect(meta.tagName).toBe('P')
-    expect(meta.textContent).toMatch(/ · vale · fix-login · committedBranch fix-login, committed Connect in Terminal$/)
+    expect(meta.textContent).toMatch(/ · harbor · fix-login · committedBranch fix-login, committed Connect in Terminal$/)
     expect(header.querySelector('[data-worktree="fix-login"]')).not.toBeNull()
     expect(header.querySelector('h1')!.parentElement!.contains(chip)).toBe(false)
     fireEvent.mouseEnter(chip)
@@ -458,11 +572,11 @@ describe('ThreadView', () => {
   })
 
   it('a session that created tickets leads its title with the ticket chip, whose items open the ticket', async () => {
-    const tickets = (['INT-1', 'INT-2'] as const).map((id) => ({
+    const tickets = (['SAMPLE-5001', 'SAMPLE-5002'] as const).map((id) => ({
       id,
       title: `${id} title`,
       description: null,
-      url: `https://linear.app/sectionai/issue/${id}/x`,
+      url: `https://linear.app/example-workspace/issue/${id}/x`,
       status: 'Done',
       statusType: 'completed' as const,
       updatedAt: null,
@@ -472,15 +586,15 @@ describe('ThreadView', () => {
     const f = fakeBridge(thread({ tickets }))
     render(
       <OpenExternal.Provider value={open}>
-        <ThreadView bridge={f.bridge} sessionRef={thread({ tickets }).ref} onBack={vi.fn()} onShow={vi.fn()} />
+        <ThreadView bridge={f.bridge} sessionRef={thread({ tickets }).ref} onShow={vi.fn()} />
       </OpenExternal.Provider>,
     )
     const heading = await screen.findByRole('heading', { name: 'Tidy the release script' })
     const chip = within(heading.closest('header')!).getByRole('button', { name: '2 Linear tickets, 2 done' })
     expect(chip.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(chip)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'INT-2 · Done · INT-2 title' }))
-    expect(open).toHaveBeenCalledWith('https://linear.app/sectionai/issue/INT-2/x')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'SAMPLE-5002 · Done · SAMPLE-5002 title' }))
+    expect(open).toHaveBeenCalledWith('https://linear.app/example-workspace/issue/SAMPLE-5002/x')
   })
 
   it('a session with no tickets has no chip', async () => {
@@ -511,7 +625,7 @@ describe('ThreadView', () => {
   })
 
   it('shows the header, the user and assistant text, and tool calls folded into one line that expands', async () => {
-    const { onBack } = show(thread())
+    show(thread())
     expect(await screen.findByRole('heading', { name: 'Tidy the release script' })).toBeInTheDocument()
     expect(screen.getByText('Finished')).toBeInTheDocument()
     expect(screen.getByText('Anthropic')).toBeInTheDocument()
@@ -533,8 +647,7 @@ describe('ThreadView', () => {
       expect(el.style.getPropertyValue('--text-color')).toBe('')
     }
     expect(screen.getByRole('button', { name: 'Read 1 file' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Home' }))
-    expect(onBack).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Home' })).toBeNull()
   })
 
   it('ends the thread with what the agent is on while its turn runs, after its commands; nothing of it without a step', async () => {
@@ -583,8 +696,8 @@ describe('ThreadView', () => {
     expect(fold).toHaveAttribute('aria-expanded', 'false')
     const thumbs = fold.closest('li')!.querySelectorAll<HTMLElement>('button[data-image-href]')
     expect([...thumbs].map((t) => [t.dataset.imageHref, t.dataset.imageFolder])).toEqual([
-      ['/Users/me/icon/orrery.png', '~/work/vale'],
-      ['renders/eclipse.webp', '~/work/vale'],
+      ['/Users/me/icon/orrery.png', '~/work/harbor'],
+      ['renders/eclipse.webp', '~/work/harbor'],
     ])
   })
 
@@ -604,7 +717,7 @@ describe('ThreadView', () => {
             {
               kind: 'assistant',
               id: 'a',
-              text: '**Reading:** it works.\n\n- first `step`\n- see [the docs](https://example.com/docs), [a file](src/a.ts#L12), [the draft](/Users/chad/drafts/front-door.md) and [mail](mailto:a@b.co)\n\n```sh\npnpm test\n```',
+              text: '**Reading:** it works.\n\n- first `step`\n- see [the docs](https://example.com/docs), [a file](src/a.ts#L12), [the draft](/Users/example/drafts/front-door.md) and [mail](mailto:a@b.co)\n\n```sh\npnpm test\n```',
               at: null,
             },
           ],
@@ -618,12 +731,12 @@ describe('ThreadView', () => {
     expect(screen.getByRole('generic', { name: 'sh code' }).tagName).toBe('PRE')
     expect(screen.getByRole('generic', { name: 'sh code' })).toHaveTextContent('pnpm test')
     fireEvent.click(screen.getByRole('link', { name: 'the docs' }))
-    expect(fake.openLink).toHaveBeenCalledWith('https://example.com/docs', '~/work/vale')
+    expect(fake.openLink).toHaveBeenCalledWith('https://example.com/docs', '~/work/harbor')
     // File links open through the same opener with the session's folder, which a relative one is in.
     fireEvent.click(screen.getByRole('link', { name: 'the draft' }))
-    expect(fake.openLink).toHaveBeenLastCalledWith('/Users/chad/drafts/front-door.md', '~/work/vale')
+    expect(fake.openLink).toHaveBeenLastCalledWith('/Users/example/drafts/front-door.md', '~/work/harbor')
     fireEvent.click(screen.getByRole('link', { name: 'a file' }))
-    expect(fake.openLink).toHaveBeenLastCalledWith('src/a.ts#L12', '~/work/vale')
+    expect(fake.openLink).toHaveBeenLastCalledWith('src/a.ts#L12', '~/work/harbor')
     expect(fake.openExternal).not.toHaveBeenCalled()
     // Another scheme has nowhere to open: its text shows without a link.
     expect(screen.queryByRole('link', { name: 'mail' })).not.toBeInTheDocument()
@@ -684,14 +797,14 @@ describe('ThreadView', () => {
   })
 
   it("shows a Codex reply's file citations as file names that open the file", async () => {
-    const text = ':codex-file-citation{path="/out/Marsh - Responses.xlsx" artifact_kind="workbook" purpose="output"}\n\n1. **Reports.** Done.'
+    const text = ':codex-file-citation{path="/out/Northwind - Responses.xlsx" artifact_kind="workbook" purpose="output"}\n\n1. **Reports.** Done.'
     const { fake } = show(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text, at: null }] } }))
-    const file = await screen.findByText('Marsh - Responses.xlsx')
+    const file = await screen.findByText('Northwind - Responses.xlsx')
     expect(file.tagName).toBe('CODE')
-    const link = screen.getByRole('link', { name: 'Marsh - Responses.xlsx' })
-    expect(link).toHaveAttribute('title', '/out/Marsh - Responses.xlsx')
+    const link = screen.getByRole('link', { name: 'Northwind - Responses.xlsx' })
+    expect(link).toHaveAttribute('title', '/out/Northwind - Responses.xlsx')
     fireEvent.click(link)
-    expect(fake.openLink).toHaveBeenCalledWith('/out/Marsh - Responses.xlsx', '~/work/vale')
+    expect(fake.openLink).toHaveBeenCalledWith('/out/Northwind - Responses.xlsx', '~/work/harbor')
     expect(screen.getByText('Reports.')).toBeInTheDocument()
     expect(screen.queryByText(/codex-file-citation/)).not.toBeInTheDocument()
   })
@@ -1043,7 +1156,7 @@ describe('ThreadView', () => {
       if (duplicate) items[498]!.text = '![last](out/last.png)'
       items[499]!.text = '![last](out/last.png)'
       const f = fakeBridge(thread({ thread: { items } }))
-      render(<ImageViewer><ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} /></ImageViewer>)
+      render(<ImageViewer><ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} /></ImageViewer>)
       const thumb = (await screen.findAllByAltText('last.png')).at(-1)!
       expect(screen.queryByAltText('first.png')).toBeNull()
       fireEvent.click(thumb)
@@ -1110,7 +1223,7 @@ describe('ThreadView', () => {
     it('restores the saved start when only a few messages remain after it', async () => {
       const f = fakeBridge(thread({ thread: { items: replies(500) } }))
       const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id460', index: 460 } }
-      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} />)
       const { size } = layout(view)
       await screen.findByText('Reply 460')
       expect(screen.queryByText('Reply 459')).toBeNull()
@@ -1121,7 +1234,7 @@ describe('ThreadView', () => {
       const items = replies(500).filter((item) => item.id !== 'id420')
       const f = fakeBridge(thread({ thread: { items } }))
       const visit: Visit = { key: 'session:run:r1', scroll: 500, threadStart: { id: 'id420', index: 420 } }
-      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} />)
       const { size } = layout(view)
       await screen.findByText('Reply 421')
       expect(screen.queryByText('Reply 419')).toBeNull()
@@ -1161,7 +1274,7 @@ describe('ThreadView', () => {
       const t = thread({ thread: { items } })
       const f = fakeBridge(t)
       const visit: Visit = { key: 'session:run:r1' }
-      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} />)
       const view = open()
       const { scrollTo } = layout(view)
       const tail = await screen.findByText('Reply 1099')
@@ -1238,7 +1351,7 @@ describe('ThreadView', () => {
       const { intersect } = watchHistory()
       const f = fakeBridge(thread({ thread: { items: replies(500) } }))
       const visit: Visit = { key: 'session:run:r1' }
-      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} />)
       const view = open()
       const { scrollTo } = layout(view)
       const earlier = await screen.findByRole('button', { name: 'Load earlier messages' })
@@ -1259,7 +1372,7 @@ describe('ThreadView', () => {
     it('holds the first approval through Back and resize until the reader moves', async () => {
       const f = fakeBridge(thread({ thread: { items: replies(500) }, pending: [approval('p1', 'git push')] }))
       const visit: Visit = { key: 'session:run:r1' }
-      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onBack={vi.fn()} onShow={vi.fn()} />)
+      const open = () => render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} />)
       const view = open()
       const first = layout(view)
       await screen.findByText('git push')
@@ -1475,6 +1588,141 @@ describe('ThreadView', () => {
       })
     })
 
+    it.each(['bottom', 'history'])('follows a local reply sent from %s through composer resize and delayed output', async (from) => {
+      const t = thread()
+      const { view, fake, set, emit } = show(t)
+      const { scroller, size, grow, scrollTo } = layout(view)
+      const sent = deferred<SessionRef>()
+      fake.sessions.reply.mockReturnValueOnce(sent.promise)
+      const box = await screen.findByRole('combobox', { name: 'Message' })
+      if (from === 'history') scrollTo(1000)
+      const replyText = 'Review the changes.\nInclude a summary.'
+      fireEvent.change(box, { target: { value: replyText } })
+      size.clientHeight = 420
+      grow(0)
+      expect(size.scrollTop).toBe(from === 'history' ? 1000 : 2580)
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(fake.sessions.reply).toHaveBeenCalledExactlyOnceWith(RUN_REF, replyText, [])
+      expect(size.scrollTop).toBe(from === 'history' ? 1000 : 2580)
+
+      await act(async () => sent.resolve(RUN_REF))
+      expect(box).toHaveValue('')
+      expect(size.scrollTop).toBe(2580)
+      size.clientHeight = 500
+      size.scrollTop = 2500 // Chromium clamps the previous end when the composer clears.
+
+      const withReply: SessionThread = { ...t, thread: { items: [
+        ...t.thread!.items, { kind: 'user', id: 'sent', text: replyText, at: null },
+      ] } }
+      set(withReply)
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText(/Include a summary\./)
+      size.scrollHeight += 180
+      fireEvent.scroll(scroller)
+      grow(0)
+      expect(size.scrollTop).toBe(2680)
+      await addItem(withReply, 'Reviewing the changes', set, emit)
+      size.scrollHeight += 140
+      // The event from the last placement can arrive after new output has changed the scroll range.
+      fireEvent.scroll(scroller)
+      grow(0)
+      expect(size.scrollTop).toBe(2820)
+
+      scrollTo(900)
+      grow(160)
+      expect(size.scrollTop).toBe(900)
+    })
+
+    it('reveals a reply that rendered before the send was acknowledged', async () => {
+      const t = thread()
+      const { view, fake, set, emit } = show(t)
+      const { scroller, size, grow, scrollTo } = layout(view)
+      const sent = deferred<SessionRef>()
+      fake.sessions.reply.mockReturnValueOnce(sent.promise)
+      const box = await screen.findByRole('combobox', { name: 'Message' })
+      scrollTo(1000)
+      expect(scroller).not.toHaveAttribute('data-follow-end')
+      fireEvent.change(box, { target: { value: 'Check the build.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(scroller).toHaveAttribute('data-follow-end')
+      grow(90) // A thumbnail above the viewport finishes loading while the send is pending.
+      set({ ...t, thread: { items: [
+        ...t.thread!.items, { kind: 'user', id: 'sent', text: 'Check the build.', at: null },
+      ] } })
+      act(() => emit({ kind: 'thread', key: 'run:r1' }))
+      await screen.findByText('Check the build.')
+      grow(180)
+      expect(size.scrollTop).toBe(1000)
+      await act(async () => sent.resolve(RUN_REF))
+      expect(size.scrollTop).toBe(2770)
+    })
+
+    it.each(['history', 'approval', 'moved from approval'])('keeps the reader at %s when a reply is refused', async (from) => {
+      const t = thread(from === 'history' ? {} : { pending: [approval('p1', 'pwd')] })
+      const { view, fake } = show(t)
+      const { scroller, size, grow, scrollTo } = layout(view)
+      const sent = deferred<SessionRef>()
+      fake.sessions.reply.mockReturnValueOnce(sent.promise)
+      const box = await screen.findByRole('combobox', { name: 'Message' })
+      if (from === 'history') scrollTo(1000)
+      const before = from === 'history' ? 1000 : 2000
+      fireEvent.change(box, { target: { value: 'Check the build.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(size.scrollTop).toBe(before)
+      if (from === 'moved from approval') scrollTo(900)
+      await act(async () => sent.reject(new Error('Reply refused')))
+      expect(await screen.findByText('Reply refused')).toBeInTheDocument()
+      expect(scroller).not.toHaveAttribute('data-follow-end')
+      expect(box).toHaveValue('Check the build.')
+      grow(180)
+      expect(size.scrollTop).toBe(from === 'approval' ? 2180 : from === 'history' ? 1000 : 900)
+    })
+
+    it.each([true, false])('keeps a scroll up before reply acknowledgement (scroll event delivered: %s)', async (delivered) => {
+      const t = thread()
+      const { view, fake, set, emit } = show(t)
+      const { size, grow, scrollTo } = layout(view)
+      const sent = deferred<SessionRef>()
+      fake.sessions.reply.mockReturnValueOnce(sent.promise)
+      const box = await screen.findByRole('combobox', { name: 'Message' })
+      fireEvent.change(box, { target: { value: 'Keep going.' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(fake.sessions.reply).toHaveBeenCalledOnce()
+      if (delivered) scrollTo(900)
+      else size.scrollTop = 900
+      await act(async () => sent.resolve(RUN_REF))
+      expect(box).toHaveValue('')
+      await addItem(t, 'The next response', set, emit)
+      grow(180)
+      expect(size.scrollTop).toBe(900)
+    })
+
+    it('follows a shorter transcript when carried shells disappear before the reply renders', async () => {
+      const shell = { id: 's1', command: 'pwd', stdout: '/work/project', stderr: '', exitCode: 0, signal: null, error: null, stopped: false, running: false }
+      const t = thread({ shells: [shell] })
+      const { view, set, emit } = show(t)
+      const { scroller, size, grow } = layout(view)
+      await screen.findByText('! pwd')
+      expect(size.scrollTop).toBe(2500)
+      size.scrollHeight = 2760
+      size.scrollTop = 2260 // Layout clamps the offset before delivering scroll or resize.
+      act(() => emit({ kind: 'shells', key: 'run:r1', shells: [] }))
+      expect(screen.queryByText('! pwd')).toBeNull()
+      await addItem({ ...t, shells: [] }, 'The next response', set, emit)
+      size.scrollHeight += 400
+      fireEvent.scroll(scroller)
+      grow(0)
+      expect(size.scrollTop).toBe(2660)
+
+      size.scrollHeight -= 180
+      size.scrollTop = 2480
+      fireEvent.scroll(scroller)
+      grow(0)
+      expect(size.scrollTop).toBe(2480)
+      grow(120)
+      expect(size.scrollTop).toBe(2600)
+    })
+
     it('once the approvals it opened on are answered, a later one does not take the view', async () => {
       const t = thread({ pending: [approval('p1', 'rm -rf build')] })
       const { view, emit, set } = show(t)
@@ -1501,7 +1749,7 @@ describe('ThreadView', () => {
       size.scrollHeight = 3400
       await addItem(t, 'Waiting on one approval.', set, emit)
       expect(size.scrollTop).toBe(2900)
-      // Screenshots above loading after the view opened (TOOL-330): the approval stays on screen, at the end.
+      // Screenshots above loading after the view opened: the approval stays on screen, at the end.
       grow(240)
       expect(size.scrollTop).toBe(3140)
     })
@@ -1574,14 +1822,14 @@ describe('ThreadView', () => {
     show(asked, OUTSIDE_REF)
     const box = await screen.findByRole('group', { name: 'Needs you' })
     expect([...box.querySelectorAll<HTMLElement>('button[data-image-href]')].map((b) => [b.dataset.imageHref, b.dataset.imageFolder])).toEqual([
-      ['renders/a.png', '~/work/vale'],
-      ['/tmp/b.png', '~/work/vale'],
-      ['renders/c.png', '~/work/vale'],
+      ['renders/a.png', '~/work/harbor'],
+      ['/tmp/b.png', '~/work/harbor'],
+      ['renders/c.png', '~/work/harbor'],
     ])
   })
 
   it('resolves the paths in a session that moved into a worktree against that worktree, still naming it by where it started', async () => {
-    const WT = '~/work/vale/.claude/worktrees/fix'
+    const WT = '~/work/harbor/.claude/worktrees/fix'
     const moved = thread({
       ref: OUTSIDE_REF,
       run: null,
@@ -1607,7 +1855,7 @@ describe('ThreadView', () => {
     fireEvent.click(screen.getByRole('link', { name: 'the notes' }))
     expect(fake.openLink).toHaveBeenCalledWith('docs/notes.md', WT)
     // The header still names it by the folder it started in.
-    expect(screen.getAllByTitle('~/work/vale').length).toBeGreaterThan(0)
+    expect(screen.getAllByTitle('~/work/harbor').length).toBeGreaterThan(0)
     expect(screen.queryByTitle(WT)).toBeNull()
   })
 
@@ -1623,7 +1871,7 @@ describe('ThreadView', () => {
     show(thread({ pending: [question] }))
     const card = await screen.findByRole('group', { name: 'Needs you' })
     const thumb = card.querySelector<HTMLElement>('button[data-image-href]')!
-    expect([thumb.dataset.imageHref, thumb.dataset.imageFolder]).toEqual(['out/q.png', '~/work/vale'])
+    expect([thumb.dataset.imageHref, thumb.dataset.imageFolder]).toEqual(['out/q.png', '~/work/harbor'])
   })
 
   it('a next-step answer that did not send says so and can be picked again; a blocked reply keeps the answers off', async () => {
@@ -1683,7 +1931,7 @@ describe('ThreadView', () => {
 
   describe('the ChatGPT dot', () => {
     /** The composer's folder fact: the folder's name, titled with its path. */
-    const folderFacts = () => screen.queryAllByTitle('~/work/vale').map((el) => el.textContent).filter((t) => t === 'vale')
+    const folderFacts = () => screen.queryAllByTitle('~/work/harbor').map((el) => el.textContent).filter((t) => t === 'harbor')
     const dotThread = (over: Partial<SessionThread> = {}) =>
       thread({
         provider: 'dot',
@@ -1754,7 +2002,7 @@ describe('ThreadView', () => {
     it("another session's reply box still names its model and folder", async () => {
       show(thread({ title: 'Claude one' }))
       await screen.findByRole('heading', { name: 'Claude one' })
-      expect(folderFacts()).toEqual(['vale'])
+      expect(folderFacts()).toEqual(['harbor'])
     })
   })
 
@@ -1971,7 +2219,7 @@ describe('ThreadView', () => {
     const f = fakeBridge(t)
     const view = (covered: boolean) => (
       <Covered.Provider value={covered}>
-        <ThreadView bridge={f.bridge} sessionRef={t.ref} onBack={vi.fn()} onShow={vi.fn()} />
+        <ThreadView bridge={f.bridge} sessionRef={t.ref} onShow={vi.fn()} />
       </Covered.Provider>
     )
     const { rerender } = render(view(true))
@@ -2022,7 +2270,7 @@ describe('ThreadView', () => {
   it('shows why a session cannot load', async () => {
     const f = fakeBridge(thread())
     f.fake.sessions.thread.mockRejectedValueOnce(new Error('Unknown session'))
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('Unknown session')
   })
 })
@@ -2068,7 +2316,7 @@ describe('ThreadView: live refresh', () => {
     const read = vi.fn(async (ref: SessionRef, base: number | null) =>
       structuredClone(await updates.read(ref, base, f.fake.sessions.thread)))
     f.bridge.sessions.threadUpdate = read
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onShow={vi.fn()} />)
     const original = await screen.findByText('Done: the script now checks the tag first.')
     const initial = await read.mock.results[0]!.value
     expect(read).toHaveBeenNthCalledWith(1, RUN_REF, null, { opened: true })
@@ -2098,7 +2346,7 @@ describe('ThreadView: live refresh', () => {
       .mockResolvedValueOnce({ revision: 1, data: thread() })
       .mockResolvedValueOnce({ revision: 3, base: 2, data, thread: {}, changes: { prefix: 4, suffix: 0, items: [] } })
     f.bridge.sessions.threadUpdate = read
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onShow={vi.fn()} />)
     await screen.findByRole('heading', { name: 'Tidy the release script' })
     await act(async () => f.emit(change))
     expect(screen.getByRole('heading', { name: 'Recovered' })).toBeInTheDocument()
@@ -2107,7 +2355,7 @@ describe('ThreadView: live refresh', () => {
 
   it('skips streaming steps on other runs and still reads a batch that includes this one', async () => {
     const f = fakeBridge(thread())
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
     await act(async () => {})
     await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
     expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
@@ -2125,7 +2373,7 @@ describe('ThreadView: live refresh', () => {
     })
     const message = 'Active in the last 2 minutes'
     const f = fakeBridge(thread({ run: observed, reply: { mode: 'blocked', message } }))
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
     await screen.findByText(message)
     f.set(thread({ run: observed }))
     await act(async () => f.emit({ kind: 'sessions', runIds: ['another'] }))
@@ -2140,7 +2388,7 @@ describe('ThreadView: live refresh', () => {
     const second = deferred<SessionThread>()
     const third = deferred<SessionThread>()
     read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
-    render(<StrictMode><ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onBack={vi.fn()} onShow={vi.fn()} /></StrictMode>)
+    render(<StrictMode><ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onShow={vi.fn()} /></StrictMode>)
     await act(async () => {})
     expect(read.mock.calls).toEqual([[RUN_REF, { opened: true }]])
 
@@ -2176,7 +2424,7 @@ describe('ThreadView: live refresh', () => {
     const older = answer('older', 'Answer from the previous turn')
     const latest = answer('latest', 'Answer from the finished turn')
     const unread = run({ id: RUN_REF.id, provider: 'claude', status: 'idle', hasOutput: true, outputSeenAt: null })
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
     await act(async () => {})
 
     act(() => f.emit({ kind: 'sessions' })) // The newer turn completes while the first read is in flight.
@@ -2196,7 +2444,7 @@ describe('ThreadView: live refresh', () => {
     const stale = deferred<SessionThread>()
     const latest = deferred<SessionThread>()
     f.fake.sessions.thread.mockReturnValueOnce(stale.promise).mockReturnValueOnce(latest.promise)
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
     await act(async () => {})
     act(() => f.emit(change))
     await act(async () => stale.reject(new Error('Superseded failure')))
@@ -2217,7 +2465,7 @@ describe('ThreadView: live refresh', () => {
     const next = deferred<SessionThread>()
     const unmounted = deferred<SessionThread>()
     read.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise).mockReturnValueOnce(unmounted.promise)
-    const at = (ref: SessionRef) => <ThreadView bridge={f.bridge} sessionRef={ref} onBack={vi.fn()} onShow={vi.fn()} />
+    const at = (ref: SessionRef) => <ThreadView bridge={f.bridge} sessionRef={ref} onShow={vi.fn()} />
     const view = render(at(RUN_REF))
     await act(async () => {})
     act(() => f.emit(change))
@@ -2245,7 +2493,7 @@ describe('ThreadView: live refresh', () => {
     const reading = deferred<SessionThread>()
     f.fake.sessions.thread.mockReturnValueOnce(reading.promise)
     const onShow = vi.fn()
-    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onBack={vi.fn()} onShow={onShow} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onShow={onShow} />)
     await act(async () => {})
     act(() => {
       f.emit({ kind: 'outside' })
@@ -2262,7 +2510,7 @@ describe('ThreadView: live refresh', () => {
     const first = deferred<SessionThread>()
     const trailing = deferred<SessionThread>()
     f.fake.sessions.thread.mockReturnValueOnce(first.promise).mockReturnValueOnce(trailing.promise)
-    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onBack={vi.fn()} onShow={vi.fn()} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={OUTSIDE_REF} onShow={vi.fn()} />)
     await act(async () => {})
     const shell = { id: 's1', command: 'make', stdout: 'Starting', stderr: '', exitCode: null, signal: null, error: null, stopped: false, running: true }
     const shellChange = { kind: 'shells', key: 'run:r1' } as const
@@ -2361,9 +2609,11 @@ describe('ThreadView: where you left off', () => {
   it('what arrives while Chad is scrolled up is not seen until he scrolls back to the end', async () => {
     saveLeftOff('run:r1', AT_END)
     const { emit, set } = show(thread())
-    await screen.findByText('Done: the script now checks the tag first.')
-    const scroller = screen.getByRole('list', { name: 'Thread' }).parentElement!.parentElement!
+    const scroller = screen.getByRole('region', { name: 'Session transcript' })
     const size = stubScroller(scroller, { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 })
+    await screen.findByText('Done: the script now checks the tag first.')
+    expect(size.scrollTop).toBe(1500)
+    size.scrollTop = 0
     fireEvent.scroll(scroller)
     set(withItems(answer('a2', 'Tagged and pushed.')))
     act(() => emit({ kind: 'thread', key: 'run:r1' }))
@@ -2415,7 +2665,7 @@ describe('ThreadView: where you left off', () => {
     const f = fakeBridge(thread())
     const view = (covered: boolean) => (
       <Covered.Provider value={covered}>
-        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={vi.fn()} onShow={vi.fn()} />
+        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />
       </Covered.Provider>
     )
     const { rerender } = render(view(true))
@@ -2467,7 +2717,7 @@ describe("ThreadView: a session's unsent reply", () => {
   function showSessions(drafts: Drafts) {
     const f = fakeBridge(thread())
     const at = (ref: SessionRef) => (
-      <ThreadView key={sessionKey(ref)} bridge={f.bridge} sessionRef={ref} onBack={() => {}} onShow={() => {}} drafts={drafts} />
+      <ThreadView key={sessionKey(ref)} bridge={f.bridge} sessionRef={ref} onShow={() => {}} drafts={drafts} />
     )
     const view = render(at(RUN_REF))
     const box = () => screen.findByRole('combobox', { name: 'Message' })
@@ -2482,10 +2732,13 @@ describe("ThreadView: a session's unsent reply", () => {
     const { box, open, emit, set, fake } = showSessions(new Map())
     const sent = deferred<SessionRef>()
     fake.sessions.reply.mockReturnValueOnce(sent.promise)
-    set(thread({ thread: { items: [{ kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null }] } }))
+    const suggested = 'Could you review the release checklist?'
+    set(thread({
+      contextualReply: { id: 'a', text: suggested },
+      thread: { items: [{ kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null }] },
+    }))
     act(() => emit({ kind: 'thread', key: 'run:r1' }))
-    const use = { name: /Use suggested reply/ }
-    await screen.findByRole('button', use)
+    await screen.findByText(suggested)
     fireEvent.change(await box(), { target: { value: 'Check the other items.' } })
     fireEvent.keyDown(await box(), { key: 'Enter' })
     await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledOnce())
@@ -2493,7 +2746,61 @@ describe("ThreadView: a session's unsent reply", () => {
     expect(await open(RUN_REF)).toHaveValue('Check the other items.')
     await act(async () => sent.resolve(RUN_REF))
     expect(await box()).toHaveValue('')
-    expect(screen.queryByRole('button', use)).toBeNull()
+    expect(screen.queryByText(suggested)).toBeNull()
+  })
+
+  it('keeps a posted live reply from being suggested again after its draft is pruned', async () => {
+    const drafts: Drafts = new Map()
+    const { box, open, emit, set, fake, view } = showSessions(drafts)
+    const initial = thread({
+      contextualReply: { id: 'a', text: 'Could you review the release checklist?' },
+      thread: { items: [{ kind: 'assistant', id: 'a', text: 'I can review the release checklist.', at: null }] },
+      reply: { mode: 'continue', message: 'Sends into the live Claude session' },
+    })
+    const note = 'Waiting for the live session record'
+    const posted: SessionThread = { ...initial, reply: { mode: 'continue', message: note, unconfirmedLiveReply: true } }
+    const suggested = 'Could you review the release checklist?'
+    fake.sessions.reply.mockImplementationOnce(async (ref) => {
+      set(posted)
+      return ref
+    })
+    set(initial)
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    await screen.findByText(suggested)
+    const composer = await box()
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    await waitFor(() => expect(composer).toHaveValue(''))
+    expect(fake.sessions.reply).toHaveBeenCalledExactlyOnceWith(RUN_REF, suggested, [])
+
+    const other = thread({
+      ref: OTHER, run: null, answerComplete: true,
+      contextualReply: { id: 'b', text: 'Could you draft a welcome email?' },
+      thread: { items: [{ kind: 'assistant', id: 'b', text: 'I can draft a welcome email.', at: null }] },
+    })
+    view.rerender(<div />)
+    set(other)
+    await open(OTHER)
+    await screen.findByText('Could you draft a welcome email?')
+    expect(drafts.has(sessionKey(RUN_REF))).toBe(false)
+
+    set(posted)
+    const reopened = await open(RUN_REF)
+    await screen.findByText(note)
+    expect(screen.queryByText(suggested)).toBeNull()
+    fireEvent.keyDown(reopened, { key: 'Enter' })
+    expect(fake.sessions.reply).toHaveBeenCalledOnce()
+    fireEvent.change(reopened, { target: { value: 'Check the packaging steps.' } })
+    fireEvent.keyDown(reopened, { key: 'Enter' })
+    await waitFor(() => expect(reopened).toHaveValue(''))
+    expect(fake.sessions.reply).toHaveBeenNthCalledWith(2, RUN_REF, 'Check the packaging steps.', [])
+
+    set({
+      ...initial,
+      contextualReply: { id: 'c', text: 'Could you verify the update flow?' },
+      thread: { items: [{ kind: 'assistant', id: 'c', text: 'I can verify the update flow.', at: null }] },
+    })
+    act(() => emit({ kind: 'thread', key: 'run:r1' }))
+    await screen.findByText('Could you verify the update flow?')
   })
 
   it("each session's box keeps its own unsent text across switching between them, and none shows in another's", async () => {
@@ -2570,7 +2877,7 @@ describe('ThreadView: a new session in this card', () => {
         parent: ref,
         provider: 'claude' as const,
         model: 'claude-opus-5-5',
-        folder: '/Users/me/work/vale',
+        folder: '/Users/me/work/harbor',
         extraFolders: [] as string[],
         forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it" },
         live: false,
@@ -2584,7 +2891,7 @@ describe('ThreadView: a new session in this card', () => {
     const onShow = vi.fn()
     render(
       <CommandList.Provider value={async () => ({ commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], heldElsewhere: false })}>
-        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={onShow} parent={parent} drafts={drafts} />
+        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={onShow} parent={parent} drafts={drafts} />
       </CommandList.Provider>,
     )
     return { ...f, extra, onShow }
@@ -2633,13 +2940,13 @@ describe('ThreadView: a new session in this card', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
     await screen.findByText('New child session in this card')
     expect(extra.childDefaults).toHaveBeenCalledWith(TOP)
-    expect(await screen.findByRole('button', { name: 'Folder: vale' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
     fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Fix the flaky test' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
       expect(extra.start).toHaveBeenCalledWith(
-        expect.objectContaining({ text: 'Fix the flaky test', folder: '/Users/me/work/vale', parent: { ref: TOP, fork: true } }),
+        expect.objectContaining({ text: 'Fix the flaky test', folder: '/Users/me/work/harbor', parent: { ref: TOP, fork: true } }),
       ),
     )
     expect(fake.sessions.reply).not.toHaveBeenCalled()
@@ -2648,14 +2955,14 @@ describe('ThreadView: a new session in this card', () => {
 
   it("a new child session starts with the top session's extra folders", async () => {
     const { extra } = showWithParent()
-    extra.childDefaults.mockResolvedValueOnce({ ...(await extra.childDefaults(TOP)), extraFolders: ['/Users/me/work/section'] })
+    extra.childDefaults.mockResolvedValueOnce({ ...(await extra.childDefaults(TOP)), extraFolders: ['/Users/me/work/cypress'] })
     extra.childDefaults.mockClear()
     fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
     await screen.findByText('New child session in this card')
-    expect(within(screen.getByRole('list', { name: 'Extra folders' })).getByRole('listitem')).toHaveTextContent('section')
+    expect(within(screen.getByRole('list', { name: 'Extra folders' })).getByRole('listitem')).toHaveTextContent('cypress')
     fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Carry on there' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(extra.start).toHaveBeenCalledWith(expect.objectContaining({ text: 'Carry on there', extraFolders: ['/Users/me/work/section'] })))
+    await waitFor(() => expect(extra.start).toHaveBeenCalledWith(expect.objectContaining({ text: 'Carry on there', extraFolders: ['/Users/me/work/cypress'] })))
   })
 
   it('/clear opens a Fresh new child session in this card; on no card it is not offered', async () => {
@@ -2702,7 +3009,7 @@ describe('ThreadView: a new session in this card', () => {
       tool: 'Bash',
       details: ['rm -rf node_modules'],
       reason: 'Remove node_modules directory',
-      cwd: '~/work/vale',
+      cwd: '~/work/harbor',
       always: 'Bash(rm -rf node_modules) in this project (local settings)',
       cut: null,
       expandable: false,
@@ -2949,7 +3256,7 @@ describe('ThreadView: pinning its card', () => {
   function showWithCard(pinned: boolean, onPin = vi.fn(async (_pinned: boolean) => {})) {
     const f = fakeBridge(thread())
     const card = { done: false, onSetDone: vi.fn(async () => {}), pinned, onPin }
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={() => {}} parent={TOP} card={card} />)
     return { card, onPin }
   }
 
@@ -2992,7 +3299,7 @@ describe('ThreadView: pinning its card', () => {
       pinned: false,
       onPin: vi.fn(async () => Promise.reject(new Error('Could not save the board'))),
     }
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={() => {}} parent={TOP} card={card} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Pin Tidy the release script' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save the board')
     fireEvent.click(screen.getByRole('button', { name: 'Mark done' }))
@@ -3002,7 +3309,7 @@ describe('ThreadView: pinning its card', () => {
   it("names the group when the pin is its group's card", async () => {
     const f = fakeBridge(thread())
     const card = { done: false, onSetDone: vi.fn(async () => {}), pinTitle: 'Ops', pinned: false, onPin: vi.fn(async () => {}) }
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={() => {}} parent={TOP} card={card} />)
     expect(await screen.findByRole('button', { name: 'Pin Ops' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pin Tidy the release script' })).not.toBeInTheDocument()
   })
@@ -3010,14 +3317,14 @@ describe('ThreadView: pinning its card', () => {
   it("shows no done check for a card that is never done (the dot's), and keeps its pin", async () => {
     const f = fakeBridge(thread())
     const card = { done: false, pinned: true, onPin: vi.fn(async () => {}) }
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} parent={TOP} card={card} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={() => {}} parent={TOP} card={card} />)
     expect(await screen.findByRole('button', { name: 'Unpin Tidy the release script' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mark done' })).not.toBeInTheDocument()
   })
 
   it('shows no pin when the session is on no card', async () => {
     const f = fakeBridge(thread())
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={() => {}} />)
     await screen.findByRole('heading', { name: 'Tidy the release script' })
     expect(screen.queryByRole('button', { name: /^(Un)?[Pp]in / })).not.toBeInTheDocument()
   })
@@ -3029,7 +3336,7 @@ describe("ThreadView's session cost", () => {
 
   it("shows the session's cost in its composer, its side sessions' added as its card adds them", async () => {
     const f = fakeBridge(thread({ cost: cost(5.2) }))
-    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onBack={() => {}} onShow={() => {}} sideCosts={[cost(1.6), undefined]} />)
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={() => {}} sideCosts={[cost(1.6), undefined]} />)
     expect(await costChip()).toHaveTextContent(/^\$6\.80$/)
     expect(await costChip()).toHaveAccessibleName('Session cost: $6.80 at API prices, side sessions included')
   })
@@ -3066,7 +3373,7 @@ describe('ThreadView: Add to a shift', () => {
     const f = fakeBridge(t)
     const add = vi.fn(async ({ sourceRunId: _, ...item }: NewShiftItem): Promise<ShiftItem> => ({ ...item, id: 'item-new' }))
     Object.assign(f.fake, { shifts: { add } })
-    const view = render(<ThreadView bridge={f.bridge} sessionRef={t.ref} onBack={vi.fn()} onShow={vi.fn()} shift={shift} />)
+    const view = render(<ThreadView bridge={f.bridge} sessionRef={t.ref} onShow={vi.fn()} shift={shift} />)
     return { ...f, add, view, shift }
   }
   const addButton = () => screen.queryByRole('button', { name: 'Add to a shift' })

@@ -5,7 +5,7 @@ import type { BackgroundJob } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
 import { serialByKey } from '../../serial'
 import type { BackgroundSpan } from '../types'
-import { blocks, NEWLINE, textOf, type Entry } from './history'
+import { blocks, NEWLINE, textOf, type Block, type Entry } from './history'
 import { WAKEUP_JOB_ID } from './stopLoop'
 
 /** A gap of more than this many unread bytes since the last scan is not read: the next read's tail window is scanned instead. */
@@ -17,6 +17,13 @@ const SCAN_CACHE_MAX = 500
 
 /** The tools Claude stops a background job with; their input names the job. */
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell'])
+export function stoppedJob(block: Block): string | null {
+  if (block.type !== 'tool_use' || typeof block.name !== 'string' || !STOP_TOOLS.has(block.name)) return null
+  const input = block.input as { task_id?: unknown; shell_id?: unknown } | null
+  const id = input?.task_id ?? input?.shell_id
+  return typeof id === 'string' ? id : null
+}
+
 /** The tool Claude schedules a loop with (/loop with an interval, or asked to): its input holds the prompt, its result its id. */
 const LOOP_CREATE = 'CronCreate'
 /** The tool Claude cancels a loop with; its input names the job (`id`). */
@@ -142,7 +149,7 @@ export function applyEntry(e: ScanEntry, scan: JobScan): void {
   } else if (e.type === 'assistant') {
     for (const b of blocks(e.message?.content)) {
       if (b.type !== 'tool_use' || typeof b.name !== 'string') continue
-      const input = (b.input ?? {}) as { task_id?: unknown; shell_id?: unknown; id?: unknown; prompt?: unknown }
+      const input = (b.input ?? {}) as { id?: unknown; prompt?: unknown }
       if (b.name === LOOP_CREATE || b.name === LOOP_WAKE) {
         if (typeof b.id === 'string' && typeof input.prompt === 'string') scan.pendingCalls.set(b.id, { tool: b.name === LOOP_CREATE ? 'create' : 'wake', prompt: input.prompt })
         continue
@@ -151,7 +158,7 @@ export function applyEntry(e: ScanEntry, scan: JobScan): void {
         if (typeof b.id === 'string' && typeof input.id === 'string') scan.pendingCalls.set(b.id, { tool: 'delete', jobId: input.id })
         continue
       }
-      const named = STOP_TOOLS.has(b.name) ? (input.task_id ?? input.shell_id) : null
+      const named = stoppedJob(b)
       if (typeof named === 'string') end(named, scan, at)
     }
   }

@@ -58,7 +58,7 @@ export type ComposerMode =
        * offers Fresh or Fork, sends with the parent, and Cancel goes back to replying. The folder picked here is not
        * remembered as the board's.
        */
-      child?: { defaults: ChildDefaults; onCancel(): void }
+      child?: { defaults: ChildDefaults; originalParent?: string | null; onCancel(): void }
       /** A freeform Linear session has its own default folder and never dispatches commands. */
       linear?: {
         heading(provider: Provider): ReactNode
@@ -95,10 +95,10 @@ export type ComposerMode =
       session?: SessionRef
       /** The session's latest final answer (null while it works): turn-by-turn voice speaks the next new one. */
       answer?: VoiceAnswer | null
-      /** False when the session already needs a decision or has a reply waiting. */
-      suggestFollowUp?: boolean
+      /** A draft from housekeeping for this completed turn. */
+      contextualReply?: { id: string; text: string } | null
       /**
-       * The run's effort and speed, which can change mid-session (an Orbit run on a catalog model, controllable):
+       * The run's effort and speed, which can change mid-session (a run Orbit drives on a catalog model, controllable):
        * its effort menu and, on a model that offers fast mode, a Fast toggle then show beside the model's words
        * (RunSettings). Absent: the model's words alone.
        */
@@ -127,6 +127,8 @@ export type ComposerMode =
       }
       /** `/clear` is offered, and runs this (a fresh session in the same card). Not offered without it. */
       onClear?(): void
+      /** Offer a managed-agent draft prompt from the Add menu in a started local Orbit session. */
+      canDraftSchedule?: boolean
       /**
        * Add to a shift beside Send (and Stop): the box's words (or, empty, "Continue the work in this session") on the
        * shift model, in the run's folder (absolute), linked to its run. Not offered without it, nor on the dot.

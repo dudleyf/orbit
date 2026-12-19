@@ -76,7 +76,7 @@ describe('Markdown collapsible blocks', () => {
 
 describe('Markdown file links', () => {
   it('makes a bare file: URL a link that opens through the shell, as an agent writes one', () => {
-    const url = 'file:///Users/chad/orbit/scratch-icon/concepts.html'
+    const url = 'file:///Users/example/orbit/scratch-icon/concepts.html'
     const opened: [string, string | null][] = []
     render(<Markdown text={`Here's the link:\n\n**${url}**`} onOpenLink={(href, folder) => opened.push([href, folder])} />)
     fireEvent.click(screen.getByRole('link', { name: url }))
@@ -85,7 +85,7 @@ describe('Markdown file links', () => {
 })
 
 describe('Markdown session links', () => {
-  const REF = '861b72b9-647e-4c1d-9902-2dae233feda9'
+  const REF = '00000002-0000-4000-8000-000000000001'
   const url = `orbit://session/claude/${REF}`
   const names = (link: OrbitLink) => (link.provider === 'claude' && link.ref === REF ? 'agy fork session' : null)
 

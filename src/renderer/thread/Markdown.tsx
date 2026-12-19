@@ -272,7 +272,7 @@ function renderInline(nodes: Inline[], links: Links, rowed = false): ReactNode[]
 
 /**
  * A link's words. A session's orbit:// link written bare (its words are its URL) shows the session's name instead, so
- * a message reads "Fix the login bug", not `orbit://session/claude/861b72b9-...`; one with its own words keeps them.
+ * a message reads "Fix the login bug", not `orbit://session/claude/<session-id>`; one with its own words keeps them.
  */
 function linkWords(n: Extract<Inline, { t: 'link' }>, links: Links, rowed: boolean): ReactNode {
   const only = n.c.length === 1 ? n.c[0] : undefined

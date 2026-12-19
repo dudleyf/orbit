@@ -6,7 +6,7 @@
 
 **Architecture:** Electron main process owns a SQLite store, a run supervisor, and two provider adapters that drive the installed CLIs (`claude` stream-json, `codex app-server` JSON-RPC). Adapters emit normalized events; a pure status engine turns a goal's runs and pending requests into a status and summary line. The React renderer talks to main over a typed preload bridge.
 
-**Tech Stack:** Electron (latest stable), electron-vite, React 19, TypeScript (strict), `node:sqlite` (`DatabaseSync`), vitest + @testing-library/react, pnpm, `@section/design-system` linked from `../section/packages/design-system`.
+**Tech Stack:** Electron (latest stable), electron-vite, React 19, TypeScript (strict), `node:sqlite` (`DatabaseSync`), vitest + @testing-library/react, pnpm, `@example/design-system` linked from `../example/packages/design-system`.
 
 **Spec:** `docs/superpowers/specs/2026-11-25-orbit-design.md` (read with `docs/brief.md` and `docs/feasibility.md`).
 
@@ -85,7 +85,7 @@ orbit/
 **Interfaces:**
 - Produces: `pnpm dev`, `pnpm build`, `pnpm test`, `pnpm test:live`, `pnpm typecheck` scripts; `window.orbit` placeholder typed in `src/preload/index.ts`.
 
-- [ ] **Step 1:** `git init` in `~/Documents/github/orbit` (docs/ already present). Scaffold electron-vite React-TS by hand (no template network fetch needed beyond pnpm install). Dependencies: `"@section/design-system": "link:../section/packages/design-system"` plus its peers `react`, `react-dom`, `react-router-dom`, `@radix-ui/react-checkbox`, `@radix-ui/react-dialog`, `@radix-ui/react-toggle-group`, `lucide-react`. `postcss.config.mjs`: `import ds from '@section/design-system/postcss'; export default { plugins: ds() }`. Import `@section/design-system/styles.css` in `main.tsx`.
+- [ ] **Step 1:** `git init` in `~/work/orbit` (docs/ already present). Scaffold electron-vite React-TS by hand (no template network fetch needed beyond pnpm install). Dependencies: `"@example/design-system": "link:../example/packages/design-system"` plus its peers `react`, `react-dom`, `react-router-dom`, `@radix-ui/react-checkbox`, `@radix-ui/react-dialog`, `@radix-ui/react-toggle-group`, `lucide-react`. `postcss.config.mjs`: `import ds from '@example/design-system/postcss'; export default { plugins: ds() }`. Import `@example/design-system/styles.css` in `main.tsx`.
 - [ ] **Step 2: Write the failing test** `App renders the Orbit shell`: render `<App />`, assert `getByRole('main')` exists and `getByText('Orbit')` is present.
 - [ ] **Step 3:** Run `pnpm test tests/renderer/App.test.tsx`. Expected: FAIL (App not implemented).
 - [ ] **Step 4:** Implement `App` rendering a `<main>` with the wordmark text "Orbit" using design-system `Text`.
@@ -246,7 +246,7 @@ Behavior: "New goal" opens a dialog (design-system Radix dialog) with title, ico
 
 - [ ] **Step 1: Failing tests:** `new goal dialog creates goal with chosen icon and color`; `switching layout keeps selection and order`; `closing a tab removes it from the strip but card stays on board`; `board places goal in Needs you column when status needs_you`; `clicking a card selects its tab`; `composer defaults to last run's provider and calls continue`; `choosing the other provider starts a new run`; `send button disabled while a send is in flight` (no double launch).
 - [ ] **Step 2:** Run, expect FAIL. **Step 3:** Implement with design-system components (`VerticalTabs`, `NavItem`, `Text`, `Badge`, `Tag`, `Textarea`, `Dropdown`, `Button`, `Icon`, `Stack`). **Step 4:** Run, expect PASS.
-- [ ] **Step 5:** Run `pnpm dev`, screenshot top layout, left layout, board, and a goal with a live Codex run. Compare against `../section/apps/command-web` spacing and type.
+- [ ] **Step 5:** Run `pnpm dev`, screenshot top layout, left layout, board, and a goal with a live Codex run. Compare against `../example/apps/web` spacing and type.
 - [ ] **Step 6:** Commit `feat: goal tabs, board, goal view and composer`.
 
 ### Task 10: Acceptance pass for plan 1

@@ -3,8 +3,8 @@
 Orbit is Chad's macOS Electron app that drives the Claude Code, Codex and Gemini (Antigravity) CLIs, open source
 under the MIT license. This file is the guidance shared by every coding agent that works here.
 
-`main` is the integration branch, and the main checkout is `/Users/chadupton/Documents/github/orbit`. Its `origin`
-is the public `Jinkxed/orbit` on GitHub (Chad's personal account, never section4-ed). There are no PRs and no CI on
+`main` is the integration branch, and the first entry in `git worktree list` is the main checkout. Its `origin`
+is the public `Jinkxed/orbit` on GitHub. There are no PRs and no CI on
 it: changes merge locally through the lifecycle below.
 
 origin's `main` is a squashed public mirror of local `main`, never local `main` itself. Local `main` keeps the full
@@ -18,11 +18,43 @@ that is never pushed (never delete it: without it, publishing falls back to find
 revert can fool, and says so). When no commit on `main`'s first-parent line has origin's tree, it publishes `main` as
 one commit with that summary and says so.
 
-## Linear tickets
+## Local workflow and publication privacy
 
-Track Orbit development in Linear’s [Internal Tools team (TOOL)](https://linear.app/sectionai/team/TOOL/all).
-At the start of every new Orbit development session, open one new issue in TOOL describing the work for
-that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
+Read the main checkout's local instructions at `$(git rev-parse --path-format=absolute --git-common-dir)/orbit-local.md`
+when present. Keep private tracker details, real session captures and organization names out of tracked files.
+Use invented examples for test data and demos.
+
+Use one matching fetch and push URL for a protected mirror. Before publishing to the official mirror,
+install Gitleaks and provision `orbit-public.json` in the common Git
+directory from the maintainer's private copy. Forks can opt in with their own file. Its `patterns` are case-insensitive
+regular expressions for private names, paths and ticket identifiers. Its `reviewed` list contains Git blob IDs of
+manually checked binary assets and JSONL recordings, and `fixtureIds` lists approved synthetic UUIDs. Review new captures and replace
+real identifiers before adding entries. Never copy the policy into a commit. Ship checks the candidate tree before
+merging, and publication checks every outgoing tree and message before pushing, including retries.
+
+For a private mirror checkout with an existing public `origin/main`, install the local Git guard from the trusted
+primary checkout:
+
+```sh
+node scripts/install-public-pre-push.mjs
+```
+
+The installer copies the hook and scanner into the common Git hooks directory so linked worktrees use the same
+copies. It refuses a symlinked hooks directory, an existing pre-push hook, an Orbit hook bundle, or a configured
+`core.hooksPath`. To update the hook, inspect and remove the installed `hooks/pre-push` and
+`hooks/orbit-public-pre-push` entries in the common Git directory, then rerun the installer. Keep Node and Gitleaks
+on the pushing process's `PATH` and the private policy in the common Git directory.
+
+The guard accepts the publication command's single raw commit ID update to the existing `origin/main`, with one
+matching fetch and push URL and a linear fast-forward from the remote's advertised tip. The remote tip must be
+available locally and its history must be separate from local `main`. The guard checks each outgoing snapshot and
+its commit metadata. It rejects branch sources, other destinations, ref creation and deletion, tags, merges, mixed
+updates, and history rewrites. When the advertised tip is missing locally, fetch `origin` before retrying.
+
+Git gives the hook pending ref updates. A fast-forward requested with `--force` looks the same as an ordinary
+fast-forward. Install only after bootstrapping the public branch. The guard is local to this clone and can be
+bypassed by `git push --no-verify` or a hook-path override. Existing public history and the coverage of the private
+policy and Gitleaks rules still require maintainer review.
 
 ## Commands
 
@@ -50,6 +82,9 @@ that session. Reuse its `TOOL-<number>` ticket when resuming the same session.
   tests, wait with `waitUntil` (tests/processes.ts), passing the process's exit when there is one, and set no per-test
   limit under the processes stage's 30 s (vitest.config.ts).
 - `pnpm build`, `pnpm dev` build and run the app.
+- On macOS the Codex shell sandbox can block LaunchServices and abort a new Electron or Chrome process at startup.
+  This includes Playwright, even headless Chrome. When a check needs a GUI launch, request the required permission
+  for that command before the first attempt if allowed. Respect a denial. Keep the temporary profiles described below.
 - `pnpm test:live`, `pnpm acceptance`, `pnpm bakeoff` hit real CLIs and are slow; run them when the change
   touches what they cover, not as a dev-loop gate.
 - A worktree `pnpm dev` on the real data root takes Orbit's single-instance lock, so while Chad's Orbit runs, check
@@ -106,7 +141,7 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   nothing). Merges that land while a release runs go out together in the next one, and a run that never got a macOS
   runner is started again when it ends (GitHub ends such a run after about 15 minutes). A run cancelled by hand starts
   no tick, so cancelling stops releases until the next push (or a scheduled tick). Nothing depends on its
-  10-minute schedule, which GitHub never fired here (TOOL-308; the workflow's header has the evidence). No one needs to ask Chad first, and there is nothing to run by
+  10-minute schedule, which GitHub never fired here (see the workflow header). No one needs to ask Chad first, and there is nothing to run by
   hand: if a change is not released within half an hour of its ship, read the tick's and the Release workflow's runs
   (`gh run list -R Jinkxed/orbit`). After three build failures on one head, fix it on `main` (the new head starts
   again) or run `pnpm release`. Minor and major bumps (`pnpm release minor|major`) follow Chad's word.

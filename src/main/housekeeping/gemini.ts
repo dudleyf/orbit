@@ -174,7 +174,7 @@ export class GeminiHousekeeper implements Housekeeper {
     this.pending = deps.pending ?? new PendingConversations()
   }
 
-  async run<T>(task: HousekeepingTask, input: string): Promise<HousekeepingResult<T>> {
+  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>> {
     if (usesConnectors(task)) throw new Error(`housekeeping ${task}: the Gemini backend has no connectors; ${task} runs on Claude`)
     const started = Date.now()
     let bin = ''
@@ -194,7 +194,7 @@ export class GeminiHousekeeper implements Housekeeper {
         return child
       },
       parse: (child, cwd) =>
-        converse(task, child, cwd, geminiPrompt(task, input), this.deps.agentCheckMs ?? AGENT_CHECK_MS, (id) => {
+        converse(task, child, cwd, () => geminiPrompt(task, atSend?.() ?? input), this.deps.agentCheckMs ?? AGENT_CHECK_MS, (id) => {
           conversationId = id
           this.pending.add(id)
         }),
@@ -240,7 +240,7 @@ const unfenced = (text: string): string => text.trim().replace(/^```(?:json)?\s*
  * One call over ACP: a session (its id to `opened` at once) checked to run the housekeeping agent, then the prompt.
  * A tool call, permission request, wider agent, refusal, other stop reason or exit fails it at once.
  */
-function converse(task: HousekeepingTask, child: ChildLike, cwd: string, prompt: string, agentCheckMs: number, opened: (id: string) => void): Promise<unknown> {
+function converse(task: HousekeepingTask, child: ChildLike, cwd: string, prompt: () => string, agentCheckMs: number, opened: (id: string) => void): Promise<unknown> {
   const stderr = collectStderr(child.stderr)
   const rpc = new JsonRpcClient(child.stdout, child.stdin, 'agy acp')
   let text = ''
@@ -311,7 +311,7 @@ function converse(task: HousekeepingTask, child: ChildLike, cwd: string, prompt:
       if (values && !values.includes(value)) throw new Error(`housekeeping ${task}: agy does not offer ${configId} ${value} (it offers ${values.join(', ')})`)
       await call('session/set_config_option', { sessionId, configId, value })
     }
-    const done = (await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] })) as { stopReason?: unknown }
+    const done = (await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt() }] })) as { stopReason?: unknown }
     if (done.stopReason !== 'end_turn') throw new Error(`housekeeping ${task}: agy ended the turn: ${String(done.stopReason)}`)
     return parseOutput(task, unfenced(text))
   })()

@@ -188,7 +188,7 @@ describe('GeminiHousekeeper', () => {
   })
 
   it("a session offering a subset of the housekeeping agent's commands runs", async () => {
-    for (const commands of [['learn'], []]) {
+    for (const commands of [['plan', 'learn', 'usage'], ['plan', 'grill-me', 'learn'], ['learn'], []]) {
       const { hk } = setup(() => new FakeAgyAcp({ reply: '{"title":"T"}', commands }))
       expect((await hk.run('title', 'x')).value).toEqual({ title: 'T' })
     }

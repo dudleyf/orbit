@@ -1,4 +1,4 @@
-# Live working status in the thread (TOOL-395)
+# Live working status in the thread
 
 ## Intent
 

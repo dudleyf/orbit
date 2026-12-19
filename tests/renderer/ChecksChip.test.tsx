@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CardChecks, ChecksChip } from '../../src/renderer/board/ChecksChip'
 
 const CHECKS = [
-  { id: 'c1', text: 'After the update, open Vale on iOS' },
+  { id: 'c1', text: 'After the update, open Harbor on iOS' },
   { id: 'c2', text: 'Try the export again' },
 ]
 
@@ -22,7 +22,7 @@ describe('ChecksChip', () => {
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     act(() => vi.advanceTimersByTime(300))
     const rows = within(screen.getByRole('tooltip')).getAllByRole('listitem')
-    expect(rows.map((r) => r.textContent)).toEqual(['After the update, open Vale on iOS', 'Try the export again'])
+    expect(rows.map((r) => r.textContent)).toEqual(['After the update, open Harbor on iOS', 'Try the export again'])
   })
 
   it('says "1 check" for one', () => {
@@ -36,13 +36,13 @@ describe('ChecksChip', () => {
     render(<ChecksChip checks={CHECKS} onClose={onClose} onDismiss={onDismiss} />)
     fireEvent.click(screen.getByRole('button', { name: '2 checks' }))
     const rows = within(screen.getByRole('list', { name: 'Checks' })).getAllByRole('listitem')
-    expect(rows.map((r) => r.textContent)).toEqual(['After the update, open Vale on iOS', 'Try the export again'])
+    expect(rows.map((r) => r.textContent)).toEqual(['After the update, open Harbor on iOS', 'Try the export again'])
     fireEvent.click(screen.getByRole('button', { name: 'Close Try the export again' }))
     expect(onClose).toHaveBeenCalledExactlyOnceWith('c2')
     expect(screen.queryByRole('list', { name: 'Checks' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '2 checks' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss After the update, open Vale on iOS' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss After the update, open Harbor on iOS' }))
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith('c1')
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('list', { name: 'Checks' })).toBeNull()
@@ -80,7 +80,7 @@ describe('CardChecks', () => {
     render(<CardChecks checks={CHECKS} />)
 
     fireEvent.click(screen.getByRole('button', { name: '2 checks' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss After the update, open Vale on iOS' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss After the update, open Harbor on iOS' }))
     await waitFor(() => expect(close).toHaveBeenCalledWith('c1', 'dismissed'))
     expect(screen.queryByRole('alert')).toBeNull()
 

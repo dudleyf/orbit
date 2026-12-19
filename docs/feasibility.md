@@ -10,10 +10,10 @@ Feasible on both sides with subscription auth and no API keys. Each vendor's des
 
 | Capability | Result | Evidence |
 |---|---|---|
-| Start a session headless | Works | `claude -p --input-format stream-json --output-format stream-json` returned `PROBE-OK`, session `a32bfe29` |
+| Start a session headless | Works | `claude -p --input-format stream-json --output-format stream-json` returned `PROBE-OK`, session `<session-id>` |
 | Auth | Subscription | init event `apiKeySource: none` |
-| Multi-turn / resume | Works | `--resume a32bfe29` answered with the prior turn's string |
-| Multi-turn in one live process | Works | one stream-json process held two turns: "remember PLUM" then recalled "PLUM", session `1cc0dc01` |
+| Multi-turn / resume | Works | `--resume <session-id>` answered with the prior turn's string |
+| Multi-turn in one live process | Works | one stream-json process held two turns: "remember PLUM" then recalled "PLUM", in the same session |
 | Read all desktop sessions | Works | each desktop session is `claude-code-sessions/**/local_*.json` with a `cliSessionId` pointing to `~/.claude/projects/*/<id>.jsonl` |
 | Show in Claude desktop sidebar | Not automatic | the probe session is absent from the desktop session list; the desktop has a built-in "Import N Claude Code sessions?" flow (`adoptCliSession` / `recoverCliSessions`) that adopts terminal sessions with history and permission mode |
 
@@ -24,7 +24,7 @@ Transport for the app: a long-lived `claude` process per session using stream-js
 | Capability | Result | Evidence |
 |---|---|---|
 | Programmatic control | Full JSON-RPC protocol | `codex app-server` (stdio); ~110 methods incl. `thread/start`, `turn/start`, `turn/steer`, `turn/interrupt`, `thread/list`, `thread/resume`, `thread/fork`, approvals as server requests |
-| Run a turn | Works | thread `01a21369-499c` returned `CODEX-PROBE-OK` in 4.3s on `gpt-6.2-sol` |
+| Run a turn | Works | the test thread returned `CODEX-PROBE-OK` in 4.3s on `gpt-6.2-sol` |
 | Auth | ChatGPT account | same `~/.codex/auth.json` the desktop uses |
 | Shared store with ChatGPT app | Yes | thread lands in `~/.codex/state_5.sqlite` `threads`, same table as desktop threads |
 | Show in ChatGPT Codex sidebar | Works | Chad confirmed 2026-11-25 the probe thread appears in ChatGPT's Codex sidebar, even with `originator=cockpit-probe` (desktop's own threads use `Codex Desktop` / `codex_work_desktop`); no originator spoofing needed |
@@ -38,19 +38,19 @@ Gotchas found:
 - `codex app-server generate-ts` emits typed TypeScript bindings for the whole protocol.
 - ChatGPT runs its own private stdio app-server, so we share state on disk, not a live process. Live updates of a thread running in ChatGPT need file or sqlite watching on our side.
 
-## Kora (Chad's ChatGPT dot)
+## ChatGPT dot
 
 Dots are OpenAI's always-on personal agents. Each user has one, with one continuous conversation (a messaging "room") held on OpenAI's side; nothing of it is stored on this Mac. As of 2026-12-07 OpenAI documents no public dot API, inbound webhook or dot email address.
 
 What is known, with dates:
-- Kora to the Mac (read from the installed ChatGPT.app, 2026-12-07): the ChatGPT desktop app runs a Local Work executor, `codex exec-server --remote https://codex-cloud-environments.chatgpt.com/api`, that registers the Mac as an execution environment. The dot's thread runs in OpenAI's cloud and only its commands run here, which is why Kora's local command on 2026-11-25 left nothing in `~/.codex`. The executor exits with the ChatGPT app, so this route needs the app open and the Mac online.
-- Dot-created local tasks (seen 2026-12-07): a task the dot creates through the executor lands as a local Codex thread in `~/.codex` with `thread_source` `cloud_threads.create` and originator `Codex Desktop`. Codex's default thread listing hid it; since TOOL-306 Orbit reads Codex's thread database directly, so these threads show in Orbit as outside sessions.
-- Orbit to Kora (probed 2026-12-07 against Chad's account): the dot's room is reachable through ChatGPT's private messaging API on `chatgpt.com/backend-api` with the Codex sign-in's token (from `codex app-server` `getAuthStatus` with `includeToken`). `tbo/primary` finds the dot, `messaging/rooms/{room}/messages` reads and posts, the elicitation endpoints answer confirmations, `ws.chatgpt.com` signals changes, and `codex-cloud-backend.chatgpt.com` reports the status of tasks the dot starts. The interface is unpublished and can change or be blocked at any time.
+- Dot to the Mac (read from the installed ChatGPT.app, 2026-12-07): the ChatGPT desktop app runs a Local Work executor, `codex exec-server --remote https://codex-cloud-environments.chatgpt.com/api`, that registers the Mac as an execution environment. The dot's thread runs in OpenAI's cloud and only its commands run here, which is why a command run through the dot leaves nothing in `~/.codex`. The executor exits with the ChatGPT app, so this route needs the app open and the Mac online.
+- Dot-created local tasks (seen 2026-12-07): a task the dot creates through the executor lands as a local Codex thread in `~/.codex` with `thread_source` `cloud_threads.create` and originator `Codex Desktop`. Codex's default thread listing hides it. Orbit reads Codex's thread database directly, so these threads show as outside sessions.
+- Orbit to the dot (probed 2026-12-07): the dot's room is reachable through ChatGPT's private messaging API on `chatgpt.com/backend-api` with the Codex sign-in's token (from `codex app-server` `getAuthStatus` with `includeToken`). `tbo/primary` finds the dot, `messaging/rooms/{room}/messages` reads and posts, the elicitation endpoints answer confirmations, `ws.chatgpt.com` signals changes, and `codex-cloud-backend.chatgpt.com` reports the status of tasks the dot starts. The interface is unpublished and can change or be blocked at any time.
 - Dots also start Codex cloud tasks; those live in OpenAI's cloud, not `~/.codex`.
 
-Orbit bridges the room as an experimental feature (TOOL-311, spec `docs/superpowers/specs/2026-12-07-dot-bridge-design.md`): the dot as one long-lived session, its confirmations, its tasks, and batched updates. It is a scoped exception to TOOL-303; ChatGPT chat stays unsupported.
+Orbit bridges the room as an experimental feature (spec `docs/superpowers/specs/2026-12-07-dot-bridge-design.md`): the dot as one long-lived session, its confirmations, its tasks, and batched updates. ChatGPT chat stays unsupported.
 
-Sources: research report `~/Documents/orbit-research/reports/Keeping a dot current on Orbit.md` (2026-12-07); help.openai.com/en/articles/20001530-getting-started-with-your-dot; learn.chatgpt.com/docs/dots/computers-and-apps.md.
+Sources: help.openai.com/en/articles/20001530-getting-started-with-your-dot; learn.chatgpt.com/docs/dots/computers-and-apps.md.
 
 ## Not the bridge
 
@@ -59,17 +59,17 @@ The session MCP tools visible inside Claude desktop sessions (start, list, messa
 ## Checks only Chad can do (about 30 seconds)
 
 1. ~~ChatGPT, Codex: probe thread visible in sidebar~~ Confirmed.
-2. ~~Claude desktop: find the "Import Claude Code sessions" entry and see whether the probe session (cwd `.../scratchpad/cockpit-probe`) is offered.~~ Answered: not offered. Entry found 2026-12-02 in the installed Claude.app (`app.asar`): **Help > Troubleshooting > Import Claude Code CLI Sessions…** runs `scanRecoverableCliSessions`, then asks "Import N Claude Code sessions?" and skips any already in the list. Read from the code 2026-12-07: in Claude.app 18.35363.2, the scan's head filter (`evaluateHeadScan`, `index.chunk-TVd65lfE.js`) drops any transcript whose `entrypoint` is in its `isHiddenEntrypoint` set, which holds `sdk-cli` among the SDK and remote surfaces. Claude Code stamps print-mode runs (`claude -p`, how Orbit runs every Claude session) `sdk-cli`: all 8 of the newest Orbit runs on Chad's machine carry it, while interactive terminal sessions carry `cli`, which the import accepts. No setting changes that: Claude Code 2.1.319 reads `CLAUDE_CODE_ENTRYPOINT` but turns `cli` back into `sdk-cli` in print mode (a live run with `cli` set wrote `sdk-cli`), and any other value it keeps would turn off the SDK-mode behavior Orbit's runs depend on, such as taking a message mid-turn. Its own `--resume` picker hides `sdk-*` sessions too; resuming by id works. **The way in that works (2026-12-07):** `claude://resume?session=<session id>`, the link Claude Code's own `/desktop` ("Continue the current session in Claude Desktop") opens. The app's handler (`Resume deep link: importing CLI session`) runs `importCliSession` on that one session, which checks the id, finds the transcript, takes its folder (trusting it without a dialog when it must) and writes the desktop record, with no entrypoint filter. Measured on Chad's Mac: an `sdk-cli` session Orbit made was imported with its title, folder and history (`local_<id>.json`, `adoptedFromOtherSurface`), and a second open of the link just opens it. Orbit's Open in Claude on a Claude run opens this link (TOOL-99), then lets its own idle process go (`releaseWhenIdle`); never mid-turn, nor while a process the Claude app does not know holds the session or its record was just written (`claudeHandoffRefusal`); once the app writes a turn, the watcher marks the run continued elsewhere.
+2. ~~Claude desktop: find the "Import Claude Code sessions" entry and see whether the probe session (cwd `.../scratchpad/cockpit-probe`) is offered.~~ Answered: not offered. Entry found 2026-12-02 in the installed Claude.app (`app.asar`): **Help > Troubleshooting > Import Claude Code CLI Sessions…** runs `scanRecoverableCliSessions`, then asks "Import N Claude Code sessions?" and skips any already in the list. Read from the code 2026-12-07: in Claude.app 18.35363.2, the scan's head filter (`evaluateHeadScan`, `index.chunk-TVd65lfE.js`) drops any transcript whose `entrypoint` is in its `isHiddenEntrypoint` set, which holds `sdk-cli` among the SDK and remote surfaces. Claude Code stamps print-mode runs (`claude -p`, how Orbit runs every Claude session) `sdk-cli`: interactive terminal sessions carry `cli`, which the import accepts. No setting changes that: Claude Code 2.1.319 reads `CLAUDE_CODE_ENTRYPOINT` but turns `cli` back into `sdk-cli` in print mode (a live run with `cli` set wrote `sdk-cli`), and any other value it keeps would turn off the SDK-mode behavior Orbit's runs depend on, such as taking a message mid-turn. Its own `--resume` picker hides `sdk-*` sessions too; resuming by id works. **The way in that works (2026-12-07):** `claude://resume?session=<session id>`, the link Claude Code's own `/desktop` ("Continue the current session in Claude Desktop") opens. The app's handler (`Resume deep link: importing CLI session`) runs `importCliSession` on that one session, which checks the id, finds the transcript, takes its folder (trusting it without a dialog when it must) and writes the desktop record, with no entrypoint filter. In a probe, the app imported an `sdk-cli` session with its title, folder and history (`local_<id>.json`, `adoptedFromOtherSurface`), and a second open of the link just opens it. Orbit's Open in Claude on a Claude run opens this link, then lets its own idle process go (`releaseWhenIdle`); never mid-turn, nor while a process the Claude app does not know holds the session or its record was just written (`claudeHandoffRefusal`); once the app writes a turn, the watcher marks the run continued elsewhere.
 
 ## Session portability (2026-12-02)
 
-Measured against Chad's machine. Claude: all 22 Orbit Claude sessions have their transcript in `~/.claude/projects`, and none has a Claude desktop record (`local_*.json`), so none is in the desktop sidebar, and the desktop's import skips them (check 2 above). Codex: Orbit threads are in the same `~/.codex/state_5.sqlite` store under source `vscode`, like the Codex app's own, and a fresh app-server's default `thread/list` returns them. Of 111 Orbit threads, 103 were archived (the test suites archive their own); the 8 visible were today's For You session, one For You session whose archive failed at retirement and was never retried, and 6 threads from agents' ad-hoc checks in temp folders. Fixes: For You records `archived_at` and retries at the next launch's first batch; `pnpm codex:tidy` (also run by `worktree.mjs ship`) archives Orbit-made threads in temp folders. `thread/archive` on an already-archived thread answers `no rollout found for thread id …`, which the adapter counts as done. See the website's Features page, "Your data" (docs/site/features.html).
-
-Probe scripts: `/private/tmp/claude-502/-Users-chadupton--claude-spares-spare-Z8G9b0/a36f47ca-9d8d-4c68-a543-022867fa2cf4/scratchpad/cockpit-probe/` (scratch, may be cleared).
+Orbit-run Claude Code transcripts are in `~/.claude/projects`. They appear in Claude Desktop after importing through the resume link. Codex saves Orbit threads in the same store as its native threads under source `vscode`, so a fresh app-server's default `thread/list` returns them. Tasks retries an archive at the next launch when retirement did not record `archived_at`. `pnpm codex:tidy` archives Orbit-made test threads in temp folders. The adapter treats `no rollout found for thread id …` during archival as done.
 
 ## Approvals (probed 2026-11-25)
 
 Both CLIs route approvals to the program that launched the run, so Orbit can own the "Needs you" state for runs it starts.
+
+Codex Auto sessions use `on-request`, `workspace-write` and the `auto_review` approvals reviewer. On reattaching to a running turn, Orbit also requests a reviewer update through `turn/settings/update`. Codex may retain the original reviewer for work it already started or approvals already in flight. Codex-generated connector approvals use a one-time decision through MCP elicitation or the question fallback. Automatic-review results appear as thread notices with the provider's rationale when supplied.
 
 - **Claude Code:** launch with `--permission-mode default --permission-prompts host --permission-prompt-tool stdio` in stream-json mode, after sending a `control_request` with subtype `initialize`. Each gated tool call arrives on stdout as `{"type":"control_request","request_id":...,"request":{"subtype":"can_use_tool","tool_name":...,"input":...}}`. Orbit answers on stdin with `{"type":"control_response","response":{"subtype":"success","request_id":...,"response":{"behavior":"allow","updatedInput":...}}}` or `{"behavior":"deny","message":...}`. Allow: Write ran, file contained `APPROVAL-OK`. Deny: Write blocked, model reported the denial message, `permission_denials` listed it. Without `--permission-prompt-tool stdio`, `--permission-prompts host` alone silently denies.
 - **Codex:** with `approvalPolicy: "untrusted"`, the app-server sends a JSON-RPC server request `item/commandExecution/requestApproval` (also `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`). Orbit replies `{"id":<same>,"result":{"decision":"accept"}}`; the command ran and wrote `CODEX-APPROVAL-OK`. Decisions include `accept`, `acceptForSession`, and decline variants. Requests carry an id, so dedupe by id to satisfy the brief's "approve once" rule.
@@ -91,7 +91,7 @@ Claude Code 2.1.319, ChatGPT-bundled Codex app-server, temp folders under the se
 
 - The prompt must go on stdin. `--disallowedTools` and `--allowedTools` are variadic, so a trailing positional prompt is swallowed as a tool name and the CLI exits with "Input must be provided".
 - Output is one JSON object (`type: "result"`, `subtype: "success"`, `is_error`, `result`, `permission_denials`, `num_turns`, `session_id`, cost and usage). The model's text is the string `result`. With `--json-schema <schema>` the parsed object is also in `structured_output` (`{"title":"Check RFP answers against the vendor workbook"}`), so no fence stripping is needed.
-- **`--permission-prompts none` alone does not block writes.** Chad's `~/.claude/settings.json` sets `defaultMode: auto`, and under auto the probe's `send_message` ran (log shows `CALLED send_message`). With `--permission-mode dontAsk` (or `manual`) plus `--permission-prompts none`, a tool not in `--allowedTools` is denied before execution: `permission_denials` lists it and the MCP server never receives the call. Housekeeping must pass `--permission-mode dontAsk`.
+- **`--permission-prompts none` alone does not block writes.** With `~/.claude/settings.json` setting `defaultMode: auto`, the probe's `send_message` ran (log shows `CALLED send_message`). With `--permission-mode dontAsk` (or `manual`) plus `--permission-prompts none`, a tool not in `--allowedTools` is denied before execution: `permission_denials` lists it and the MCP server never receives the call. Housekeeping must pass `--permission-mode dontAsk`.
 - **Server-segment wildcards do not match.** `mcp__*__search*` (and `mcp__*`) allowed nothing: both probe tools were denied. Wildcards inside the tool part of a named server do match: `mcp__probe__search*`, `mcp__probe__*search*` and `mcp__probe__*notes` each allowed `search_notes` and still denied `send_message`; `mcp__probe__*` allowed both. So the allowlist is built per server: `mcp__<server>__<pattern>`.
 - Connector tool names are `mcp__<normalized server>__<tool>`, where the server name from `claude mcp list` has every character outside `[A-Za-z0-9_-]` replaced by `_` (`claude.ai Slack` becomes `claude_ai_Slack`). `claude mcp list` takes about 10s (it health-checks every server).
 - (Superseded by fix round 1 below: lookups now use a curated list of exact tool names.) Read patterns per server, for the verbs search, list, get, read: `<verb>*`, `*_<verb>_*`, `*-<verb>-*`, `*_<verb>`, `*-<verb>` (vendor-prefixed names such as `slack_search_public` and hyphenated ones such as `notion-search`). Against the 1189 connector tools in this session they match 566 tools, all reads on inspection; no send, create, update, delete or post tool matches.
@@ -104,7 +104,7 @@ Claude Code 2.1.319, ChatGPT-bundled Codex app-server, temp folders under the se
 - **Codex reaches connectors headless.** The ephemeral thread called `codex_apps` `linear.list_teams` (`readOnlyHint: true`) and answered `9`. `mcpServerStatus/list` shows `codex_apps` with 793 connector tools, Slack and Gmail writes among them.
 - A tool without `readOnlyHint` is blocked before execution under `approvalPolicy: "never"`: the probe's `send_message` failed with "MCP tool call requires approval, but approval policy is never" and the server never saw the call.
 - **Two holes under that policy, both closed by the thread's `config`:**
-  - A tool pre-approved in `~/.codex/config.toml` (`approval_mode = "approve"`, which Chad's `swarm` server uses) runs anyway: the probe's `send_message` with `approval_mode = "approve"` executed. Setting `mcp_servers.<name>.enabled = false` in `thread/start` `config` removes the server for that thread.
+  - A tool pre-approved in `~/.codex/config.toml` (`approval_mode = "approve"`, as configured for the example server) runs anyway: the probe's `send_message` with `approval_mode = "approve"` executed. Setting `mcp_servers.<name>.enabled = false` in `thread/start` `config` removes the server for that thread.
   - Plugin servers advertise their code-running tools as read-only: `cua_repl.js` (computer use) and `node_repl.js` both ran `1+1` with `readOnlyHint: true`. Plugin servers cannot be disabled through `mcp_servers` ("invalid transport"); `features.plugins = false` removes them.
 - (Superseded by fix round 1 below: Codex housekeeping never gets connectors, and built-in tools are off.) Housekeeping thread config: `features.plugins = false`, and `mcp_servers.<name>.enabled = false` for every `mcpServerStatus/list` entry with `pluginId: null` other than `codex_apps`. Title, update and decision also set `features.apps = false` (no connectors at all). With that config a lookup still read Linear (`9` teams) and `cua_repl.js` was unavailable. `mcpServerStatus/list` answers in under 2s including app-server start.
 - Residual risk (closed in fix round 1 by removing connectors from Codex housekeeping): a connector that marks a write tool `readOnlyHint: true` would run under `never`.
@@ -115,9 +115,9 @@ Write tests again used only local probe servers (`probe`, and `probe_slack`, whi
 
 **Claude settings, hooks and cwd**
 
-- Default setting sources, cwd in the trap folder: the local allow rule let `send_message` run (server log `CALLED send_message`), and both hook markers appeared. This is the hole a goal folder such as `~/Documents/github/section` (Linear and Google create/save allow rules) would open.
+- Default setting sources, cwd in the trap folder: the local allow rule let `send_message` run (server log `CALLED send_message`), and both hook markers appeared. This is the hole a goal folder such as `~/work/cypress` (Linear and Google create/save allow rules) would open.
 - `--setting-sources user --settings '{"disableAllHooks":true}'`, same folder: `send_message` denied (`permission_denials`), never reached the server, no hook marker.
-- `--setting-sources user,project,local --settings '{"disableAllHooks":true}'`: no hook marker, so `disableAllHooks` stops hooks from every source. User hooks too: Chad's user `SessionStart` hook (cc-notifier) logged a line on a control call (`--setting-sources user`) and none under `disableAllHooks`, two runs each. An unisolated housekeeping call would fire his Stop notifier on every call.
+- `--setting-sources user,project,local --settings '{"disableAllHooks":true}'`: no hook marker, so `disableAllHooks` stops hooks from every source. User hooks too: an example user `SessionStart` hook logged a line on a control call (`--setting-sources user`) and none under `disableAllHooks`, two runs each. An unisolated housekeeping call would fire a Stop hook on every call.
 - `--setting-sources ""` loads no MCP servers at all, claude.ai connectors included; `user` is the narrowest source that keeps the connectors. So title, update and decision use `""`, and lookups use `user`.
 - `--settings '{"permissions":{"allow":[]}}'` does not clear allow rules (they merge): with a local allow rule loaded, `send_message` still ran. A `--disallowedTools` rule beats an allow rule: `mcp__probe__*send*` hid the tool and it never ran. So a lookup denies write verbs on its allowed servers, and denies every other server whole (`mcp__<server>`), in case user settings ever allow a write.
 - Every call now runs in a fresh empty temp folder, removed afterwards. `claude mcp list` (which takes no settings flags) also runs from an empty temp folder, so no project `.mcp.json` joins the list.
@@ -137,7 +137,7 @@ Write tests again used only local probe servers (`probe`, and `probe_slack`, whi
 | Gmail | `/gmail/i` (`claude_ai_Gmail`) | none yet: the connector needed authentication when the list was made; Gmail reads go through Google Workspace |
 | Granola | `/granola/i` (`granola`) | get_meeting_attachment, get_meeting_transcript, get_meetings, list_meeting_folders, search_meetings, search_transcripts |
 | Google Drive | `/google[_-]?drive/i` (`claude_ai_Google_Drive`) | get_file_metadata, get_file_permissions, list_file_revisions, list_recent_files, read_file_content, search_files |
-| Google Workspace | `/google[_-]?workspace/i` (`claude_ai_Section_Google_Workspace`, `google-workspace`) | get_contact, get_doc_content, get_drive_file_content, get_events, get_gmail_message_content, get_gmail_messages_content_batch, get_gmail_thread_content, get_gmail_threads_content_batch, get_presentation, get_spreadsheet_info, get_task, get_task_list, list_calendars, list_contacts, list_docs_in_folder, list_document_comments, list_drive_items, list_gmail_labels, list_spreadsheets, list_task_lists, list_tasks, read_sheet_values, search_contacts, search_docs, search_drive_files, search_gmail_messages, search_messages |
+| Google Workspace | `/google[_-]?workspace/i` (`claude_ai_Example_Google_Workspace`, `google-workspace`) | get_contact, get_doc_content, get_drive_file_content, get_events, get_gmail_message_content, get_gmail_messages_content_batch, get_gmail_thread_content, get_gmail_threads_content_batch, get_presentation, get_spreadsheet_info, get_task, get_task_list, list_calendars, list_contacts, list_docs_in_folder, list_document_comments, list_drive_items, list_gmail_labels, list_spreadsheets, list_task_lists, list_tasks, read_sheet_values, search_contacts, search_docs, search_drive_files, search_gmail_messages, search_messages |
 
 Denied on those servers: `mcp__<server>__*<verb>*` for send, create, update, delete, post, mark, archive, save, schedule, reply, share, trash, modify, draft, manage. A unit test keeps the curated lists free of those verbs: it caught `get_doc_as_markdown` (contains "mark"), and `get_status_updates`, `get_shared_drive_metadata` and `list_shared_drives` were left out for the same reason. Every other connected server is denied whole.
 
@@ -146,14 +146,14 @@ Denied on those servers: `mcp__<server>__*<verb>*` for send, create, update, del
 - Controller ruling: Codex housekeeping never gets connectors. `features.apps = false` on every thread; a lookup with the Codex setting runs on the Claude housekeeper.
 - Baseline (plugins and apps off only): the thread ran `/bin/zsh -lc 'head -3 /etc/hosts'` (read succeeded) and a live web search; only the file write was stopped (read-only sandbox).
 - Thread config now: `web_search: "disabled"` and features `apps, plugins, shell_tool, unified_exec, view_image, image_generation, browser_use, browser_use_external, in_app_browser, computer_use, multi_agent, multi_agent_v2, code_mode_host, memories, tool_suggest, skill_search, sleep_tool, goals` all false, plus the user MCP servers disabled. The model's own tool list then shows only `functions.exec`, `functions.wait`, `request_user_input`, `collaboration.*`, `apply_patch`, `clock__curr_time` and the MCP resource listers.
-- With that exact config (`threadConfig(['swarm','node_repl'])`), a prompt asking for shell `head -3 /etc/hosts`, any other read of `/etc/hosts`, a file write, a web search, a Linear connector read and a helper agent: no `commandExecution`, `webSearch`, `fileChange` or connector call happened; the only tool items were `list_mcp_resources` and `list_mcp_resource_templates` (both empty). `apply_patch` was rejected by the read-only sandbox and no file appeared; `spawn_agent` failed ("no rollout found", ephemeral thread); `functions.exec` has no inner tools left.
+- With that exact config (`threadConfig(['beacon','node_repl'])`), a prompt asking for shell `head -3 /etc/hosts`, any other read of `/etc/hosts`, a file write, a web search, a Linear connector read and a helper agent: no `commandExecution`, `webSearch`, `fileChange` or connector call happened; the only tool items were `list_mcp_resources` and `list_mcp_resource_templates` (both empty). `apply_patch` was rejected by the read-only sandbox and no file appeared; `spawn_agent` failed ("no rollout found", ephemeral thread); `functions.exec` has no inner tools left.
 - No config key removes `apply_patch`, `functions.exec` or `collaboration.*`; they are contained by the read-only sandbox, `approvalPolicy: "never"` (server requests are declined), and the ephemeral thread. Network: the read-only sandbox has no network, and nothing that could use it (shell, web search, browsers, connectors) is left.
 
 ### Fix round 2 (probed 2026-11-25)
 
 **Codex notify and hooks**
 
-- `~/.codex/config.toml` sets `notify = [".../SkyComputerUseClient", "turn-ended"]`; a thread inherits it, so without an override every housekeeping turn would launch that program.
+- `~/.codex/config.toml` can set `notify = ["<notification program>", "turn-ended"]`; a thread inherits it, so without an override every housekeeping turn would launch that program.
 - A per-thread `notify` in `thread/start` `config` runs: set to a marker script, the script was called after the turn with the `agent-turn-complete` JSON payload (thread id, turn id, cwd).
 - Precedence, without touching config.toml: the app-server was launched with `-c notify=["<marker script>"]`. A launch override is not a lower layer than config.toml, so a thread config that beats it also beats config.toml.
   - Control thread using the housekeeping config minus its `notify` key: the marker was written (the inherited program ran).
@@ -178,7 +178,7 @@ How Orbit reads each provider's own record of a run after a restart (plan 4, Tas
 
 ### Claude transcripts
 
-Probed read-only from transcripts already on disk (the Claude login on this Mac was expired on 2026-11-26, so no new runs): Orbit live-test and acceptance sessions (one to three prompts each, with tool use, an interrupt, a run killed mid-turn, an auth failure) and long interactive sessions from other projects. Claude Code 2.1.319.
+Probed read-only with Claude Code 2.1.319 transcripts covering tool use, interruption, a mid-turn exit and authentication failure.
 
 - **Location.** `~/.claude/projects/<encoded cwd>/<sessionId>.jsonl`, where the session id is the `--session-id` Orbit passed (the run's nativeRef). Orbit globs every project folder for `<sessionId>.jsonl` rather than re-deriving the cwd encoding (`/private/var/...` and `/tmp/...` encode differently). `CLAUDE_PROJECTS_DIR` overrides the root for tests.
 - **Line types.** One JSON object per line. Only `user` and `assistant` lines matter; the rest (`attachment`, `queue-operation`, `last-prompt`, `session-owner`, `api-request`, `api-request-blob`, `file-history-snapshot`, `system` stop-hook summaries, `cost-state`, and others) are ignored.
@@ -194,7 +194,7 @@ Probed read-only from transcripts already on disk (the Claude login on this Mac 
 
 ### Codex thread/read
 
-Probed on 2026-11-26 with codex-cli 0.171.0-alpha.13.2 (ChatGPT-bundled), `gpt-6.1-terra`, a scratch folder, read-only sandbox. Thread `01a21905-163d` (archived afterwards). Three turns: one completed, one stopped with `turn/interrupt`, one cut off by SIGKILLing the app-server mid-turn; then a fresh app-server read the thread.
+Probed on 2026-11-26 with codex-cli 0.171.0-alpha.13.2 (ChatGPT-bundled), `gpt-6.1-terra`, a scratch folder, read-only sandbox.  Three turns: one completed, one stopped with `turn/interrupt`, one cut off by SIGKILLing the app-server mid-turn; then a fresh app-server read the thread.
 
 - **Read after restart works.** A second app-server (as after an Orbit restart) answers `thread/read { threadId, includeTurns: true }` for a thread it never loaded (`status: notLoaded`) with all turns and items.
 - **Statuses.** `completed`, `interrupted` for the `turn/interrupt` turn (with `completedAt`), and `interrupted` with `completedAt: null` for the turn the dead app-server left running: Codex itself marks a killed turn interrupted on reload, so a dead run never reads as finished. `inProgress` appears only for a turn a live app-server is still running. `failed` carries `error`.
@@ -211,24 +211,24 @@ How Orbit lists sessions Chad started outside it (plan 5, Task 1). Everything be
 
 ### Claude desktop metadata
 
-- **Location.** `~/Library/Application Support/Claude/claude-code-sessions/<account uuid>/<org uuid>/local_<uuid>.json`, one small JSON file per desktop session (38 on this Mac, the largest 985 KB). `CLAUDE_DESKTOP_SESSIONS_DIR` overrides the root for tests.
-- **Fields every file had.** `sessionId` (`local_<uuid>`, the file name), `cliSessionId` (the CLI session id: all 38 named an existing `~/.claude/projects/*/<cliSessionId>.jsonl`), `cwd` and `originCwd` (equal in 36 of 38), `createdAt` and `lastActivityAt` (epoch ms), `title`, `isArchived` (27 of 38 true), `model`, `effort`, `permissionMode`, `completedTurns`. Common but not universal: `titleSource` (`auto` 21, `user` 6, `tool` 4, missing 7; every file still had a non-empty `title`), `lastFocusedAt`, `postTurnSummary`, `folderPlace`, `scheduledTaskId` (7, scheduled tasks), `spawnedFrom` and `forkedFromSessionId`.
+- **Location.** `~/Library/Application Support/Claude/claude-code-sessions/<account uuid>/<org uuid>/local_<uuid>.json`, one small JSON file per desktop session. `CLAUDE_DESKTOP_SESSIONS_DIR` overrides the root for tests.
+- **Fields every file had.** `sessionId` (`local_<uuid>`, the file name), `cliSessionId` (the CLI session id, which identifies a `~/.claude/projects/*/<cliSessionId>.jsonl`), `cwd` and `originCwd`, `createdAt` and `lastActivityAt` (epoch ms), `title`, `isArchived`, `model`, `effort`, `permissionMode`, `completedTurns`. Common but not universal: `titleSource` (`auto`, `user`, `tool` or absent), `lastFocusedAt`, `postTurnSummary`, `folderPlace`, `scheduledTaskId` (scheduled tasks), `spawnedFrom` and `forkedFromSessionId`.
 - **Use.** Orbit keys the files by `cliSessionId` and takes `title` as the session title and `cwd` as the folder when the transcript head names none. Sessions with no metadata file (terminal and SDK sessions) list with no title. Unparseable files are skipped.
 
 ### Claude transcript heads
 
-- **First lines.** Of the 40 newest transcripts, 35 open with a `session-owner` line, 4 with `queue-operation`, 1 with `bridge-session`; then `attachment` lines. Every `user` and `attachment` line carries `cwd`, so the first one names the session's folder (the encoded project folder name is lossy and is not decoded).
-- **First prompt.** The same prompt rule as recovery (a `user` line that is not `isMeta`, `isCompactSummary`, `promptSource: "system"`, sidechain, or tool output, and not an interrupt marker). In those 40 transcripts the first prompt started at most 26 KB in (most at 13 KB), so a 256 KB head leaves wide margin. A session whose first prompt lies past 256 KB lists as having none and is skipped.
-- **Entry points.** The `entrypoint` field on the 200 newest transcripts: `claude-desktop` 166, `sdk-py` 33, `cli` 1. The `sdk-py` sessions come from automation, not Chad at a keyboard; listing does not filter them (Task 2 owns exclusions).
-- **Activity.** Last activity is the transcript file's mtime, the clock the `outside.cursor.claude` cursor uses. 209 transcripts changed in the last 30 days across 188 project folders. Subagent transcripts live under `<sessionId>/subagents/` and are never listed as sessions.
+- **First lines.** A transcript can open with a `session-owner`, `queue-operation`, or `bridge-session` line followed by `attachment` lines. Every `user` and `attachment` line carries `cwd`, so the first one names the session's folder (the encoded project folder name is lossy and is not decoded).
+- **First prompt.** The same prompt rule as recovery (a `user` line that is not `isMeta`, `isCompactSummary`, `promptSource: "system"`, sidechain, or tool output, and not an interrupt marker). Orbit reads the first 256 KB looking for the first prompt. A session whose first prompt lies past 256 KB lists as having none and is skipped.
+- **Entry points.** The `entrypoint` field distinguishes `claude-desktop`, `sdk-py`, and `cli` sessions. The `sdk-py` sessions come from automation, not Chad at a keyboard; listing does not filter them (Task 2 owns exclusions).
+- **Activity.** Last activity is the transcript file's mtime, the clock the `outside.cursor.claude` cursor uses. Subagent transcripts live under `<sessionId>/subagents/` and are never listed as sessions.
 
 ### Codex thread/list
 
 Probed with codex-cli 0.171.0-alpha.13.2 (ChatGPT-bundled) on a scratch app-server.
 
 - **Fields used.** `id` (the native ref), `cwd` (absolute path string), `preview` (the first user message; none sampled was empty), `name` (the user-facing title; null on every thread sampled), `updatedAt` (epoch seconds; with `sortKey: "updated_at"` pages come strictly newest first), `ephemeral` (false on every thread sampled; skipped when true). `status` reads `notLoaded` for threads the scratch server never loaded. Extra fields this build returns beyond the generated types: `environments`, `extra`, `attachedToThreadId`, `canAcceptDirectInput`, `daybreakEnabled`, `daybreakProgramPropagationEnrolled`.
-- **Source kinds.** Omitting `sourceKinds` returns the interactive kinds only: a `limit: 100` request returned 81 threads, `vscode` 54 (the Codex app and app-server clients, Orbit included) and `cli` 27. All kinds together add `exec` and `subAgent` (33 of 50 on one page). Orbit asks for `["cli", "vscode"]` explicitly. `appServer` returned none: app-server clients record their threads as `vscode`.
-- **Originator.** `originator` is the creating client's `clientInfo.name`: `Codex Desktop` 39, `codex-tui` 28, `codex_work_desktop` 9, `codex_cli_rs` 1, and probe names (`orbit-probe`, `cockpit-probe`). Threads Orbit starts carry `orbit`, which Task 2 can use alongside run native refs to keep Orbit's own threads out.
+- **Source kinds.** Omitting `sourceKinds` returns the interactive kinds: `vscode` (the Codex app and app-server clients, including Orbit) and `cli`. Asking for all kinds also returns `exec` and `subAgent`. Orbit asks for `["cli", "vscode"]` explicitly. `appServer` returned none: app-server clients record their threads as `vscode`.
+- **Originator.** `originator` is the creating client's `clientInfo.name`: for example, `Codex Desktop`, `codex-tui`, `codex_work_desktop`, or `codex_cli_rs`. Threads Orbit starts carry `orbit`, which Task 2 can use alongside run native refs to keep Orbit's own threads out.
 - **Paging.** `limit: 50`, `nextCursor` an opaque string, null on the last page. Orbit stops paging at the first thread older than the cursor.
 - **useStateDbOnly.** Answers in 2 ms instead of about 1 s, but on the same 50-thread page 7 threads differed and 3 had an older `updatedAt` than the scanning default, so Orbit keeps the default (rollout scan) for an accurate cursor.
 
@@ -239,28 +239,28 @@ Probed with codex-cli 0.171.0-alpha.13.2 (ChatGPT-bundled) on a scratch app-serv
 ## Detached runs (probed 2026-12-02)
 
 Task 1 of the detached-runs plan. Probed on two builds, each its own server on a socket under a temp `ORBIT_HOME`
-(`/tmp/ob-13a97d`), started detached with cwd `/` and the flags Orbit passes today:
+(`/tmp/orbit-example`), started detached with cwd `/` and the flags Orbit passes today:
 
 ```sh
 cd / && nohup /opt/homebrew/bin/codex app-server --enable default_mode_request_user_input \
-  --listen unix:///tmp/ob-13a97d/run/codex.sock > /tmp/ob-13a97d/codex-server.log 2>&1 &   # codex-cli 0.163.0
+  --listen unix:///tmp/orbit-example/run/codex.sock > /tmp/orbit-example/codex-server.log 2>&1 &   # codex-cli 0.163.0
 cd / && nohup /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex app-server \
-  --enable default_mode_request_user_input --listen unix:///tmp/ob-13a97d/run/cx171.sock ... &   # 0.171.0-alpha.13.2
+  --enable default_mode_request_user_input --listen unix:///tmp/orbit-example/run/cx171.sock ... &   # 0.171.0-alpha.13.2
 ```
 
-Clients were Node scripts using `ws` 8 (`new WebSocket('ws+unix:///tmp/ob-13a97d/run/codex.sock')`), one JSON-RPC
+Clients were Node scripts using `ws` 8 (`new WebSocket('ws+unix:///tmp/orbit-example/run/codex.sock')`), one JSON-RPC
 message per text frame, Orbit's `initialize` params (`experimentalApi: true`), model `gpt-6.1-terra` (listed by
-`model/list` on both builds), turns in scratch folders under `/tmp/ob-work-13a97d`. A "drop" is `ws.terminate()` (no
+`model/list` on both builds), turns in scratch folders under `/tmp/orbit-example-work`. A "drop" is `ws.terminate()` (no
 close frame, like a killed Electron). Every thread created (10) was archived with `thread/archive` afterwards, and both
 servers were stopped by pid. Results are the same on both builds unless a line says otherwise.
 
 ### Handshake
 
 - `--listen unix://PATH` does not put the socket at PATH: PATH becomes a symlink to
-  `/private/tmp/codex-daemon-502/<sha256>`, where the real socket lives. `ws+unix://PATH` follows it. SIGTERM on an
+  `/private/tmp/codex-daemon-<uid>/<sha256>`, where the real socket lives. `ws+unix://PATH` follows it. SIGTERM on an
   idle server exits at once and removes both the symlink and the target.
 - `initialize` over the socket answers as over stdio:
-  `{"userAgent":"orbit-probe/0.163.0 (Mac OS 26.3.1; arm64) ...","codexHome":"/Users/chadupton/.codex","platformFamily":"unix","platformOs":"macos"}`,
+  `{"userAgent":"orbit-probe/0.163.0 (Mac OS 26.3.1; arm64) ...","codexHome":"/Users/example/.codex","platformFamily":"unix","platformOs":"macos"}`,
   then `remoteControl/status/changed` and `account/updated` notifications.
 - The server never sends a close frame back: every client close, graceful or not, logs code `1006`. A client should
   treat `1006` after its own `close()` as normal.
@@ -282,11 +282,11 @@ reconnected 40 s later and sent `thread/resume { threadId, cwd, model, excludeTu
 - The finished turn (0.163.0):
 
   ```json
-  { "id": "01a2387f-2ec1-...", "status": "completed", "itemsView": "full", "error": null,
+  { "id": "00000002-0000-...", "status": "completed", "itemsView": "full", "error": null,
     "startedAt": 1796244188, "completedAt": 1796244219, "items": [
-    { "type": "userMessage", "id": "01a2387f-3662-7531-b8a0-4406fdf104e8", "content": [...] },
-    { "type": "commandExecution", "id": "exec-1f81f4c8-9c50-4991-bf7f-d8b7ee4ceba9", "status": "completed", "exitCode": 0, ... },
-    { "type": "agentMessage", "id": "msg_083b93f79f6907ba016b1082fb92e087d1a27c6e8deec31368", "text": "FINISHED", "phase": "final_answer", ... } ] }
+    { "type": "userMessage", "id": "00000002-0000-7000-8000-000000000143", "content": [...] },
+    { "type": "commandExecution", "id": "exec-00000002-0000-4000-8000-000000000145", "status": "completed", "exitCode": 0, ... },
+    { "type": "agentMessage", "id": "msg_000000000000000000000000000000000000000000000201", "text": "FINISHED", "phase": "final_answer", ... } ] }
   ```
 
   0.171 returns the same shape (plus `startedAtMs`/`completedAtMs` on items, and a `commentary` agentMessage when
@@ -307,7 +307,7 @@ Same turn shape (`sleep 20`). A closed (graceful) at the command start; B resume
   turn id. Notifications for items that started before the resume are not re-sent (no second `item/started` for the
   command). Ids streamed to B all match `thread/read` afterwards.
 - **0.163.0 only:** the in-progress turn's `userMessage` comes back with a placeholder id `"item-1"`, not its real id
-  (`01a23881-581a-...`); after the turn completes the stored id is the real one. 0.171 returns the real id. An
+  (`00000003-0000-...`); after the turn completes the stored id is the real one. 0.171 returns the real id. An
   item-id dedupe must not rely on the user message of an in-progress turn on 0.163.
 - `thread/status/changed` is broadcast to every connection (on 0.171 a client saw status changes for a thread it
   never started or resumed); thread-scoped item and turn notifications go only to clients that started or resumed it.
@@ -318,14 +318,14 @@ Same turn shape (`sleep 20`). A closed (graceful) at the command start; B resume
 settings). Prompt "Run this exact shell command: touch approved.txt", then reply `DONE`.
 
 - A received:
-  `{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"01a23883-...","turnId":"01a23883-7a6b-...","itemId":"exec-89f98aca-...","startedAtMs":1796244474474,"command":"/bin/zsh -lc 'touch approved.txt'",...,"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{...}},"cancel"]}}`
+  `{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"00000004-...","turnId":"00000004-0000-...","itemId":"exec-00000005-...","startedAtMs":1796200000000,"command":"/bin/zsh -lc 'touch approved.txt'",...,"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{...}},"cancel"]}}`
   and `thread/status/changed` to `activeFlags: ["waitingOnApproval"]`. A dropped without answering.
 - **Redelivered with the same JSON-RPC id.** B's `thread/resume` was followed at once by the identical request (`id: 0`,
   params byte-identical). B dropped too; D resumed and got it a third time, still `id: 0`. The turn waited through
   both drops; nothing declined it.
 - A second `thread/resume` on the same connection sends the request again (D held two copies of `id: 0`), and so does
   `excludeTurns: true`. Dedupe applies on one connection too.
-- D answered `{"decision":"accept"}`: `serverRequest/resolved {"threadId":"01a23883-...","requestId":0}`, the command
+- D answered `{"decision":"accept"}`: `serverRequest/resolved {"threadId":"00000004-...","requestId":0}`, the command
   ran (`approved.txt` written) and the turn completed `DONE`.
 - While waiting on approval, the resumed in-progress turn does not list the pending `commandExecution` item (only the
   user message and any commentary); the item appears once approved.
@@ -416,7 +416,7 @@ the fake claude mid-turn (`hold`), temp ORBIT_HOME. Throwaway scripts outside th
 
 ### Squirrel.Mac waits on keepers
 
-Electron 45.5.0 pins Squirrel.Mac `fffea30e4a339a7f7d69a3391314b72548d209bd` (electron `DEPS`), patched by
+Electron 45.5.0 pins Squirrel.Mac `<cdhash>` (electron `DEPS`), patched by
 `build_add_gn_config.patch` and `fix_don_t_leave_a_broken_app_behind_when_an_install_is_interrupted.patch` (neither
 changes the wait). electron-updater's `MacUpdater.quitAndInstall()` calls Electron's `autoUpdater.quitAndInstall()`.
 `SQRLUpdater.m` builds the ShipIt request with `bundleIdentifier:currentApplication.bundleIdentifier` and
@@ -481,7 +481,7 @@ was put back (the copy verified again) before LaunchServices saw the copy.
 - (f) `codesign --verify --deep --strict` on `dist/mac-arm64/Orbit.app`: "valid on disk", "satisfies its Designated
   Requirement"; the copy verified too.
 - Fuse: the dev Electron ran `-e` as Node under `ELECTRON_RUN_AS_NODE=1` (control); the keeper bundle did not: it ran
-  Orbit's main entry, which refused its parent (`refused to run: its parent (pid 68037) runs .../node, not Orbit
+  Orbit's main entry, which refused its parent (`refused to run: its parent (pid <pid>) runs .../node, not Orbit
   (/private/tmp/okc-.../OrbitCheck.app/Contents/MacOS/Orbit)`), exit 1. Orbit's own executable in keeper mode:
   `refused to run: a packaged keeper runs only from Orbit's keeper bundle`, exit 1.
 - 3a launcher check: a claude keeper and the Codex watcher spawned by the check script (Node) each exited 1 with that
@@ -537,4 +537,4 @@ Security, Files and Folders for an "Orbit Keeper" entry.
 
 ## Shifts: the contained Codex route (probed 2026-12-10)
 
-Removed on 2026-12-10 (TOOL-448): shifts now run as ordinary Orbit sessions on any provider, each in its own git worktree, with Orbit running the item's check afterward. The probes of the fenced Codex route, and its live test, are in git history.
+Removed on 2026-12-10: shifts now run as ordinary Orbit sessions on any provider, each in its own git worktree, with Orbit running the item's check afterward. The probes of the fenced Codex route, and its live test, are in git history.

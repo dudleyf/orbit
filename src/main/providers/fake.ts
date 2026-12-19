@@ -34,6 +34,7 @@ export class FakeAdapter implements ProviderAdapter {
   answerError?: Error
   /** When set, the supervisor tells it speed changes (ProviderAdapter.setFast). */
   setFast?: (runId: string, fast: boolean) => void
+  reportedFast?: (runId: string) => boolean | undefined
   /** When set, the supervisor tells it effort changes (ProviderAdapter.setEffort). */
   setEffort?: (runId: string, effort: string | null) => void | Promise<void>
   /** When set, the supervisor tells it model switches (ProviderAdapter.setModel). */

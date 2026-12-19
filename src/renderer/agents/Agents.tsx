@@ -6,6 +6,7 @@ import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList, StandingProblem } from '../../shared/standing'
+import boardStyles from '../board/Board.module.css'
 import { ColumnHead, ColumnIcon } from '../board/status'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
@@ -37,7 +38,6 @@ export interface AgentsProps {
   onFocused?(): void
 }
 
-
 /** When an agent last ran (epoch ms); 0 when it has not, so it sorts last. */
 const lastRunAt = (a: StandingAgent): number => (a.lastRun ? Date.parse(a.lastRun.at) || 0 : 0)
 
@@ -46,10 +46,10 @@ const lastRunAt = (a: StandingAgent): number => (a.lastRun ? Date.parse(a.lastRu
  * (needs you, then failed, then next run), then the cloud runs newest first by their last run, as a list of runs reads.
  */
 const STANDING_SECTIONS = [
-  { label: 'Scheduled', icon: <CalendarClock size={14} aria-hidden className={styles.quietIcon} />, cloud: false, order: (rows: StandingAgent[]) => rows },
+  { label: 'Scheduled', icon: <CalendarClock size={14} aria-hidden color="var(--status-recent)" />, cloud: false, order: (rows: StandingAgent[]) => rows },
   {
     label: 'In the cloud',
-    icon: <Cloud size={14} aria-hidden className={styles.quietIcon} />,
+    icon: <Cloud size={14} aria-hidden color="var(--fg-accent-blue)" />,
     cloud: true,
     order: (rows: StandingAgent[]) => rows.sort((a, b) => lastRunAt(b) - lastRunAt(a)),
   },
@@ -90,57 +90,59 @@ export function Agents({ bridge, onNew, standing, errors, running, now, onRefres
             hierarchy="ghost"
             size="xs"
             iconOnly
-            startIcon={<RefreshCw className={refreshing ? styles.spinning : undefined} />}
+            startIcon={<RefreshCw className={refreshing ? boardStyles.spin : undefined} />}
             aria-label="Refresh agents"
             aria-busy={refreshing}
             onClick={refresh}
           />
         </HoverTooltip>
       </div>
-      {bridge?.portable && <ManagedAgents onNew={onNew} api={bridge.portable} onChange={bridge.onChange} />}
       {errors.map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">
           {error}
         </Text>
       ))}
-      {empty && (
+      {empty && !bridge?.portable?.managed && (
         <Text variant="body-sm" tone="tertiary">
           Nothing is scheduled or running.
         </Text>
       )}
-      {STANDING_SECTIONS.map(({ label, icon, cloud, order }) => {
-        const rows = order(agents.filter((a) => STANDING_SOURCES[a.source].cloud === cloud))
-        const unread = problems.filter((p) => STANDING_SOURCES[p.source].cloud === cloud)
-        return (
-          (rows.length > 0 || unread.length > 0) && (
-            <Section key={label} label={label} icon={icon} count={rows.length} problems={unread}>
-              {rows.map((a) => (
-                <AgentRow key={a.key} agent={a} now={now} onOpen={onOpen} onGoTo={onGoTo} />
-              ))}
-            </Section>
+      <div className={styles.columns}>
+        {bridge?.portable && <ManagedAgents onNew={onNew} api={bridge.portable} onChange={bridge.onChange} openRun={(id) => onGoTo({ ref: { type: 'run', id } })} />}
+        {STANDING_SECTIONS.map(({ label, icon, cloud, order }) => {
+          const rows = order(agents.filter((a) => STANDING_SOURCES[a.source].cloud === cloud))
+          const unread = problems.filter((p) => STANDING_SOURCES[p.source].cloud === cloud)
+          return (
+            (rows.length > 0 || unread.length > 0) && (
+              <Section key={label} label={label} icon={icon} count={rows.length} problems={unread}>
+                {rows.map((a) => (
+                  <AgentRow key={a.key} agent={a} now={now} onOpen={onOpen} onGoTo={onGoTo} />
+                ))}
+              </Section>
+            )
           )
-        )
-      })}
-      {running.length > 0 && (
-        <Section label="Running now" icon={<ColumnIcon column="working" spin />} count={running.length} problems={[]}>
-          {running.map((job) => (
-            <RunningRow key={job.key} job={job} now={now} onGoTo={onGoTo} onViewShift={onViewShift} />
-          ))}
-        </Section>
-      )}
+        })}
+        {running.length > 0 && (
+          <Section label="Running now" icon={<ColumnIcon column="working" spin />} count={running.length} problems={[]}>
+            {running.map((job) => (
+              <RunningRow key={job.key} job={job} now={now} onGoTo={onGoTo} onViewShift={onViewShift} />
+            ))}
+          </Section>
+        )}
+      </div>
     </div>
   )
 }
 
-/** A titled list, as Tasks' sections are: the board's column head, the rows, and a line for each unreadable source. */
+/** A board column of agents, followed by any unreadable sources. */
 function Section({ label, icon, count, problems, children }: { label: string; icon: ReactNode; count: number; problems: StandingProblem[]; children: ReactNode }) {
   return (
     <section aria-label={label} className={styles.section}>
-      <ColumnHead icon={icon} label={label} count={count} />
+      <ColumnHead icon={icon} label={label} count={count} className={styles.columnHead} />
       <ul className={styles.rows}>
         {children}
         {problems.map((p) => (
-          <li key={p.source} className={styles.problem}>
+          <li key={p.source}>
             <Text variant="body-sm" tone="system-destructive">
               Couldn't read {STANDING_SOURCES[p.source].name}: {p.message}
             </Text>

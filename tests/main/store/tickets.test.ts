@@ -28,13 +28,13 @@ afterEach(() => {
 })
 
 const ticket = (over: Partial<LinearTicket> = {}): LinearTicket => ({
-  id: 'INT-2548',
-  title: 'Vale 3P 1/9: move migrations',
-  description: 'Atlas community edition cannot migrate views',
-  url: 'https://linear.app/sectionai/issue/INT-2548/vale-3p',
+  id: 'SAMPLE-7548',
+  title: 'Harbor: make imports resumable',
+  description: 'Save the last completed batch to resume an import',
+  url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor-imports',
   status: 'Backlog',
   statusType: 'backlog',
-  updatedAt: '2026-11-12T16:28:48.598Z',
+  updatedAt: '2026-11-10T10:00:00.000Z',
   ...over,
 })
 
@@ -43,7 +43,7 @@ const found = (tickets: LinearTicket[], at: number): Found[] => tickets.map((tic
 const recordTickets = (db: DatabaseSync, provider: Provider, ref: string, finds: { created: LinearTicket[]; seen: LinearTicket[] }, at: number) =>
   storeTickets(db, provider, ref, { created: found(finds.created, at), seen: found(finds.seen, at) }, at)
 
-const PARENT = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
+const PARENT = '00000003-0000-4000-8000-000000000001'
 const FORK = '0b7c3d2e-1111-4a2b-9c3d-2e1f0a9b8c7d'
 
 const stored = (id: string) =>
@@ -109,10 +109,10 @@ describe('ticket store', () => {
   })
 
   it('keeps each session tickets in creation order', () => {
-    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'INT-9', url: 'https://linear.app/x/issue/INT-9' })], seen: [] }, 1_000)
-    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'INT-10', url: 'https://linear.app/x/issue/INT-10' })], seen: [] }, 1_000)
-    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'INT-2', url: 'https://linear.app/x/issue/INT-2' })], seen: [] }, 2_000)
-    expect(ticketsBySession(db).get(`codex:${PARENT}`)?.map((t) => t.id)).toEqual(['INT-9', 'INT-10', 'INT-2'])
+    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'SAMPLE-9', url: 'https://linear.app/x/issue/SAMPLE-9' })], seen: [] }, 1_000)
+    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'SAMPLE-10', url: 'https://linear.app/x/issue/SAMPLE-10' })], seen: [] }, 1_000)
+    recordTickets(db, 'codex', PARENT, { created: [ticket({ id: 'SAMPLE-2', url: 'https://linear.app/x/issue/SAMPLE-2' })], seen: [] }, 2_000)
+    expect(ticketsBySession(db).get(`codex:${PARENT}`)?.map((t) => t.id)).toEqual(['SAMPLE-9', 'SAMPLE-10', 'SAMPLE-2'])
   })
 
   it('ticketsForSession lists one session created tickets in creation order, and nothing for another', () => {
@@ -140,7 +140,7 @@ describe('ticket store', () => {
     // Session B read the ticket (get_issue: no url) after it moved on; A, which created it, is read after B.
     const seenLater = ticket({ url: null, status: 'In Progress', statusType: 'started', updatedAt: '2026-11-20T00:00:00.000Z' })
     expect(recordTickets(db, 'claude', FORK, { created: [], seen: [seenLater] }, 1_000)).toBe(true)
-    expect(stored('INT-2548')).toMatchObject({ url: null, status: 'In Progress', status_type: 'started' })
+    expect(stored('SAMPLE-7548')).toMatchObject({ url: null, status: 'In Progress', status_type: 'started' })
     expect(ticketsBySession(db).size).toBe(0)
     expect(openTicketIds(db, 10)).toEqual([])
 
@@ -182,65 +182,65 @@ describe('ticket store', () => {
   it('a new status named without a type clears the stored type; the same status keeps it', () => {
     recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)
     recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ statusType: null, updatedAt: '2026-11-13T00:00:00.000Z' })] }, 2_000)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Backlog', status_type: 'backlog' })
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Backlog', status_type: 'backlog' })
 
     const named = ticket({ status: 'In Review', statusType: null, updatedAt: '2026-11-14T00:00:00.000Z' })
     expect(recordTickets(db, 'claude', PARENT, { created: [], seen: [named] }, 3_000)).toBe(true)
-    expect(stored('INT-2548')).toMatchObject({ status: 'In Review', status_type: null })
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'In Review', status_type: null })
   })
 
   it('a result without updatedAt takes its state as of the read', () => {
     const at = Date.parse('2026-12-01T00:00:00.000Z')
     recordTickets(db, 'claude', PARENT, { created: [ticket({ updatedAt: null })], seen: [] }, at)
-    expect(stored('INT-2548')).toMatchObject({ updated_at: null, state_at: at })
+    expect(stored('SAMPLE-7548')).toMatchObject({ updated_at: null, state_at: at })
     // A lookup that started before that read does not undo it; one after does.
-    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'Todo', statusType: 'unstarted' }], at - 1)).toBe(false)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Backlog', state_at: at })
-    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'Todo', statusType: 'unstarted' }], at + 1)).toBe(true)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Todo', state_at: at + 1 })
+    expect(applyTicketStates(db, ['SAMPLE-7548'], [{ id: 'SAMPLE-7548', status: 'Todo', statusType: 'unstarted' }], at - 1)).toBe(false)
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Backlog', state_at: at })
+    expect(applyTicketStates(db, ['SAMPLE-7548'], [{ id: 'SAMPLE-7548', status: 'Todo', statusType: 'unstarted' }], at + 1)).toBe(true)
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Todo', state_at: at + 1 })
   })
 
   it('an undated state holds from its result line, so an old one backfilled after a newer refresh does not undo it', () => {
     const refresh = Date.parse('2026-12-01T00:00:00.000Z')
     storeTickets(db, 'claude', PARENT, { created: [{ ticket: ticket({ updatedAt: null }), at: refresh - 60_000, createdAt: null }], seen: [] }, refresh - 30_000)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Backlog', state_at: refresh - 60_000 })
-    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'In Progress', statusType: 'started' }], refresh)).toBe(true)
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Backlog', state_at: refresh - 60_000 })
+    expect(applyTicketStates(db, ['SAMPLE-7548'], [{ id: 'SAMPLE-7548', status: 'In Progress', statusType: 'started' }], refresh)).toBe(true)
 
     // A get_issue result written a day before the refresh, read (backfilled) only now.
     const oldDone = ticket({ url: null, status: 'Done', statusType: 'completed', updatedAt: null })
     expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: oldDone, at: refresh - 86_400_000, createdAt: null }] }, refresh + 60_000)).toBe(false)
-    expect(stored('INT-2548')).toMatchObject({ status: 'In Progress', status_type: 'started', state_at: refresh })
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'In Progress', status_type: 'started', state_at: refresh })
     // With no time at all it cannot overwrite a stored state either.
     expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: oldDone, at: null, createdAt: null }] }, refresh + 60_000)).toBe(false)
-    expect(stored('INT-2548')).toMatchObject({ status: 'In Progress', state_at: refresh })
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'In Progress', state_at: refresh })
     // A line newer than the refresh does.
     expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: oldDone, at: refresh + 1, createdAt: null }] }, refresh + 60_000)).toBe(true)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Done', state_at: refresh + 1 })
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Done', state_at: refresh + 1 })
   })
 
   it('a state of unknown time fills a ticket with no state, and any timed state replaces it', () => {
-    const bare = ticket({ id: 'INT-7', url: null, status: null, statusType: null, updatedAt: null })
+    const bare = ticket({ id: 'SAMPLE-5007', url: null, status: null, statusType: null, updatedAt: null })
     storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: bare, at: null, createdAt: null }] }, 1_000)
-    expect(stored('INT-7')).toMatchObject({ status: null, state_at: null })
+    expect(stored('SAMPLE-5007')).toMatchObject({ status: null, state_at: null })
     const undated = { ...bare, status: 'Todo', statusType: 'unstarted' as const }
     expect(storeTickets(db, 'claude', FORK, { created: [], seen: [{ ticket: undated, at: null, createdAt: null }] }, 2_000)).toBe(true)
-    expect(stored('INT-7')).toMatchObject({ status: 'Todo', status_type: 'unstarted', state_at: null })
-    expect(applyTicketStates(db, ['INT-7'], [{ id: 'INT-7', status: 'Done', statusType: 'completed' }], 3_000)).toBe(true)
-    expect(stored('INT-7')).toMatchObject({ status: 'Done', state_at: 3_000 })
+    expect(stored('SAMPLE-5007')).toMatchObject({ status: 'Todo', status_type: 'unstarted', state_at: null })
+    expect(applyTicketStates(db, ['SAMPLE-5007'], [{ id: 'SAMPLE-5007', status: 'Done', statusType: 'completed' }], 3_000)).toBe(true)
+    expect(stored('SAMPLE-5007')).toMatchObject({ status: 'Done', state_at: 3_000 })
   })
 
   it('orders a session tickets by when each was created, else when read, whatever order they were recorded in', () => {
     const t = (id: string) => ticket({ id, url: `https://linear.app/x/issue/${id}` })
-    // The parent's record is read first; its subagent created INT-1 earlier, its own line only says when it was written.
-    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('INT-3'), at: 5_000, createdAt: 5_000 }], seen: [] }, 9_000)
-    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('INT-1'), at: 4_000, createdAt: 1_000 }], seen: [] }, 9_000)
-    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('INT-2'), at: null, createdAt: null }] , seen: [] }, 3_000)
-    expect(ticketsForSession(db, 'claude', PARENT).map((x) => x.id)).toEqual(['INT-1', 'INT-2', 'INT-3'])
-    expect(ticketsBySession(db).get(`claude:${PARENT}`)?.map((x) => x.id)).toEqual(['INT-1', 'INT-2', 'INT-3'])
+    // The parent's record is read first; its subagent created SAMPLE-5001 earlier, its own line only says when it was written.
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('SAMPLE-5003'), at: 5_000, createdAt: 5_000 }], seen: [] }, 9_000)
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('SAMPLE-5001'), at: 4_000, createdAt: 1_000 }], seen: [] }, 9_000)
+    storeTickets(db, 'claude', PARENT, { created: [{ ticket: t('SAMPLE-5002'), at: null, createdAt: null }] , seen: [] }, 3_000)
+    expect(ticketsForSession(db, 'claude', PARENT).map((x) => x.id)).toEqual(['SAMPLE-5001', 'SAMPLE-5002', 'SAMPLE-5003'])
+    expect(ticketsBySession(db).get(`claude:${PARENT}`)?.map((x) => x.id)).toEqual(['SAMPLE-5001', 'SAMPLE-5002', 'SAMPLE-5003'])
     expect(db.prepare('SELECT ticket_id, created_at FROM session_tickets ORDER BY rowid').all()).toEqual([
-      { ticket_id: 'INT-3', created_at: 5_000 },
-      { ticket_id: 'INT-1', created_at: 1_000 },
-      { ticket_id: 'INT-2', created_at: 3_000 },
+      { ticket_id: 'SAMPLE-5003', created_at: 5_000 },
+      { ticket_id: 'SAMPLE-5001', created_at: 1_000 },
+      { ticket_id: 'SAMPLE-5002', created_at: 3_000 },
     ])
   })
 
@@ -248,20 +248,20 @@ describe('ticket store', () => {
     recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)
     const at = Date.parse('2026-12-01T00:00:00.000Z')
 
-    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'Backlog', statusType: 'backlog' }], at)).toBe(false)
-    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'In Progress', statusType: 'started' }], at)).toBe(true)
+    expect(applyTicketStates(db, ['SAMPLE-7548'], [{ id: 'SAMPLE-7548', status: 'Backlog', statusType: 'backlog' }], at)).toBe(false)
+    expect(applyTicketStates(db, ['SAMPLE-7548'], [{ id: 'SAMPLE-7548', status: 'In Progress', statusType: 'started' }], at)).toBe(true)
 
     expect(ticketsBySession(db).get(`claude:${PARENT}`)).toEqual([ticket({ status: 'In Progress', statusType: 'started' })])
-    expect(stored('INT-2548')).toMatchObject({ updated_at: '2026-11-12T16:28:48.598Z', state_at: at, refreshed_at: at })
+    expect(stored('SAMPLE-7548')).toMatchObject({ updated_at: '2026-11-10T10:00:00.000Z', state_at: at, refreshed_at: at })
 
     // A record result from before the lookup does not undo its state, but its content still applies.
     expect(recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ title: 'Renamed', updatedAt: '2026-11-30T00:00:00.000Z' })] }, at + 1)).toBe(
       true,
     )
-    expect(stored('INT-2548')).toMatchObject({ title: 'Renamed', status: 'In Progress', status_type: 'started' })
+    expect(stored('SAMPLE-7548')).toMatchObject({ title: 'Renamed', status: 'In Progress', status_type: 'started' })
     // One from after it does.
     recordTickets(db, 'claude', PARENT, { created: [], seen: [ticket({ status: 'Done', statusType: 'completed', updatedAt: '2026-12-01T00:00:01.000Z' })] }, at + 2)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Done', status_type: 'completed' })
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Done', status_type: 'completed' })
   })
 
   it('applyTicketStates stamps every id it asked about, found or not, and ignores ids it did not ask about', () => {
@@ -282,8 +282,8 @@ describe('ticket store', () => {
     const later = ticket({ status: 'Done', statusType: 'completed', updatedAt: '2026-12-01T00:00:10.000Z' })
     recordTickets(db, 'claude', PARENT, { created: [later], seen: [] }, 1_000)
     const at = Date.parse('2026-12-01T00:00:00.000Z')
-    expect(applyTicketStates(db, ['INT-2548'], [{ id: 'INT-2548', status: 'In Progress', statusType: 'started' }], at)).toBe(false)
-    expect(stored('INT-2548')).toMatchObject({ status: 'Done', refreshed_at: at })
+    expect(applyTicketStates(db, ['SAMPLE-7548'], [{ id: 'SAMPLE-7548', status: 'In Progress', statusType: 'started' }], at)).toBe(false)
+    expect(stored('SAMPLE-7548')).toMatchObject({ status: 'Done', refreshed_at: at })
   })
 
   it('openTicketIds skips completed, canceled and unlinked, and rotates: least lately refreshed first, then newest linked', () => {

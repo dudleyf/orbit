@@ -7,10 +7,6 @@
   composes: boardScroll from '../App.module.css';
 }
 
-.dock {
-  composes: dock from '../App.module.css';
-}
-
 .measure {
   composes: measure from '../App.module.css';
 }

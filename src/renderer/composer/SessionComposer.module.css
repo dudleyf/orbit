@@ -19,6 +19,86 @@
   transition: border-color 120ms ease;
 }
 
+/* Only the docked prompt joins the usage footer. Inline boxes (Tell Tasks, Appearance) keep their own surface. */
+.dock {
+  --rim: var(--gap-xl);
+  --curve: var(--border-radius-md);
+  --outset: calc(var(--rim) + var(--border-width-thin));
+  --rise: 44px;
+  position: relative;
+  container-type: inline-size;
+  flex: none;
+  padding: calc(var(--padding-lg) + var(--rim)) 0 var(--padding-xl);
+  box-shadow: 0 -10px 12px -4px var(--bg-base);
+}
+
+.dock .surface {
+  anchor-name: --prompt;
+  box-shadow: 0 3px 6px #00000008, 0 9px 18px -8px #0002;
+}
+
+.dock .surface:not(:first-child) {
+  margin-top: var(--padding-md);
+}
+
+.dock .surface ~ * {
+  --fg-tertiary: var(--fg-secondary);
+}
+
+:global([data-theme-kind='light']) .dock .surface ~ * {
+  --fg-system-destructive: var(--footer-error);
+}
+
+/* The band follows the bottom of the box even with a note below it. The raised middle and two
+   inside corners follow the box itself, so growing a draft needs no measurements. */
+.dock:has(.surface)::after,
+.dock .surface::before,
+.dock .surface::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.dock:has(.surface)::after {
+  position-anchor: --prompt;
+  inset: calc(anchor(bottom) - var(--rise)) 0 0;
+  background: var(--footer-bg);
+}
+
+.dock .surface::before {
+  inset: calc(-1 * var(--outset));
+  border-radius: calc(var(--border-radius-md) + var(--rim));
+  background: var(--footer-bg);
+}
+
+.dock .surface::after {
+  --stop: transparent calc(var(--curve) - 0.5px), var(--footer-bg) var(--curve);
+  inset-inline: calc(-1 * (var(--outset) + var(--curve)));
+  bottom: calc(var(--rise) - var(--border-width-thin));
+  height: var(--curve);
+  background:
+    radial-gradient(circle at top left, var(--stop)) left,
+    radial-gradient(circle at top right, var(--stop)) right;
+  background-size: var(--curve) 100%;
+  background-repeat: no-repeat;
+}
+
+/* Fit the curve inside the page padding when the 800px measure fills the pane. */
+@container (width < 820px) {
+  .dock .surface {
+    --curve: calc(var(--padding-2xl) - var(--rim));
+  }
+}
+
+/* Room for two rows of figures in the smaller gutter (UsageCorner). */
+@container (1120px <= width < 1440px) {
+  .dock:has(.surface)::after,
+  .dock .surface {
+    --rise: 60px;
+  }
+}
+
 .surface:hover {
   border-color: var(--border-interactive-secondary-enabled);
 }
@@ -27,51 +107,103 @@
   border-color: var(--border-input-controls-primary-hover);
 }
 
+.editor {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The decoration layer mirrors the textarea's wrapping and scroll position. The textarea paints all glyphs and owns
+   editing, including selection, composition and undo. */
+.input,
+.markdownDraft,
+.suggestion {
+  padding: var(--padding-xs);
+  font-family: var(--font-font-family-body);
+  font-size: var(--type-body-md-size);
+  line-height: var(--type-body-md-line-height);
+  white-space: pre-wrap;
+}
+
+.input,
+.markdownDraft {
+  overflow-wrap: break-word;
+  scrollbar-gutter: stable;
+}
+
 /* Grows with its text from one line to ten, then scrolls. */
 .input {
   box-sizing: border-box;
+  position: relative;
+  grid-area: 1 / 1;
   width: 100%;
   min-height: calc(var(--type-body-md-line-height) + 2 * var(--padding-xs));
   max-height: calc(10 * var(--type-body-md-line-height) + 2 * var(--padding-xs));
   field-sizing: content;
-  padding: var(--padding-xs) var(--padding-xs);
   border: none;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--text-user);
-  font-family: var(--font-font-family-body);
-  font-size: var(--type-body-md-size);
-  line-height: var(--type-body-md-line-height);
+}
+
+.markdownDraft {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: transparent;
+}
+
+.markdownDraft > div {
+  min-height: 1lh;
+  unicode-bidi: plaintext;
+}
+
+/* Extend the decoration into the editor's padding while keeping the mirrored text width and origin. */
+.markdownDraft > :is([data-markdown-block='code'], [data-markdown-block='quote'], [data-markdown-block='list']) {
+  margin-inline: -3px;
+  padding-inline: 3px;
+}
+
+.markdownDraft > [data-markdown-block='code'] {
+  background: color-mix(in srgb, var(--text-user) 7%, var(--bg-elevation-1));
+  border-radius: var(--border-radius-2xs);
+  box-shadow: 0 0 0 var(--border-width-thin) var(--border-primary);
+}
+
+.markdownDraft > [data-markdown-block='quote'] {
+  box-shadow: -1px 0 var(--text-quote-rule);
+}
+
+.markdownDraft > [data-markdown-block='heading'] {
+  box-shadow: inset 0 -1px var(--text-heading);
+}
+
+.markdownDraft > [data-markdown-block='list'] {
+  box-shadow: -1px 0 var(--text-list-marker);
+}
+
+.markdownDraft > [data-markdown-block='rule'] {
+  box-shadow: inset 0 -1px var(--border-primary);
 }
 
 .input::placeholder {
   color: var(--fg-placeholder);
 }
 
-/* Keep the editable surface and its first line in place as the suggestion disappears. */
+/* Share the first row so the wrapped suggestion sizes the textarea and clicks reach it. */
+.editor:has(> .suggestion) > .input {
+  align-self: stretch;
+  max-height: none;
+}
+
 .suggestion {
-  position: absolute;
-  inset: var(--padding-md) var(--padding-md) auto;
-  display: flex;
-  align-items: center;
-  gap: var(--gap-md);
-  height: calc(var(--type-body-md-line-height) + 2 * var(--padding-xs));
-  padding-left: var(--padding-xs);
+  grid-area: 1 / 1;
   pointer-events: none;
-}
-
-.suggestion > span {
-  flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   color: var(--fg-placeholder);
-  font-size: var(--type-body-md-size);
-}
-
-.suggestion > button {
-  pointer-events: auto;
 }
 
 .row {
@@ -165,6 +297,7 @@
 
 /* What a child session starts under, and Cancel, above the box; lined up with the lines under it. */
 .lead {
+  overflow-wrap: anywhere;
   padding: 0 var(--padding-xs) 0 var(--padding-md);
 }
 

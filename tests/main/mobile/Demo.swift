@@ -74,7 +74,7 @@ struct Companion: View {
     #endif
     var body: some Scene {
         #if os(macOS)
-        Window("Orbit Mobile", id: "pilot") { Companion() }
+        Window("Orbit", id: "pilot") { Companion() }
         .defaultSize(width: 390, height: 680)
         #else
         WindowGroup { Companion() }

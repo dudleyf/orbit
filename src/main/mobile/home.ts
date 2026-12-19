@@ -1,20 +1,26 @@
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
 import { isRecord } from '../../shared/guards'
 import { defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
 import { familyMembers, rowTitle } from '../../shared/outside'
+import { isActive, runWaitingReason } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
 import { CLI_PROVIDERS, type Provider, type Run } from '../../shared/types'
-import { runRows } from '../outside/file'
+import { boardRows, boardRunTitle, firstLine, runRows } from '../outside/file'
 import { heldOnBoard, startSession } from '../sessions'
-import { boardLayout } from '../store/board'
+import { boardLayout, boardRevision, setPinned } from '../store/board'
 import { stmt } from '../store/db'
 import { externalSessionsOfRuns } from '../store/external'
-import { getRun, listBoardRuns } from '../store/runs'
+import { getRun, listBoardRuns, listOpenPendingForRun, type BoardRun } from '../store/runs'
 import { getSetting } from '../store/settings'
+import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, type MobileState } from './explore'
+import { excerpt, recordedText } from './exploreArtifacts'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
-import { type MobileDeps, mobileRun, selected, targetOf } from './run'
+import { mobileTheme } from './theme'
+import { type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf } from './run'
+import { mobileWork } from './work'
 
 const sections = { needs_you: 'Needs you', working: 'Working', recent: 'Recent · Idle', previous: 'Previous work' }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url')
@@ -81,53 +87,161 @@ function eligible(deps: MobileDeps, folder?: string) {
     targetOf(run, true) && visible.has(run.provider) && !heldOnBoard(deps, run, sessions.get(run.id) ?? null))
 }
 
-function board(deps: MobileDeps, offset: unknown = 0) {
-  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
-  const runs = eligible(deps)
+function mobileState(run: Run, waiting: boolean): MobileState {
+  if (waiting) return 'needsYou'
+  if (isActive(run.status)) return 'working'
+  return run.status === 'failed' || run.status === 'interrupted' ? 'failed' : 'idle'
+}
+
+export function mobileSummary(deps: MobileDeps) {
+  return eligible(deps).map(({ run, waitingReason }) => ({
+    session: cardId(run), state: mobileState(run, !!waitingReason),
+  }))
+}
+
+// A provider start or a new send begins a turn. Taking the first end in
+// that turn keeps duplicate end events from changing its identity or time.
+export function mobileSummaryEvent({ db }: MobileDeps, session: string, state: MobileState) {
+  // A working snapshot establishes visibility only. It never generates an alert.
+  if (state === 'working') return { identity: null }
+  const runId = session.split(':')[0]!
+  const turn = stmt(db, `SELECT coalesce((
+      SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'message' AND seq > started
+        AND json_extract(payload, '$.role') = 'user'
+        AND json_extract(payload, '$.historical') IS NULL AND json_extract(payload, '$.steer') IS NULL
+    ), started) AS seq FROM (
+      SELECT coalesce(max(seq), 0) AS started FROM events WHERE run_id = ?1 AND type = 'turn.started'
+    )`).get(runId)?.seq
+  if (state === 'needsYou') {
+    const open = stmt(db, `SELECT id, created_at FROM pending_requests WHERE run_id = ? AND state = 'open'
+      ORDER BY created_at DESC, rowid DESC`).all(runId)
+    return { identity: [turn, open[0]], open: open.map(row => JSON.stringify([turn, row.id, row.created_at])) }
+  }
+
+  const failure = state === 'failed' ? stmt(db, 'SELECT status, ended_at FROM runs WHERE id = ?').get(runId) : undefined
+  if (failure?.status === 'interrupted') return { identity: [turn, 'interrupted'] }
+
+  const end = stmt(db, `SELECT seq, coalesce(
+      CAST(round(unixepoch(json_extract(payload, '$.completedAt'), 'subsec') * 1000) AS INTEGER),
+      CASE WHEN json_extract(payload, '$.replayed') IS NULL THEN at END
+    ) AS at FROM events WHERE run_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT 1`)
+    .get(runId, state === 'idle' ? 'turn.completed' : 'run.failed', turn ?? 0)
+  // A launch or delivery can fail directly in Orbit. Use its recorded failure
+  // time only if there was no provider end. A replay with unknown time stays unknown.
+  const at = end ? end.at : failure?.ended_at
+  return { identity: [turn, end?.seq ?? failure?.ended_at], at: typeof at === 'number' ? at : undefined }
+}
+
+function searchSessions(entries: BoardRun[]) {
+  return entries.map(({ run, instruction, waitingReason }) => {
+    const scratch = isScratchName(basename(run.folder))
+    return {
+      id: run.id, session: cardId(run), project: digest(scratch ? SCRATCH : run.folder),
+      title: excerpt(recordedText(boardRunTitle(run, firstLine(instruction))), 160),
+      folder: scratch ? 'Scratch' : excerpt(basename(run.folder), 100),
+      state: mobileState(run, !!waitingReason),
+    }
+  })
+}
+
+function homeCards(deps: MobileDeps, runs: BoardRun[]) {
   const byId = new Map(runs.map(entry => [entry.run.id, entry]))
   const layout = boardLayout(deps.db)
   const rows = runRows(deps.db, deps.home, deps.sources, { placementOnly: true }, runs)
-  const families = boardFamilies(rows, layout, Date.now())
+  const now = Date.now()
+  const families = boardFamilies(rows, layout, now)
+  // Only a grouped side session whose parent is absent on the phone needs
+  // desktop placement. A folded row must never change its former group's pin.
+  let folded: Set<string> | undefined
+  function foldedOnMac(key: string) {
+    folded ??= new Set(boardFamilies(boardRows(deps.db, deps.sources, { placementOnly: true }), layout, now)
+      .flatMap(family => family.children.map(child => child.row.cardKey)))
+    return folded.has(key)
+  }
   const lanes = Object.values(sections)
-  const cards = arrangeBoard(families, layout)
+  const pins = new Set(layout.pinned)
+  const version = deps.interactive?.() ? [boardRevision(deps.db), deps.controlRevision?.()] : undefined
+  return arrangeBoard(families, layout)
     .flatMap(card => {
       const first = sessionToOpen(card)
       const members = card.kind === 'session' ? [card.family] : card.members
-      const group = card.kind === 'group' ? card.group.label : undefined
+      const groupLabel = card.kind === 'group' ? card.group.label : undefined
       return members.flatMap(family => {
         // Only link to a root that survived mobile eligibility and board placement.
-        const root = byId.get(family.row.id)!.run
+        const { run: root, parentRef } = byId.get(family.row.id)!
+        const foldedGroup = !!parentRef && card.kind === 'group' && foldedOnMac(family.row.cardKey)
+        const group = foldedGroup ? undefined : groupLabel
+        const familyPinned = !foldedGroup && pins.has(card.key)
         const rootId = cardId(root)
         const rootTitle = boardLabel(rowTitle(family.row), 140)
-        return familyMembers(family).map(member => ({ ...member, root, rootId, rootTitle }))
+        return familyMembers(family).map(member => ({ ...member, root, rootId, rootTitle, group, familyPinned }))
       }).sort((a, b) => Number(b.row === first) - Number(a.row === first))
-        .map(({ row, placement, root, rootId, rootTitle }) => {
+        .map(({ row, placement, root, rootId, rootTitle, group, familyPinned }) => {
           const { run, parentRef } = byId.get(row.id)!
           const isRoot = run === root
           const parentTitle = isRoot ? undefined : rootTitle
-          const groupLabel = group ?? parentTitle
-          return {
-            session: isRoot ? rootId : cardId(run), parent: isRoot ? undefined : rootId,
+          const label = group ?? parentTitle
+          const session = isRoot ? rootId : cardId(run)
+          const direct = childPinKey(row.cardKey)
+          // A side session can be a top-level row on the phone. Keep its direct pin
+          // even when its parent disappears, and honor existing card or group pins.
+          const key = !isRoot || pins.has(direct) || (parentRef && group === undefined) ? direct : card.key
+          const pin = version && {
+            generation: digest([version, session, key, card.key, isRoot]),
+            pinned: pins.has(key),
+            ...(key === card.key && group !== undefined ? { group } : {}),
+          }
+          const wire = {
+            session, parent: isRoot ? undefined : rootId,
             parentTitle, sideSession: parentRef ? true : undefined,
             differentFolder: run.folder !== root.folder ? true : undefined,
-            section: sections[placement.column], pinned: card.pinned || layout.pinned.includes(childPinKey(row.cardKey)),
+            section: sections[placement.column], pinned: familyPinned || pins.has(direct), pin,
             title: isRoot ? rootTitle : boardLabel(rowTitle(row), 140),
             folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
-            group: groupLabel === undefined ? undefined : boardLabel(groupLabel, 80),
+            group: label === undefined ? undefined : boardLabel(label, 80),
             detail: placement.reason ? (placement.reason === 'approval' ? 'Approval' : 'Question') : '',
           }
+          return { key, wire, includedInPins: (isRoot && familyPinned) || pins.has(direct) }
         })
     })
-    .sort((a, b) => lanes.indexOf(a.section) - lanes.indexOf(b.section) || Number(b.pinned) - Number(a.pinned))
+    .sort((a, b) => lanes.indexOf(a.wire.section) - lanes.indexOf(b.wire.section) || Number(b.wire.pinned) - Number(a.wire.pinned))
+}
+
+function board(deps: MobileDeps, offset: unknown = 0, trackBoard = false, pinnedOnly = false) {
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
+  const runs = eligible(deps)
+  const cards = homeCards(deps, runs).filter(card => !pinnedOnly || card.includedInPins).map(card => card.wire)
   const { models, revision } = choices(deps)
   const available = projects(deps, runs.map(({ run }) => run)).map(({ id, label }) => ({ id, label }))
-  const page = { status: 'ok', ...mobileAttachmentSupport, projects: available, models, revision, permissions, cards: cards.slice(offset, offset + 30), more: false }
+  const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: available, models, revision,
+    permissions, pinnedOnly, cards: cards.slice(offset, offset + 30), more: false, boardDigest: trackBoard ? digest(cards) : undefined }
   while (Buffer.byteLength(JSON.stringify(page)) > 64_000) {
     if (page.cards.length < 2) return unavailable
     page.cards.pop()
   }
   page.more = offset + page.cards.length < cards.length
   return page
+}
+
+// Compare and write synchronously against the same projection used by Home reads.
+function pin(deps: MobileDeps, raw: Record<string, unknown>) {
+  if (!deps.interactive?.()) return denied
+  const { session, generation, pinned } = raw
+  if (typeof session !== 'string' || session.length > 256 ||
+      typeof generation !== 'string' || generation.length !== 43 || typeof pinned !== 'boolean' ||
+      Object.keys(raw).some(key => !['action', 'session', 'generation', 'pinned'].includes(key))) return denied
+  try {
+    const card = homeCards(deps, eligible(deps)).find(card => card.wire.session === session)
+    if (!card) return unavailable
+    if (!card.wire.pin || generation !== card.wire.pin.generation) return { status: 'stale' }
+    if (card.wire.pin.pinned !== pinned) {
+      setPinned(deps.db, card.key, pinned)
+      deps.boardChanged?.()
+    }
+    return { status: 'ok' }
+  } catch {
+    return { status: 'failed' }
+  }
 }
 
 function startReceipt(deps: MobileDeps, id: string, hash?: string) {
@@ -185,18 +299,65 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
   }
 }
 
+function workStartScope(deps: MobileDeps) {
+  const { options } = choices(deps)
+  let byFolder: Map<string, Run[]> | undefined
+  return {
+    model: (provider: string, model: string) => options.find(option => option.provider === provider && option.model === model)?.wire.label,
+    projectRuns(folder: string) {
+      if (!byFolder) {
+        byFolder = new Map()
+        const runs = eligible(deps).map(({ run }) => run)
+        for (const project of projects(deps, runs)) {
+          if (project.folder === SCRATCH) continue
+          try {
+            const canonical = realpathSync(project.folder)
+            const matching = runs.filter(run => run.folder === project.folder)
+            byFolder.set(canonical, [...(byFolder.get(canonical) ?? []), ...matching])
+          } catch {
+            // The previously listed folder is no longer reachable.
+          }
+        }
+      }
+      return byFolder.get(folder) ?? []
+    },
+  }
+}
+
 export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean) {
+  const work = mobileWork(deps, active, cardId, () => workStartScope(deps))
   return async (sender: string, raw: unknown) => {
     if (!active() || sender !== peer || !isRecord(raw)) return denied
     const { action, session, id } = raw
+    if (typeof action === 'string' && action.startsWith('work')) return work(raw)
+    if (action === 'pin') return pin(deps, raw)
+    if (action === 'search' || action === 'explore') {
+      if (!exploreRequest(raw) || (action === 'search' ? session !== undefined : typeof session !== 'string')) return denied
+      if (!deps.interactive?.()) return exploreLocked
+      if (!active()) return denied
+      let response
+      if (action === 'search') {
+        response = mobileSearch(deps, searchSessions(eligible(deps)), raw)
+      } else {
+        const card = session as string
+        const run = getRun(deps.db, card.split(':')[0]!)
+        const target = run && targetOf(run, true)
+        if (!run || !target || cardId(run) !== card || !selected(deps, target, run, true)) return unavailable
+        const waiting = runWaitingReason(run, listOpenPendingForRun(deps.db, run.id).map(request => request.kind))
+        response = mobileExplore(deps, run, card, mobileState(run, !!waiting), raw)
+      }
+      const interactive = deps.interactive?.()
+      return !active() ? denied : interactive ? response : exploreLocked
+    }
     if (session === undefined) {
-      if (action === 'read') return board(deps, raw.offset)
+      if (action === 'read') return board(deps, raw.offset, raw.trackBoard === true, raw.pinnedOnly === true)
       if (typeof id !== 'string' || !id || id.length > 80) return denied
       if (action === 'start') return start(deps, raw, id, active)
       if (action === 'receipt') return startReceipt(deps, id) ?? { status: 'missing' }
       return denied
     }
     if (typeof session !== 'string') return denied
+    if (action === 'receipt') return mobileHomeReceipt(deps.db, session, id)
     const run = getRun(deps.db, session.split(':')[0]!)
     const target = run && targetOf(run, true)
     if (!target || !run || cardId(run) !== session || !selected(deps, target, run, true)) return unavailable

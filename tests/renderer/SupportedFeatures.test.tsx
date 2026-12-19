@@ -36,14 +36,14 @@ describe('Supported features', () => {
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })
 
-  // Pinned: a shift item runs as an ordinary session on whichever model it is given (TOOL-448), so every provider runs
+  // Pinned: a shift item runs as an ordinary session on whichever model it is given, so every provider runs
   // shifts; and since shifts make worktrees and branches, Not supported no longer says Orbit makes none.
   it('shifts run on every provider, and only shifts make worktrees', () => {
     expect(rows()).toContainEqual(['Shifts: work run while you are away, on a schedule or by hand', 'Yes', 'Yes', 'Yes'])
     expect(NOT_SUPPORTED).toContain('Creating worktrees or branches for the sessions you start (only shifts make their own)')
   })
 
-  // Pinned: OpenRouter's routers run as Codex sessions (TOOL-410), which Codex still needs a ChatGPT sign-in for, and the
+  // Pinned: OpenRouter's routers run as Codex sessions, which Codex still needs a ChatGPT sign-in for, and the
   // ChatGPT app cannot open them, since their provider exists only in what Orbit sends Codex.
   it("OpenRouter's models run on ChatGPT's Codex only, and its sessions do not open in Codex", () => {
     const table = rows()
@@ -127,8 +127,8 @@ describe('Supported features', () => {
     expect(supportedFeatures().find((f) => f.name.startsWith('Fast mode'))!.support.gemini).toBe('No')
   })
 
-  // Pinned: slash commands and skills work on every provider (TOOL-29), anywhere in a message, and @ file mentions in
-  // every composer (TOOL-85).
+  // Pinned: slash commands and skills work on every provider, anywhere in a message, and @ file mentions in
+  // every composer.
   it('slash commands are supported on every provider', () => {
     const shown = rows()
     expect(shown).toContainEqual(['Slash commands and skills from every provider', 'Yes', 'Yes', 'Yes'])
@@ -146,8 +146,8 @@ describe('Supported features', () => {
     expect(rows()).toContainEqual(['Effort', 'Low to Max', 'Low to Ultra', 'Low to Extra high'])
   })
 
-  // Pinned: the ChatGPT dot is experimental (TOOL-311); Claude Cowork and chat, and ChatGPT chat, stay unsupported, each
-  // pointing to the surface that is (TOOL-303), first in the list.
+  // Pinned: the ChatGPT dot is experimental; Claude Cowork and chat, and ChatGPT chat, stay unsupported, each
+  // pointing to the surface that is, first in the list.
   it('lists the ChatGPT dot under Experimental, and still not ChatGPT chat', () => {
     render(<SupportedFeatures />)
     expect(screen.getByRole('heading', { name: 'Experimental' })).toBeInTheDocument()
@@ -159,7 +159,7 @@ describe('Supported features', () => {
     expect(supportedFeatures().map((f) => f.name).join('\n')).not.toMatch(/dot/i)
   })
 
-  // Pinned: Cowork is not supported (2026-12-09, reversing TOOL-354), and each agent installs from Orbit.
+  // Pinned: Cowork is not supported (2026-12-09), and each agent installs from Orbit.
   it('lists installing the agents as supported, and Cowork only as not supported', () => {
     const shown = rows()
     expect(shown).toContainEqual(['Install the agent from Orbit', 'Yes', 'Yes; installs the ChatGPT app', 'Yes'])

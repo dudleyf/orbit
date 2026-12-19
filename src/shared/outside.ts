@@ -67,6 +67,10 @@ export const OUTSIDE_QUIET_MS = 2 * 60_000
 export const isObserved = <T extends Pick<Run, 'outside'>>(run: T): run is T & { outside: RunOutside } =>
   !!run.outside && !run.outside.driven
 
+/** Whether Orbit drives the run now. A tracked session's current ownership takes precedence over its origin. */
+export const isOrbitDriven = (run: Pick<Run, 'origin'> & Partial<Pick<Run, 'outside'>>): boolean =>
+  run.outside?.driven ?? (run.origin === 'orbit')
+
 /** The model of a filed outside session: Orbit cannot tell which one it used. */
 export const UNKNOWN_MODEL = 'unknown'
 

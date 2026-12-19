@@ -1,6 +1,6 @@
 # Slash commands and skills on every provider
 
-Approved direction by Chad 2026-12-03 (TOOL-29). A project: a `/` menu in the composer, and every skill on the machine
+Approved direction by Chad 2026-12-03. A project: a `/` menu in the composer, and every skill on the machine
 usable in every session whatever its provider.
 
 ## Why
@@ -100,8 +100,8 @@ foreign set (adds new, removes stale), so a removed or renamed skill disappears 
   another folder's skills. Risk the build must test first: a running turn keeps the skills it started with when
   another session sets different roots. If it does not, that is a stop for Chad (the alternative is one app-server
   per folder), not a silent widening.
-  The Codex TUI in Orbit's terminal (TOOL-302) is another client of the same server, so it reaches it through a relay
-  of its own (`terminalRelay.ts`, TOOL-364): its turn-starting calls and `skills/list` wait there for the same lock
+  The Codex TUI in Orbit's terminal is another client of the same server, so it reaches it through a relay
+  of its own (`terminalRelay.ts`): its turn-starting calls and `skills/list` wait there for the same lock
   and roots, set for the turn's folder (its environment's, else its cwd, else the thread's), as Orbit's own turns
   do, and a `skills/extraRoots/set` of its own is refused, since the roots are Orbit's to set.
 - **Antigravity:** `<key>/.agents/skills/<name>` real folders, cloned file by file with APFS copy-on-write
@@ -126,7 +126,7 @@ foreign set (adds new, removes stale), so a removed or renamed skill disappears 
   - No process yet (a new session, or a session not resumed since Orbit started): `discover(folder)` for that
     provider (native and foreign) plus the provider's built-ins as it last reported them, kept per provider in the
     settings table. Codex calls `skills/list` directly; its server is always up. For Antigravity the foreign skills
-    are the ones a session would load, judged without walking a skill tree (TOOL-44): each refresh records a verdict
+    are the ones a session would load, judged without walking a skill tree: each refresh records a verdict
     per skill in `.orbit-verdicts.json` beside the clones' manifest (whether it was cloned, and its size), and the menu
     applies the 200-skill cap in discovery order and the byte cap from those verdicts. A skill with no verdict yet (new,
     or moved to another folder) is not offered and counts as the most one skill can bring against the byte cap; stale

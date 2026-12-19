@@ -3,13 +3,14 @@
  * thread view's + does, lists the ones it started, and says what it and they cost. A side session starts on its
  * parent's provider, model, effort, speed and folder, picked again by the + button's rule (choiceForModel) when the
  * agent names another provider or model (any provider), and always on its parent's permission profile and within the
- * folders it reaches or an Orbit-created Scratch workspace.
+ * folders it reaches, a project the user explicitly requested, or an Orbit-created Scratch workspace.
  */
 import { realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
-import { choiceForModel, findModel, startingChoice } from '../../shared/models'
+import { choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
+import { resolveModelName } from '../../shared/modelNames'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { DOT_PARENT_REF } from '../../shared/dot'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -31,19 +32,21 @@ import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, l
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
-import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, type SessionToolHandlers } from './mcp'
+import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
 import { parseSessionLink, readSessionText, THEIR_WORDS } from './read'
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
-import { authorizeWorker } from './delegation'
+import { assertNotWorker, authorizeWorker, isDelegatedWorker } from './delegation'
+import { directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type UserWords, userWords } from './directedChild'
 import { waitBudgetMs } from './launch'
 import type { ShowNotice } from '../notices'
 import { trimmedText } from '../../shared/guards'
 import { assertNotStopped } from '../providers/types'
 import { assertFolder } from '../supervisor'
 import { type ScratchResult, inputPaths, prepareScratch, revision, scratchResult, verifyWorkspace, workspaceFor } from './scratch'
-import { checkWorktree } from './worktree'
+import { checkWorktree, isChildWorktree } from './worktree'
+import type { Updater } from '../updater'
 
 /** The most side sessions one card may have running at once, at any depth: a session that starts more is refused. */
 export const MAX_LIVE_SIDE_SESSIONS = 8
@@ -69,7 +72,9 @@ function parseStartArgs(args: Record<string, unknown>): StartArgs {
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required: the side session\'s whole task')
   if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
   if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('model must be a model id')
-  if (folder !== undefined && (typeof folder !== 'string' || !folder.startsWith('/'))) throw new Error('folder must be an absolute path')
+  if (folder !== undefined && (typeof folder !== 'string' || !folder.trim() || folder.includes('\0'))) {
+    throw new Error('folder must be an absolute path or a recent project’s name')
+  }
   const { workspace = 'project' } = args
   if (workspace !== 'project' && workspace !== 'scratch') throw new Error('workspace must be project or scratch')
   if (workspace === 'scratch' && folder !== undefined) throw new Error('Omit folder for a Scratch workspace')
@@ -221,8 +226,9 @@ function startItYourself(parent: { provider: Provider; nativeRef: string }, requ
  * - A `full` parent reaches everywhere already, so any folder goes.
  * - In the parent's own folder or below (both resolved through symlinks), any side session goes, except a fenced one
  *   from an unfenced parent in the home folder or above (tooBroad): it would write anywhere there unchecked.
- * - Outside it, only a Claude side session of a Claude parent (another repo, another worktree), never the home folder
- *   or above, and never a folder that is itself a protected location (~/.ssh, a repo's .git).
+ * - Outside it, a Claude side session of a Claude parent (another repo, another worktree), or, with `deferFence`, a
+ *   fenced one whose caller decides (outsideFence): a cross-provider child on a model and in a project the user named.
+ *   Exclude the home folder, its ancestors and protected locations either way.
  * - Never a protected location (.git, agent settings, CI and the like) below the parent's folder either: edits there ask
  *   the user, and from inside one its name would no longer be in the path those checks read.
  * Each refusal says how the user starts it there themselves, from the parent's + in Orbit.
@@ -233,8 +239,9 @@ async function childFolder(
   requested: string | undefined,
   home: string,
   shift = false,
-): Promise<string> {
-  if (!shift && parent.permissionProfile === 'full') return requested ?? parent.folder
+  deferFence = false,
+): Promise<{ folder: string; outsideFence?: Error }> {
+  if (!shift && parent.permissionProfile === 'full') return { folder: requested ?? parent.folder }
   const fenced = FOLDER_FENCE[parent.provider] ?? FOLDER_FENCE[childProvider]
   const root = await realpath(parent.folder).catch(() => {
     // A Claude side session of a Claude parent may still go elsewhere; anything else needs the parent's folder.
@@ -251,18 +258,17 @@ async function childFolder(
     if (broad && FOLDER_FENCE[childProvider] && !FOLDER_FENCE[parent.provider]) {
       throw refuse(`${named} is the home folder or above it, and ${FOLDER_FENCE[childProvider]}.`)
     }
-    const rel = relative(root, target)
-    if (rel && isProtectedFolder(rel.split(sep))) throw refuse(protectedWhy(named))
-    return target
+    const parts = relative(root, target).split(sep)
+    if (isProtectedFolder(parts) && !(await isChildWorktree(root, parts))) throw refuse(protectedWhy(named))
+    return { folder: target }
   }
   if (shift) throw new Error('Shift workers must use the shift workspace.')
-  if (fenced) {
-    throw refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} can work only in this session's folder (${parent.folder}) or a folder inside it: ${fenced}.`)
-  }
+  const outsideFence = fenced && refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} works only in this session's folder (${parent.folder}) or inside it, since ${fenced}.`)
+  if (outsideFence && !deferFence) throw outsideFence
   if (broad) throw refuse(`${named} is the home folder or above it, too wide a reach for a side session an agent starts.`)
   if (isProtectedFolder(belowWorktree(target.split(sep).filter(Boolean)))) throw refuse(protectedWhy(named))
   // The folder as checked, so a link swapped in after the check cannot move the side session elsewhere.
-  return target
+  return { folder: target, ...(outsideFence && { outsideFence }) }
 }
 
 const protectedWhy = (folder: string) =>
@@ -270,21 +276,28 @@ const protectedWhy = (folder: string) =>
 
 /**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
- * Orbit no longer lists gives way to its provider's starting model), else the named model (its provider, when none is
- * named), or the named provider's starting model (startingChoice: the Settings default when it is that provider's),
- * picked from the parent's as the + button does (choiceForModel: effort carries when the model takes it, to another
+ * Orbit no longer lists gives way to its provider's starting model), else the named model, read as people name models
+ * (resolveModelName: an id, a family for its newest model, a provider for its newest top one; its provider, when none
+ * is named), or for another provider named alone, the model the user's newest message naming one of its models names
+ * (userChosenModel), else its starting model (startingChoice: the Settings default when it is that provider's), picked
+ * from the parent's as the + button does (choiceForModel: effort carries when the model takes it, to another
  * provider's too, fast when the model offers it).
  */
-function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
-  const provider = args.provider ?? (args.model ? (findModel(args.model, parent.provider) ?? findModel(args.model))?.provider : undefined) ?? parent.provider
+function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provider' | 'model'>, words: UserWords | undefined) {
+  let model: ModelInfo | undefined
+  if (args.model !== undefined) model = resolveModelName(args.model, args.provider, parent.provider)
+  const provider = args.provider ?? model?.provider ?? parent.provider
   if (PROVIDER_TRAITS[provider].oneConversation) throw new Error('A side session runs on claude, codex or gemini, never the dot')
-  const saved = savedAgentDefault(db)
-  const starting = (p: Provider) => startingChoice(p, saved?.model.provider === p ? saved.saved : null).model
-  const own = findModel(parent.model, parent.provider)?.id ?? starting(parent.provider)
-  const model = args.model ?? (provider === parent.provider ? own : starting(provider))
-  const found = findModel(model, provider)
-  if (!found) throw new Error(`${model} is not a ${provider} model Orbit knows`)
-  return choiceForModel(found.id, parent.fast, parent, provider)
+  if (!model && words && provider !== parent.provider) model = userChosenModel(words, provider)
+  if (!model) {
+    const saved = savedAgentDefault(db)
+    const starting = (p: Provider) => startingChoice(p, saved?.model.provider === p ? saved.saved : null).model
+    const own = provider === parent.provider ? findModel(parent.model, provider) : undefined
+    const id = starting(provider)
+    model = own ?? findModel(id, provider)
+    if (!model) throw new Error(`${id} is not a ${provider} model Orbit knows`)
+  }
+  return choiceForModel(model.id, parent.fast, parent, provider)
 }
 
 /**
@@ -305,22 +318,31 @@ async function startSideSession(
   const arrived = Date.now()
   const args = parseStartArgs(raw)
   const parent = callingRun(deps.db, runId)
-  // Any provider (Chad, 2026-12-04: a Codex session may start a Claude one, without asking), on the parent's permission
-  // profile, in a folder it reaches or a fresh Scratch workspace.
-  const choice = childChoice(deps.db, parent, args)
-  const access = authorizeWorker(deps.db, parent, choice, raw.role, deps, signal)
-  if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
-  const shift = access && stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
-  if (shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
-  const folder = args.scratch ? 'scratch' : resolve(args.folder ?? parent.folder)
-  const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, folder])
+  const shift = !!stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
+  // What the user typed in this conversation, while they began the live turn: naming a model there approves it.
+  const words = shift ? undefined : userWords(deps.db, parent)
+  const choice = childChoice(deps.db, parent, args, words)
+  const userNamed = !!words && userNamedModel(words, choice)
+  const requested = args.folder === undefined ? undefined : resolveChildProject(deps.db, args.folder, deps.home)
+  const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, args.scratch ? 'scratch' : resolve(requested ?? parent.folder)])
   const child = await withLaunchRecovery(launchFailures, key, signal, async () => {
+    // A model the user named is an ordinary side session whatever role the agent gave: delegation's policy is for
+    // the agent's own choices.
+    let access: ReturnType<typeof authorizeWorker> = null
+    if (userNamed) assertNotWorker(deps.db, parent.id)
+    else access = authorizeWorker(deps.db, parent, choice, raw.role, deps, signal)
+    if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
+    if (access && shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
+    const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && !!access, true)
+    const directed = project?.outsideFence
+      ? directedStart(deps.db, parent, choice, words, { folder: project.folder, given: args.folder, home: deps.home, outsideFence: project.outsideFence }, signal)
+      : undefined
     const scratch = args.scratch ? await prepareScratch(parent, args.prompt, args.inputs) : null
     const launch = async () => {
       const input = {
         ...choice,
         ...(access ? { fast: false } : {}),
-        folder: scratch?.folder ?? await childFolder(parent, choice.provider, args.folder, deps.home, !!shift),
+        folder: scratch?.folder ?? project!.folder,
         permissionProfile: parent.permissionProfile,
         text: scratch?.text ?? args.prompt,
         images: [],
@@ -339,20 +361,25 @@ async function startSideSession(
           assertRoomUnder(deps.db, top, undefined, access ? parent : undefined)
           assertNotStopped(signal)
           started = startSession(deps, input, undefined, (run) => {
+            stmt(deps.db, 'UPDATE runs SET agent_started = 1 WHERE id = ?').run(run.id)
             if (access) {
               const current = authorizeWorker(deps.db, callingRun(deps.db, runId), choice, raw.role, deps, signal)
               if (current?.turnSeq !== access.turnSeq) throw new Error('The request changed before the worker started.')
               stmt(deps.db, 'INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, ?, ?)').run(run.id, runId, access.seq, access.role)
             }
+            directed?.claim(run)
             scratch?.claim(deps.db, run)
             written()
-          }, { workerSignal: signal })
+          }, { workerSignal: signal, beforeFirstWrite: directed?.guard })
           started.then(() => written(), () => written())
         }))
         return started!
       })
     }
-    const launched = await launch().finally(() => scratch?.discard())
+    const launched = await launch().catch((error: unknown) => {
+      directed?.releaseBeforeCreate()
+      throw error
+    }).finally(() => scratch?.discard())
     if (launched.status === 'failed') throw new Error(`The side session did not start: ${launched.error ?? 'its CLI failed to start'}`)
     const undelivered = openDelivery(deps.db, launched.id)
     if (undelivered?.event.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
@@ -442,10 +469,10 @@ function starterOf(db: DatabaseSync, caller: Run & { nativeRef: string }): (Run 
  * end of a handoff can take the next turn. Its newest run. Rejects with why for any other link, so an agent never
  * drives a session outside its own handoffs.
  */
-function reachable(db: DatabaseSync, caller: Run & { nativeRef: string }, link: unknown): { target: Run; starter: boolean } {
+function reachable(db: DatabaseSync, caller: Run & { nativeRef: string }, link: unknown): { target: Run & { nativeRef: string }; starter: boolean } {
   if (typeof link !== 'string' || !link.trim()) throw new Error(`session is required: the session's orbit:// link, from ${START_TOOL} or ${LIST_TOOL}`)
   const parsed = parseSessionLink(link.trim())
-  const named = (r: Run | null): r is Run => r !== null && r.provider === parsed.provider && r.nativeRef === parsed.ref
+  const named = (r: Run | null): r is Run & { nativeRef: string } => r !== null && r.provider === parsed.provider && r.nativeRef === parsed.ref
   const child = listChildRuns(db, sessionRefKey(caller.provider, caller.nativeRef)).findLast(named)
   if (child) return { target: child, starter: false }
   const starter = starterOf(db, caller)
@@ -470,7 +497,7 @@ function assertNotWaitedOnBy(waits: TurnWaits, caller: Run, target: Run, name: s
  * the user's reply from its thread view would, so a draft, review and revise loop stays one conversation per agent and
  * either end can take the next turn. A message to the starter says which side session sent it. The guards a start has
  * hold here too: the card's cap of live side sessions (the card's own top session takes no place), a session reaching
- * no further than its caller (its permission profile and folder, as childFolder rules a new one's), never into a turn
+ * no further than its caller unless it is the exact project child the user authorized, never into a turn
  * that is still running (wait for it first), and never to a session waiting on the caller. With `wait`, resolves once
  * its turn ends (TurnWaits) to its reply.
  */
@@ -496,6 +523,8 @@ async function sendToSession(
     throw new Error(`${name} runs with full permissions and this session does not, so it cannot send to it. ${instead}`)
   }
   const scratch = starter ? undefined : workspaceFor(deps.db, caller, target)
+  const project = starter ? undefined : directedChildGuard(deps.db, caller, target)
+  if (project) assertNotWorker(deps.db, caller.id)
   if (!scratch && raw.inputs !== undefined) throw new Error('inputs require your own Scratch side session')
   const inputs = inputPaths(raw.inputs)
   if (starter) {
@@ -503,6 +532,8 @@ async function sendToSession(
     await childFolder(caller, target.provider, target.folder, deps.home).catch(() => {
       throw new Error(`${name} works in ${target.folder}, further than this session may reach from ${caller.folder}, so it cannot send to it. ${instead}`)
     })
+  } else if (project) {
+    project()
   } else if (!scratch) {
     await childFolder(caller, target.provider, target.folder, deps.home)
   }
@@ -530,7 +561,19 @@ async function sendToSession(
         }
         return grant
       }
-      const access = check(current)
+      const worker = isDelegatedWorker(deps.db, current.id)
+      let access: ReturnType<typeof check> = null
+      if (!project) {
+        try {
+          access = check(current)
+        } catch (error) {
+          // A side session on a model the user named in this conversation takes follow-ups as it took its start,
+          // outside delegation's policy; a delegated worker keeps its limits.
+          const words = worker ? undefined : userWords(deps.db, callingRun(deps.db, runId))
+          if (!words || !userNamedModel(words, current)) throw error
+        }
+      }
+      const guardedWorker = !!access || (!project && worker)
       assertRoomUnder(deps.db, top, current, access ? caller : undefined)
       if (scratch) verifyWorkspace(scratch, current)
       const batch = scratch ? await revision(scratch, caller, text, inputs) : null
@@ -539,15 +582,19 @@ async function sendToSession(
       // Only as a turn Orbit runs: the folder and permission checks above, and the wait below, hold for no other.
       const guard = (dispatch?: boolean) => {
         if (scratch) verifyWorkspace(scratch, callingRun(deps.db, current.id))
-        if (access) check()
+        project?.()
+        if (guardedWorker && check()?.turnSeq !== access?.turnSeq)
+          throw new Error('The request changed before the follow-up was sent.')
         if (!dispatch) return
         // Codex can still refuse turn/start for another writer. Keep its files staged until acceptance.
         if (current.provider !== 'codex') batch?.deliver?.()
         if (access) stmt(deps.db, 'UPDATE delegation_workers SET corrected = 1 WHERE run_id = ?').run(current.id)
       }
       guard.requiresFreshInputs = inputs.length > 0
+      guard.beforeResume = project
+      guard.existingSessionOnly = !!project
       try {
-        await sendInOrbit(deps, current, { text: batch?.text ?? text, images: [] }, access || scratch ? guard : undefined)
+        await sendInOrbit(deps, current, { text: batch?.text ?? text, images: [] }, guardedWorker || scratch || project ? guard : undefined)
         if (current.provider === 'codex') batch?.deliver?.()
       } catch (err) {
         if (err instanceof HeldElsewhereError) {
@@ -599,6 +646,8 @@ export function outcomeText(end: WaitEnd, child: Run): string {
       return `${name} stopped mid-turn: the process it ran in outside Orbit ended before it finished. Read what it said with ${READ_TOOL}.`
     case 'not-sent':
       return `${name} did not get its last message: it was not sent (refused, or dropped by a Stop), so no turn answers it. Send it again with ${SEND_TOOL}, or read what it has said with ${READ_TOOL}.`
+    case 'reply-queued':
+      return `The user queued a reply in this session. End your turn now so Orbit can deliver it. Do not wait again this turn. ${name} is still working${link ? ` (${link})` : ''}.`
     case 'caller-ended':
       return `Stopped waiting for ${name}: this session's turn ended.`
     case 'closed':
@@ -752,11 +801,62 @@ export async function notifyFromSession(db: DatabaseSync, runId: string, args: R
 
 const NO_NOTICES: ShowNotice = () => Promise.reject(new Error('Orbit cannot show notifications in this launch'))
 
+export interface OrbitUpdateTools {
+  runningVersion: string
+  load(): Promise<Pick<Updater, 'state' | 'stagedVersion' | 'restartRequestedVersion' | 'checkNow' | 'requestRestart'> | undefined>
+}
+
+/** All download and restart decisions live in the packaged updater and quit guard. */
+export function orbitUpdateHandler(db: DatabaseSync, updates: OrbitUpdateTools): NonNullable<SessionToolHandlers['update']> {
+  type Loaded = Awaited<ReturnType<OrbitUpdateTools['load']>>
+  const status = (updater: Loaded) => {
+    const state = updater?.state()
+    return JSON.stringify({
+      runningVersion: updates.runningVersion,
+      supported: updater !== undefined,
+      stagedVersion: updater?.stagedVersion ?? null,
+      downloadingVersion: state?.downloading ?? null,
+      downloadError: state?.failed ?? null,
+      restartRequestedVersion: updater?.restartRequestedVersion ?? null,
+    })
+  }
+  const requireUpdater = async () => {
+    const updater = await updates.load()
+    if (!updater) throw new Error('Updates are unavailable in this copy of Orbit')
+    return updater
+  }
+  return async (runId, tool, args, signal) => {
+    const run = getRun(db, runId)
+    if (!run) throw new Error('Unknown session')
+    if (tool === UPDATE_RESTART_TOOL) {
+      if (!run.nativeRef || !isActive(run.status)) throw new Error('Request an Orbit restart during an active session turn')
+      if (parentOf(db, sessionRefKey(run.provider, run.nativeRef))) throw new Error('Request an Orbit restart from the top-level session')
+      const { version } = args
+      if (typeof version !== 'string' || !version || Object.keys(args).length !== 1) {
+        throw new Error('Pass only the exact staged version as version')
+      }
+      const updater = await requireUpdater()
+      const accepted = await updater.requestRestart(version, signal)
+      return accepted
+        ? `Confirmed a restart into Orbit ${version} when idle. End your turn, then check the running version after Orbit reopens.`
+        : 'The restart was canceled.'
+    }
+    if (Object.keys(args).length) throw new Error('This Orbit update tool takes no arguments')
+    if (tool === UPDATE_STATUS_TOOL) return status(await updates.load())
+    const updater = await requireUpdater()
+    signal?.throwIfAborted()
+    await updater.checkNow()
+    return status(updater)
+  }
+}
+
 /**
  * The tools for the MCP server, bound to Orbit's sessions; session_cost reads usage through `readUsage`, and notify
  * shows its notification through `show`.
  */
-export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits, show: ShowNotice = NO_NOTICES): SessionToolHandlers {
+export function sessionToolHandlers(
+  deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits, show: ShowNotice = NO_NOTICES,
+): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
   // Remember the latest failure for a caller and launch target. A later successful start clears it.
   const launchFailures = new Map<string, string>()

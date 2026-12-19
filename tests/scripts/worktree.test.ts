@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { releaseEntries } from '../../scripts/changeNotes.mjs'
+import { publicationCheck } from '../../scripts/publicPrivacy.mjs'
 import { mayUseSsh, pushEnv } from '../../scripts/pushEnv.mjs'
 import { executable, interpreter } from '../fixtures/nodeLauncher'
 import { killAll, waitUntil } from '../processes'
@@ -705,5 +706,92 @@ describe('the push environment', () => {
 
   it('keeps a GIT_SSH_COMMAND already set', () => {
     expect(pushEnv('gh-work:Jinkxed/orbit', { GIT_SSH_COMMAND: 'ssh -i ~/.ssh/work' }).GIT_SSH_COMMAND).toBe('ssh -i ~/.ssh/work')
+  })
+})
+
+describe('private publication policy', () => {
+  async function protectedRepo() {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const policy = join(root, '.git', 'orbit-public.json')
+    writeFileSync(policy, JSON.stringify({ patterns: ['private-company'], reviewed: [], fixtureIds: [] }))
+    return { root, origin, policy }
+  }
+
+  it('requires the private policy even for an official push URL behind a different fetch URL', async () => {
+    const root = await repo()
+    for (const url of ['git@github.com:Jinkxed/orbit.git', 'ssh://git@ssh.github.com:443/Jinkxed/orbit.git', 'https://github.com/jinkxed/orbit/']) {
+      expect(() => publicationCheck(join(root, '.git'), [root, url])).toThrow('orbit-public.json')
+    }
+  })
+
+  it('refuses to publish unscanned ancestors from a different fetch remote', async () => {
+    const { root } = await protectedRepo()
+    const destination = join(root, '.git')
+    const source = join(root, 'private')
+    expect(() => publicationCheck(destination, [source, destination])).toThrow('matching fetch and push URL')
+  })
+
+  it('sends content to the secret scanner, fails closed, and publishes a corrected snapshot', async () => {
+    const { root, origin } = await protectedRepo()
+    const scanner = executable('gitleaks', '#!/bin/sh\nif grep -q sensitive-marker; then exit 1; fi\n')
+    const path = await worktree(root, 'scanner')
+    const ship = () => scriptWith({ PATH: dirname(scanner) + ':' + process.env.PATH }, path, 'ship', 'scanner', 'Refresh examples.')
+    writeFileSync(join(path, 'a.txt'), 'sensitive-marker')
+    await git(path, 'commit', '-qam', 'fixture')
+    const refusal = await ship()
+    expect(refusal.code).toBe(1)
+    expect(refusal.out).toContain('possible secret')
+    expect(refusal.out).not.toContain('sensitive-marker')
+    writeFileSync(join(path, 'a.txt'), 'safe')
+    await git(path, 'commit', '-qam', 'correct fixture')
+    expect((await ship()).code).toBe(0)
+    expect(await bare(origin, 'show', 'main:a.txt')).toBe('safe')
+  })
+
+  it('refuses sensitive content before merging, including a filename, an unapproved ID, binary or summary', async () => {
+    const { root, origin } = await protectedRepo()
+    const before = await git(root, 'rev-parse', 'main')
+    const path = await worktree(root, 'privacy')
+    const ship = (summary = 'Improves the demo.') => script(path, 'ship', 'privacy', summary)
+    await commit(path, 'demo.txt')
+    expect((await ship('Private-Company changes')).out).toContain('Private content in public commit metadata')
+    for (const [content, reason] of [
+      ['Private-Company', 'Private content'],
+      ['session: ' + ['12345678', '9012', '4000', '8000', '1234567890ab'].join('-'), 'Unreviewed identifier'],
+      ['image\0data', 'Unreviewed binary'],
+    ]) {
+      writeFileSync(join(path, 'demo.txt'), content!)
+      await git(path, 'commit', '-qam', 'update')
+      const result = await ship()
+      expect(result.code).toBe(1)
+      expect(result.out).toContain(reason)
+    }
+    await commit(path, 'capture.jsonl')
+    expect((await ship()).out).toContain('Unreviewed recording')
+    await commit(path, 'private-company.txt')
+    expect((await ship()).out).toContain('tracked filename')
+    expect(await git(root, 'rev-parse', 'main')).toBe(before)
+    expect(await bare(origin, 'for-each-ref', 'refs/heads')).toBe('')
+  })
+
+  it('inspects even a queued snapshot removed in a later ship before pushing any commit', async () => {
+    const { root, origin, policy } = await protectedRepo()
+    // Seed a known public parent, then reproduce two offline merges that predate the policy.
+    const base = await git(root, 'rev-parse', 'main')
+    const pub = await git(root, 'commit-tree', 'main^{tree}', '-m', 'Public version')
+    await git(root, 'push', 'origin', pub + ':refs/heads/main')
+    await git(root, 'update-ref', 'refs/orbit/published', base)
+    writeFileSync(join(root, 'a.txt'), 'private-company')
+    await git(root, 'commit', '-qam', 'Merge claude/one: Update first file')
+    writeFileSync(join(root, 'a.txt'), 'clean')
+    await git(root, 'commit', '-qam', 'Merge claude/two: Update second file')
+    const r = await script(root, 'publish', 'Publish both changes.')
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('Private content')
+    expect(await bare(origin, 'rev-parse', 'main')).toBe(pub)
+    expect(await git(root, 'rev-parse', 'refs/orbit/published')).toBe(base)
+    writeFileSync(policy, '{}')
+    expect((await script(root, 'publish', 'Publish both changes.')).code).toBe(1)
   })
 })

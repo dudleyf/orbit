@@ -10,16 +10,16 @@ A session started by another desktop session with `start_session` has a `spawned
 
 ```json
 {
-  "sessionId": "local_fdc74381-8bbe-45c8-a086-5a9ff77f0c96",
-  "cliSessionId": "0e7148a5-11a2-4e4e-9009-efa10232c0e1",
+  "sessionId": "local_00000002-0000-4000-8000-000000000149",
+  "cliSessionId": "00000002-0000-4000-8000-000000000144",
   "spawnedFrom": {
-    "sessionId": "local_855ba152-dcf2-4443-b948-b71a11cd09ce",
+    "sessionId": "local_00000002-0000-4000-8000-000000000147",
     "taskId": "task_6c1ae09b",
     "title": "<the child's title>",
     "sideSession": true,
     "name": "<short name>"
   },
-  "startChain": { "firstSessionId": "local_855ba152-dcf2-4443-b948-b71a11cd09ce", "depth": 1 }
+  "startChain": { "firstSessionId": "local_00000002-0000-4000-8000-000000000147", "depth": 1 }
 }
 ```
 
@@ -63,7 +63,7 @@ My calls: grandchildren fold under the top visible ancestor (one level of childr
 
 - A row is a child when its `parentId` names a row that is placed on the Board (`sessionPlacement` not null). It attaches to its top placed ancestor (cycle-safe walk).
 - A child that is itself off the Board (30 days quiet) is dropped from the family.
-- A family's placement: Needs you if any child is in Needs you (not done, the waiting child named), else Working if the parent or any child is Working (last seen working only when every working member is), else Recent work while any child is still in Recent work (not marked done, not aged out) though the parent sits in Previous work, else the parent's own: a card stays in Recent until every session on it is marked done or ages out (Chad, 2026-12-08). Its activity time is the newest of the family: it sorts by it and the card's age shows it. Each session's done is its own (TOOL-336): the card's check is the parent's, and each child row has its own.
+- A family's placement: Needs you if any child is in Needs you (not done, the waiting child named), else Working if the parent or any child is Working (last seen working only when every working member is), else Recent work while any child is still in Recent work (not marked done, not aged out) though the parent sits in Previous work, else the parent's own: a card stays in Recent until every session on it is marked done or ages out (Chad, 2026-12-08). Its activity time is the newest of the family: it sorts by it and the card's age shows it. Each session's done is its own: the card's check is the parent's, and each child row has its own.
 - A child whose parent is not placed stays its own card.
 
 ### Card

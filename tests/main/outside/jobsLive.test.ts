@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { watchFixture } from '../../watchFixture'
 import { claudeSource } from '../../../src/main/outside/sources/claude'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
 import { dbPath } from '../../../src/main/paths'
@@ -13,7 +14,7 @@ import { openDb } from '../../../src/main/store/db'
 import { listExternalSessions } from '../../../src/main/store/external'
 
 /**
- * The live path end to end, with real files and the real folder watch: a session's subagent writing a step moves the
+ * The live path with real files and a stat watch: a session's subagent writing a step moves the
  * stored job (and the board's change event) without the session's own transcript being written.
  */
 const FIXTURE = join(__dirname, '../../fixtures/claude/background')
@@ -52,9 +53,11 @@ async function until(check: () => boolean, ms: number): Promise<void> {
 describe('background jobs follow their own records live', () => {
   it("a subagent's new step reaches the stored session within about a second, the session's transcript untouched", async () => {
     const env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: join(root, 'no-desktop') }
+    const record = join(subagentsDir(join(projects, '-Users-someone-work-orbit', `${SESSION}.jsonl`)), `agent-${AGENT}.jsonl`)
     let changes = 0
     watcher = new SessionWatcher(db, {
       sources: [claudeSource({ env, readHistory: (ref) => readClaudeHistory(ref, env), live: async () => null, log: () => {} })],
+      watch: watchFixture(relative(projects, record)),
       housekeeper: () => null,
       onChange: () => changes++,
       log: () => {},
@@ -64,12 +67,10 @@ describe('background jobs follow their own records live', () => {
     expect(stored()?.jobs.map((j) => j.name)).toEqual(['Run the integration suite', 'Build approval box'])
     expect(stored()!.jobs[1]!.activity?.tool?.name).toBe('Edit')
     watcher.watchFolders()
-    // Let the watch settle before the write it must see.
-    await new Promise((r) => setTimeout(r, 300))
     const before = changes
     const started = performance.now()
     appendFileSync(
-      join(subagentsDir(join(projects, '-Users-someone-work-orbit', `${SESSION}.jsonl`)), `agent-${AGENT}.jsonl`),
+      record,
       `${JSON.stringify({
         type: 'assistant',
         isSidechain: true,

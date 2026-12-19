@@ -113,6 +113,7 @@ export const DropdownSelect = forwardRef<HTMLButtonElement, DropdownSelectProps>
       <Dropdown
         ref={useRefs(menu.triggerRef, ref)}
         label={current}
+        truncate
         hierarchy={hierarchy}
         size={size}
         aria-label={`${name}: ${current}`}

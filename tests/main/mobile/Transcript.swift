@@ -7,6 +7,97 @@ extension ResultPage {
     }
 }
 
+#if os(iOS)
+struct PhoneTranscript<Row: Equatable, Content: View>: View {
+    @Environment(\.orbitTheme) private var theme
+    private typealias Layout = TranscriptLayout<WriteTarget>
+
+    let incoming: TranscriptHistory<Row>
+    let approval: WriteTarget?
+    @ViewBuilder let content: (CGFloat, [Row]) -> Content
+
+    @State private var layout: Layout?
+    @State private var presented: TranscriptHistory<Row>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum Space: Hashable { case viewport }
+
+    private struct LayoutPreference: PreferenceKey {
+        static var defaultValue: Layout? { nil }
+
+        static func reduce(value: inout Layout?, nextValue: () -> Layout?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    var body: some View {
+        let visible = incoming.visible(keeping: presented, whileReading: approval == nil && layout?.atBottom == false)
+        let hasDeferredHistory = visible != incoming
+        GeometryReader { viewport in
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        edge(.top)
+                        content(max(0, viewport.size.height - 32), visible.rows)
+                        edge(.bottom)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .background {
+                        GeometryReader { transcript in
+                            Color.clear.preference(key: LayoutPreference.self, value:
+                                Layout(messageCount: visible.rows.count, revision: visible.revision, approval: approval,
+                                       viewportHeight: viewport.size.height,
+                                       content: transcript.frame(in: .named(Space.viewport)),
+                                       hasDeferredHistory: hasDeferredHistory))
+                        }
+                    }
+                }
+                .coordinateSpace(name: Space.viewport)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: visible, initial: true) { _, current in presented = current }
+                .onPreferenceChange(LayoutPreference.self) { next in
+                    guard let next, next.viewportHeight > 0, next != layout else { return }
+                    let destination = next.destination(from: layout)
+                    layout = next
+                    if let destination {
+                        scroll.scrollTo(destination, anchor: destination == .top ? .top : .bottom)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !visible.rows.isEmpty, approval == nil, hasDeferredHistory || layout?.showsLatest == true {
+                        Button {
+                            // Reaching the held window’s end releases it before jumping to the live end.
+                            withAnimation(reduceMotion || hasDeferredHistory ? nil : .easeOut(duration: 0.2)) {
+                                scroll.scrollTo(Layout.Destination.bottom, anchor: .bottom)
+                            }
+                        } label: {
+                            Label("Latest", systemImage: "arrow.down")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background { Capsule().fill(theme.canvas).overlay { Capsule().fill(theme.surface) } }
+                                .overlay { Capsule().strokeBorder(theme.border) }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(theme.accent)
+                        .accessibilityLabel("Jump to latest message")
+                        .padding([.trailing, .bottom], 12)
+                    }
+                }
+            }
+        }
+    }
+
+    private func edge(_ destination: Layout.Destination) -> some View {
+        Color.clear.frame(height: 16)
+            .id(destination)
+            .accessibilityHidden(true)
+    }
+}
+#endif
+
 struct TranscriptContent: View {
     let message: String
     let detail: MessageDetail?
@@ -47,6 +138,7 @@ private struct MarkdownBlocks: View {
 }
 
 private struct MarkdownBlockView: View {
+    @Environment(\.orbitTheme) private var theme
     let block: MarkdownBlock
     @State private var expanded = false
 
@@ -59,12 +151,12 @@ private struct MarkdownBlockView: View {
         case "code":
             VStack(alignment: .leading, spacing: 6) {
                 if let language = block.lang, !language.isEmpty {
-                    Text(verbatim: language).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: language).font(.caption).foregroundStyle(theme.secondary)
                 }
                 ScrollView(.horizontal) {
                     Text(verbatim: block.v ?? "")
                         .font(.system(.callout, design: .monospaced))
-                        .fixedSize(horizontal: true, vertical: false)
+                        .fixedSize()
                 }
             }
             .padding(10)
@@ -77,14 +169,14 @@ private struct MarkdownBlockView: View {
                 ForEach(Array((block.items ?? []).enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .top, spacing: 8) {
                         Text(block.ordered == true ? "\((block.start ?? 1) + index)." : "•")
-                            .monospacedDigit().foregroundStyle(.secondary)
+                            .monospacedDigit().foregroundStyle(theme.secondary)
                         MarkdownBlocks(blocks: item)
                     }
                 }
             }
         case "quote":
             MarkdownBlocks(blocks: block.c ?? [])
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 3) }
         case "hr":
@@ -125,7 +217,7 @@ private struct MarkdownBlockView: View {
                             (align == "center" ? .center : .leading))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(8)
-                    .background(header ? Color.primary.opacity(0.08) : .clear)
+                    .background(header ? theme.primary.opacity(0.08) : .clear)
             }
         }
     }

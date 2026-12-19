@@ -123,7 +123,7 @@ export function ProvidersSettings({
         <OpenRouterSettings />
       </div>
       <div>
-        <Button hierarchy="secondary" size="xs" disabled={checking} onClick={() => void check()}>
+        <Button hierarchy="secondary" disabled={checking} onClick={() => void check()}>
           {checking ? 'Checking' : 'Check again'}
         </Button>
       </div>

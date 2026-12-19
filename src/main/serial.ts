@@ -20,6 +20,8 @@ export function serialByKey<K>(): <T>(key: K, fn: () => Promise<T>) => Promise<T
  * starting another, and the run is handed an AbortSignal that Stop aborts.
  */
 export interface StoppableByKey<K> {
+  /** Whether a run is active or still cleaning up after Stop. */
+  readonly busy: boolean
   /** Joins the run for `key` while one runs, else starts `fn` with a new signal. */
   run<T>(key: K, fn: (stop: AbortSignal) => Promise<T>): Promise<T>
   /**
@@ -52,6 +54,9 @@ export function stoppableByKey<K>(): StoppableByKey<K> {
     return true
   }
   return {
+    get busy() {
+      return running.size > 0 || windingDown.size > 0
+    },
     run<T>(key: K, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
       const current = running.get(key)
       if (current) return current.promise as Promise<T>

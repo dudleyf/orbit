@@ -68,7 +68,7 @@ function DotState() {
           {dotStatusLine(status)}
         </Text>
         {failed && (
-          <Button hierarchy="secondary" size="xs" disabled={busy} onClick={() => void run(refresh)}>
+          <Button hierarchy="secondary" disabled={busy} onClick={() => void run(refresh)}>
             Try again
           </Button>
         )}
@@ -113,7 +113,6 @@ function OnUnlessOffRow({ label, settingKey, choice }: { label: string; settingK
           options={ON_OFF_OPTIONS}
           value={choice.value}
           onValueChange={(next) => choice.write(next, [[settingKey, next]])}
-          size="xs"
           hierarchy="secondary"
         />
       )}

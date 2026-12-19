@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { keeperDir, keeperSocket, newKeeperGen } from '../../src/main/keeper/protocol'
 import { dbPath } from '../../src/main/paths'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
-import { CodexAdapter } from '../../src/main/providers/codex/adapter'
+import { CodexAdapter, ticketContext } from '../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { ProcessAwayError, processAwayMessage, providerStartingMessage, type ProviderAdapter, type RunConfig } from '../../src/main/providers/types'
 import type { Provider } from '../../src/shared/types'
@@ -187,7 +187,7 @@ describe('Parity: the CLI child dies while the run is idle, then the run continu
     expect(getRun(db, run.id)!.status).toBe('running')
     expect(servers[1]!.sent('thread/resume')).toHaveLength(1)
     const input = (servers[1]!.sent('turn/start')[0]!['params'] as { input: unknown })['input']
-    expect(input).toEqual([{ type: 'text', text: 'carry on', text_elements: [] }])
+    expect(input).toEqual([{ type: 'text', text: 'carry on', text_elements: [] }, ticketContext])
   })
 
   it('claude', async () => {

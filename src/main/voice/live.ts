@@ -100,6 +100,10 @@ export class CodexLiveVoice {
     this.unsubscribe = deps.codex.onRealtime((runId, e) => this.onRealtime(runId, e))
   }
 
+  get busy(): boolean {
+    return this.live !== null || this.preparing !== null
+  }
+
   /**
    * Live for a started Codex run Orbit runs while Codex offers live voices; otherwise turn by turn, with why for a Codex
    * session. A check only: nothing is resumed, so a thread the Codex app holds shows when start() rejects. Any other

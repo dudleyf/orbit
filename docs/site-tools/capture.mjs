@@ -13,17 +13,24 @@ const pw = await import(pathToFileURL(req.resolve('playwright')).href)
 const chromium = pw.chromium ?? pw.default.chromium
 const size = { width: 1440, height: 900 }
 // The fixture preview's port: shoot.sh passes its own; 5199 is serve.mjs's usual one.
-const port = Number(process.env.ORBIT_SITE_PORT ?? 5199)
+const origin = `http://127.0.0.1:${Number(process.env.ORBIT_SITE_PORT ?? 5199)}`
 mkdirSync(out, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome' })
 
 async function open({ scale = 2, query = '' } = {}) {
   const context = await browser.newContext({ viewport: size, deviceScaleFactor: scale })
+  await context.route('**/*', (route) =>
+    new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+  )
   const page = await context.newPage()
   page.on('pageerror', (e) => console.log('pageerror', e.message))
   const params = new URLSearchParams(query.replace(/^\?/, ''))
   if (!params.has('dot')) params.set('dot', 'ready')
-  await page.goto(`http://localhost:${port}/?${params}`, { waitUntil: 'networkidle', timeout: 600_000 })
+  await page.goto(`${origin}/?${params}`, { waitUntil: 'networkidle', timeout: 600_000 })
+  if (!(await page.evaluate(() => window.orbit?.fixture === true))) {
+    await context.close()
+    throw new Error('Expected the in-memory Orbit fixture bridge')
+  }
   // The theme goes through Orbit's own Appearance setting, so the app keeps it through every change it re-reads.
   await page.evaluate(async (color) => {
     await window.orbit.settings.set('appearance', JSON.stringify({ color }))

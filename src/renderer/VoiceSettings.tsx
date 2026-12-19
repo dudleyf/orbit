@@ -78,7 +78,6 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
               options={liveVoices.map((v) => ({ value: v, label: capitalize(v) }))}
               value={liveShown ?? ''}
               onValueChange={(next) => next !== liveShown && live.write(next, [[VOICE_LIVE_KEY, next]])}
-              size="xs"
               hierarchy="secondary"
             />
           </SettingRow>
@@ -91,7 +90,6 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
                 const picked = liveVoiceStyle(next)
                 if (picked !== style.value) style.write(picked, [[VOICE_STYLE_KEY, picked]])
               }}
-              size="xs"
               hierarchy="secondary"
             />
           </SettingRow>
@@ -103,7 +101,6 @@ export function VoiceSettings({ settings, voice }: { settings: Settings; voice: 
           options={[{ value: SYSTEM_DEFAULT, label: 'System default' }, ...macVoices.map((v) => ({ value: v.voiceURI, label: v.name }))]}
           value={speakShown}
           onValueChange={(next) => next !== speakShown && speak.write(next, [[VOICE_SPEAK_KEY, next]])}
-          size="xs"
           hierarchy="secondary"
         />
       </SettingRow>

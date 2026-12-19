@@ -1,8 +1,8 @@
-# Extra folders per session, one shared composer (TOOL-377)
+# Extra folders per session, one shared composer
 
 ## Intent
 
-Chad works across repositories in one session: an Orbit session that also reads and edits `~/Documents/github/section`,
+The user works across repositories in one session: an Orbit session that also reads and edits `~/work/cypress`,
 say. Today a session has exactly one folder; the only way to reach another is to type its path and approve each read.
 This adds extra folders to a session, chosen from the prompt box, handed to each provider through its own mechanism.
 
@@ -99,9 +99,10 @@ so the next message always carries the current list.
   For Codex, the live probe also removes a root and checks the next turn can no longer write there; if
   `runtimeWorkspaceRoots` on `turn/start` does not narrow a live thread, a removal restarts the thread's process and
   resumes it with the new roots (the agy fallback). *(Builder check; my call: the mirror of "looks added but is not".)*
-- **Agent-started side sessions** (`start_side_session`) do not inherit extra folders, and may not be placed in one:
-  the side-session fence (`childFolder`, sessionTools/tools.ts) stays on the parent's main folder. Only the `+` child
-  under a card, which Chad starts himself, inherits them. *(Builder check; my call: keeps the fence as it is.)*
+- **Agent-started side sessions** (`start_side_session`) start with a single working folder. The autonomous folder
+  fence uses the parent's main folder. An explicit Mac composer request for a cross-provider child can authorize
+  one other project, checked against the current turn. That approval also covers follow-ups from the parent to
+  the child in that project. The `+` child under a card inherits the parent's extra folders.
 
 ### Composer
 

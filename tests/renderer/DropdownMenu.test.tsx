@@ -58,3 +58,21 @@ it('brings the active choice into view when arrow keys wrap in a scrolling menu'
   fireEvent.keyDown(menu, { key: 'Enter' })
   expect(choose).toHaveBeenCalledWith('Economy')
 })
+
+it('keeps the keyboard-focused pin visible when the menu is measured again', () => {
+  render(
+    <div>
+      <DropdownMenu>
+        <div role="tablist">
+          <button role="tab" aria-selected="true">First</button>
+          <button role="tab" aria-selected="false" tabIndex={-1}>Last</button>
+        </div>
+      </DropdownMenu>
+    </div>,
+  )
+  const last = screen.getByRole('tab', { name: 'Last' })
+  last.scrollIntoView = vi.fn()
+  last.focus()
+  fireEvent.resize(window)
+  expect(last.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', container: 'nearest' })
+})

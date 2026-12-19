@@ -202,10 +202,10 @@ describe('validateOps', () => {
   })
 
   it('drops an add matching an open item, case and spacing folded', () => {
-    fromSession('Follow up with  Elvex')
+    fromSession('Follow up with  Northwind')
     const closed = fromSession('Check the dashboard')
     closeTodo(db, closed, 'chad', 'closed')
-    const ops = [add('  follow UP with elvex '), add('Check the dashboard'), add('check  THE dashboard')]
+    const ops = [add('  follow UP with northwind '), add('Check the dashboard'), add('check  THE dashboard')]
     const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
     // A closed item does not block an add, but an add earlier in the same batch does.
     expect(opsOf(valid)).toEqual([add('Check the dashboard')])
@@ -338,7 +338,7 @@ describe('applyBatch', () => {
     const third = fromSession('Retry logic, again')
     const input = queueInput()
     const ops: ForYouOp[] = [
-      add('Check the Vale dashboard on iOS', { from: input.id }),
+      add('Check the Harbor dashboard on iOS', { from: input.id }),
       { op: 'close', id: theirs, why: 'shipped' },
       { op: 'edit', id: other, text: 'Retry logic follow-up, second pass' },
       { op: 'merge', keep: other, drop: [third] },
@@ -368,7 +368,7 @@ describe('applyBatch', () => {
     const input = queueInput({ provider: 'claude', native_ref: '00000000-0000-4000-8000-00000000cc09', turn_key: 'abcdef0123456789' })
     const before = events().length
     const ops: ForYouOp[] = [
-      add('Check the Vale dashboard on iOS', { from: input.id, due: '2026-12-03' }),
+      add('Check the Harbor dashboard on iOS', { from: input.id, due: '2026-12-03' }),
       add('Ping the vendor'),
       { op: 'close', id: a, why: 'shipped' },
       { op: 'edit', id: b, text: 'Second follow-up, reworded', due: '2026-12-04' },
@@ -384,7 +384,7 @@ describe('applyBatch', () => {
     expect(written.map((e) => e.todo_id).slice(2)).toEqual([a, b, c])
 
     // The add from a turn ending carries that session as its source and the turn's key.
-    const added = db.prepare(`SELECT * FROM todos WHERE text = 'Check the Vale dashboard on iOS'`).get() as Record<string, unknown>
+    const added = db.prepare(`SELECT * FROM todos WHERE text = 'Check the Harbor dashboard on iOS'`).get() as Record<string, unknown>
     expect(added).toMatchObject({
       origin: 'session', source_provider: 'claude', source_ref: '00000000-0000-4000-8000-00000000cc09', source_turn: 'abcdef0123456789',
       due_on: '2026-12-03', created_by: 'for_you',
@@ -536,7 +536,7 @@ describe('suggestions', () => {
     const input = queueInput({ provider: 'claude', native_ref: '00000000-0000-4000-8000-00000000cc07' })
     applyBatch(db, validateOps(db, [{ op: 'close', id: mine, why: 'called in the session' }], { fromChad: false, mode: 'edits' }).valid, ctx())
     const close = pendingId()
-    applyBatch(db, [suggested(add('Check the Vale dashboard on iOS', { from: input.id }))], ctx(false, [input]))
+    applyBatch(db, [suggested(add('Check the Harbor dashboard on iOS', { from: input.id }))], ctx(false, [input]))
     const addition = pendingId()
     applyBatch(db, [suggested(add('Ping the vendor'))], ctx())
     const declined = pendingId()
@@ -545,7 +545,7 @@ describe('suggestions', () => {
     expect(suggestionState(close)).toBe('accepted')
     expect(state(mine)).toBe('done')
     expect(acceptSuggestion(db, addition)).toBe(true)
-    expect(db.prepare(`SELECT source_ref FROM todos WHERE text = 'Check the Vale dashboard on iOS'`).get()).toEqual({ source_ref: '00000000-0000-4000-8000-00000000cc07' })
+    expect(db.prepare(`SELECT source_ref FROM todos WHERE text = 'Check the Harbor dashboard on iOS'`).get()).toEqual({ source_ref: '00000000-0000-4000-8000-00000000cc07' })
     const before = events().length
     expect(dismissSuggestion(db, declined)).toBe(true)
     expect(suggestionState(declined)).toBe('dismissed')

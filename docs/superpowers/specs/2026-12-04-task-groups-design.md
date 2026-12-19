@@ -1,6 +1,6 @@
 # Task groups: group, screen, send
 
-Date: 2026-12-04. Owner: Chad. Ticket: TOOL-69. Status: decisions taken, ready to plan.
+Date: 2026-12-04. Owner: Chad. Status: decisions taken, ready to plan.
 
 ## 1. Intent
 
@@ -44,7 +44,7 @@ Anti-goals (failure even if it works):
 
 ## 3. What exists today (evidence)
 
-- Tasks rows: `todos` (`src/main/store/schema.sql`), `created_by` `chad | for_you`, `origin` `manual | session`,
+- Tasks rows: `todos` (`src/main/store/schema.sql`), `created_by` `user | for_you`, `origin` `manual | session`,
   `source_provider`/`source_ref`/`source_turn`. The source turn's text is in `todo_inputs.final_text` (cleared after
   the retention window). The page is `src/renderer/foryou/ForYou.tsx`, capped at `max-width: 880px`
   (`ForYou.module.css` `.page`).
@@ -83,7 +83,7 @@ My call: housekeeping, because a grader that wrote the work is not an eval.
 ### Data (schema.sql; pre-launch, columns added in place by the existing ALTER pattern in db.ts)
 
 - `task_groups`: `id`, `name` (1 to 60 characters), `folder` (nullable: where its manual tasks run), `created_by`
-  (`chad | housekeeping`), `created_at`, `board_group_id` (nullable: the Home group of its latest send),
+  (`user | housekeeping`), `created_at`, `board_group_id` (nullable: the Home group of its latest send),
   `deleted_at` (soft delete).
 - `todos` gains `group_id` (nullable), `run_id` (nullable: the session it was last sent to) and `sent_at`.
 - `task_screens`, append-only (triggers refuse update and delete, as `todo_events`): `id`, `todo_id`, `verdict`
@@ -107,7 +107,7 @@ session's thread.
 Tasks                       Screened this week: 18 of 25 ready              [Group similar]
 [ quick add ..................................................................................... ]
 ┌ Retry and release (4)  ·· ┐ ┌ iOS checks (2)  ··        ┐ ┌ Docs cleanup (3)  ··       ┐
-│ ○ Separate PR for retry  Auto Ready│ ○ Vale dashboard  Manual  │ │ ...                       │
+│ ○ Separate PR for retry  Auto Ready│ ○ Harbor dashboard  Manual  │ │ ...                       │
 │ ○ Flaky watcher test     Auto      │ ○ Push copy  Auto Only you│ │                           │
 │              [Screen and send]     │          [Screen and send]│ │       Sent: 3 · Open on Home │
 └───────────────────────────┘ └───────────────────────────┘ └───────────────────────────┘
@@ -119,7 +119,7 @@ Done this week
 ```
 
 - `.page` loses its 880px cap and fills the content area at the board's padding.
-- Group cards one per row at the page's full width (TOOL-337: the 340px grid truncated task text), on the board's
+- Group cards one per row at the page's full width (the 340px grid truncated task text), on the board's
   card surface and tokens (no grey fills, no stripes). A card: name (inline rename), count, More menu (Rename,
   Dissolve), its open tasks as the same one-line `TodoRow` the ungrouped lists use (tags and source on the text's
   line; due day in the needs-you color when due), then its foot: **Screen and send** while it has
@@ -145,9 +145,9 @@ Opens a dialog for the group:
 ```
 Send "Retry and release"                       Claude · Opus 5.5 · high (your default)
  [x] Separate PR for the retry logic     Auto   Ready      ~/github/orbit
- [ ] Check the flaky watcher test        Auto   Not needed: fixed in TOOL-66 (8e1f...)
+ [ ] Check the flaky watcher test        Auto   Not needed: the test has been fixed
  [ ] Tidy the bakeoff output             Auto   Needs detail: which output?  [Use rewrite]
- [x] Ask Jack about the queue            Manual            Folder: [~/github/orbit v]
+ [x] Ask Morgan about the queue            Manual            Folder: [~/github/orbit v]
                                                          [Cancel]  [Send 2 sessions]
 ```
 

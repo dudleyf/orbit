@@ -146,7 +146,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
     expect(types('live-ask')).not.toContain('run.failed')
   })
 
-  // --thinking-display summarized (TOOL-395): Claude returns readable thinking, which the run reports as a headline.
+  // --thinking-display summarized: Claude returns readable thinking, which the run reports as a headline.
   it('reports what it is thinking about as a thought headline', async () => {
     const id = 'live-thought'
     await adapter.start({ ...config(id), effort: 'high' }, msg(PUZZLE))

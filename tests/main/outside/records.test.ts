@@ -43,7 +43,7 @@ const ticketLines = (id: string): string =>
     {
       type: 'assistant',
       timestamp: new Date(NOW - 3_600_000).toISOString(),
-      message: { content: [{ type: 'tool_use', id: `toolu_${id}`, name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Intelligence', title: `Ticket ${id}` } }] },
+      message: { content: [{ type: 'tool_use', id: `toolu_${id}`, name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Example Team', title: `Ticket ${id}` } }] },
     },
     {
       type: 'user',
@@ -53,7 +53,7 @@ const ticketLines = (id: string): string =>
           {
             type: 'tool_result',
             tool_use_id: `toolu_${id}`,
-            content: [{ type: 'text', text: JSON.stringify({ id, title: `Ticket ${id}`, url: `https://linear.app/sectionai/issue/${id}/ticket`, status: 'Todo', statusType: 'unstarted' }) }],
+            content: [{ type: 'text', text: JSON.stringify({ id, title: `Ticket ${id}`, url: `https://linear.app/example-workspace/issue/${id}/ticket`, status: 'Todo', statusType: 'unstarted' }) }],
           },
         ],
       },
@@ -99,13 +99,13 @@ const candidates = (table: ScanTable, now: number) => scanCandidates(db, table, 
 
 describe('scanRecords: a session whose commit fails', () => {
   it('in the ticket scan, is logged and skipped: the session after it is read in the same pass, the one before keeps its change, and it is retried next pass', async () => {
-    const { sessions, paths } = threeSessions([ticketLines('INT-1'), ticketLines('INT-2'), textLine])
+    const { sessions, paths } = threeSessions([ticketLines('SAMPLE-5001'), ticketLines('SAMPLE-5002'), textLine])
     const [before, failing, after] = sessions
     failInserts('session_tickets', failing)
     const opts = { now: () => NOW, log: (m: string) => logs.push(m) }
     // The session before it changed, the one after did not: the pass still says something changed.
     expect(await scanSessionTickets(db, recordSources(paths), opts)).toEqual({ tickets: true, routines: false, artifacts: false })
-    expect(ticketsForSession(db, 'claude', before.nativeRef).map((t) => t.id)).toEqual(['INT-1'])
+    expect(ticketsForSession(db, 'claude', before.nativeRef).map((t) => t.id)).toEqual(['SAMPLE-5001'])
     expect(ticketsForSession(db, 'claude', failing.nativeRef)).toEqual([])
     expect(scansOf(db, 'ticket_scans', 'claude', after.nativeRef).map((s) => s.path)).toEqual([paths.get(after.nativeRef)])
     expect(logs).toEqual([expect.stringMatching(new RegExp(`^\\[orbit\\] reading tickets from claude session ${failing.nativeRef} failed: .*placeholder store failure`))])
@@ -116,8 +116,8 @@ describe('scanRecords: a session whose commit fails', () => {
     // Next pass, without it moving, its store works again: its record is read.
     db.exec('DROP TRIGGER fail_insert')
     expect(await scanSessionTickets(db, recordSources(paths), { ...opts, now: () => NOW + 10_000 })).toEqual({ tickets: true, routines: false, artifacts: false })
-    expect(ticketsForSession(db, 'claude', failing.nativeRef).map((t) => t.id)).toEqual(['INT-2'])
-    expect(ticketsForSession(db, 'claude', before.nativeRef).map((t) => t.id)).toEqual(['INT-1'])
+    expect(ticketsForSession(db, 'claude', failing.nativeRef).map((t) => t.id)).toEqual(['SAMPLE-5002'])
+    expect(ticketsForSession(db, 'claude', before.nativeRef).map((t) => t.id)).toEqual(['SAMPLE-5001'])
     expect(candidates('ticket_scans', NOW + 10_000)).toEqual([])
     expect(logs).toHaveLength(1)
   })
@@ -350,10 +350,10 @@ describe('scanRecords: a compressed record (a finished Codex rollout kept as .js
 
     const t = session({ lastActivityAt: NOW - 1_000 })
     upsertExternalSession(db, t)
-    const tickets = ticketLines('INT-7002').trimEnd()
+    const tickets = ticketLines('SAMPLE-12002').trimEnd()
     const ticketPath = compressedRecord(t, tickets)
     await scanSessionTickets(db, recordSources(new Map([[t.nativeRef, ticketPath]])), { now: () => NOW })
-    expect(ticketsForSession(db, 'claude', t.nativeRef).map((x) => x.id)).toEqual(['INT-7002'])
+    expect(ticketsForSession(db, 'claude', t.nativeRef).map((x) => x.id)).toEqual(['SAMPLE-12002'])
     expect(scansOf(db, 'ticket_scans', 'claude', t.nativeRef)).toEqual([expect.objectContaining({ path: ticketPath, scannedTo: Buffer.byteLength(tickets) })])
   })
 
@@ -414,10 +414,10 @@ describe('scanRecords: a compressed record (a finished Codex rollout kept as .js
   it('is read for tickets too', async () => {
     const s = session({ lastActivityAt: NOW - 1_000 })
     upsertExternalSession(db, s)
-    const path = compressedRecord(s, ticketLines('INT-7001'))
+    const path = compressedRecord(s, ticketLines('SAMPLE-12001'))
     const opts = { now: () => NOW, log: (m: string) => logs.push(m) }
     expect(await scanSessionTickets(db, recordSources(new Map([[s.nativeRef, path]])), opts)).toEqual({ tickets: true, routines: false, artifacts: false })
-    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['INT-7001'])
+    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['SAMPLE-12001'])
   })
 
   it('is never held for tickets before a call still waiting at its end, as its result can no longer come', async () => {
@@ -427,7 +427,7 @@ describe('scanRecords: a compressed record (a finished Codex rollout kept as .js
     const call = JSON.stringify({
       type: 'assistant',
       timestamp: new Date(NOW - 60_000).toISOString(),
-      message: { content: [{ type: 'tool_use', id: 'toolu_waiting', name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Intelligence', title: 'Waiting' } }] },
+      message: { content: [{ type: 'tool_use', id: 'toolu_waiting', name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Example Team', title: 'Waiting' } }] },
     })
     const text = textLine + call + '\n'
     const path = compressedRecord(s, text)

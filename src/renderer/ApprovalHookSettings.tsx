@@ -70,7 +70,7 @@ export function ApprovalHookSettings({
           {label}
         </Text>
         {value !== null && (
-          <DropdownSelect name={label} options={ON_OFF_OPTIONS} value={value} onValueChange={pick} size="xs" hierarchy="secondary" />
+          <DropdownSelect name={label} options={ON_OFF_OPTIONS} value={value} onValueChange={pick} hierarchy="secondary" />
         )}
       </div>
       {info && (

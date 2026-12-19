@@ -1,14 +1,15 @@
 /**
- * How a session waits on a side session's turn (TOOL-376: start_side_session and send_to_session with `wait`, and
+ * How a session waits on a side session's turn (start_side_session and send_to_session with `wait`, and
  * wait_for_session): on the run, never on a clock of Orbit's. A wait ends when the side session's turn ends (it
  * finished, failed or was stopped), when it needs the user (an approval or a question card: blocking the caller then
- * would hold a Working card on work no agent can move), or when the caller's own turn ends (Stop, a failure), whose
- * relay no longer reads the answer. It is checked again whenever the supervisor says a run changed, and once at the
+ * would hold a Working card on work no agent can move), when a composer reply queues behind the caller,
+ * or when the caller's own turn ends (Stop, a failure). It is checked again on every run change and once at the
  * start, so a turn that ended before the wait began ends it at once. The one clock is the caller's CLI's: a call may
  * take only so long there (launch.ts CALL_LIMIT_S), so a wait that reaches it answers that the side session is still
  * working, rather than be cut off with nothing.
  */
 import type { DatabaseSync } from 'node:sqlite'
+import type { RunSupervisor } from '../supervisor'
 import { recordWait } from '../store/agentTurns'
 import { sessionCardKey } from '../../shared/board'
 import { runTurnLive } from '../../shared/runs'
@@ -33,11 +34,10 @@ export type TurnOutcome =
   | { kind: 'gone' }
 
 /**
- * Why a wait ended without the side session's turn settling: the caller's turn ended, Orbit is quitting, or the wait
- * reached the longest one call of the caller's CLI may take (`still-working`, launch.ts waitBudgetMs): the agent waits
- * again with another call.
+ * A queued reply needs the caller to end its turn. Only the CLI call limit (launch.ts waitBudgetMs)
+ * calls for waiting again in the same turn.
  */
-export type WaitEnd = TurnOutcome | { kind: 'caller-ended' } | { kind: 'closed' } | { kind: 'still-working'; waitedMs: number }
+export type WaitEnd = TurnOutcome | { kind: 'reply-queued' } | { kind: 'caller-ended' } | { kind: 'closed' } | { kind: 'still-working'; waitedMs: number }
 
 interface Wait {
   caller: string
@@ -51,6 +51,16 @@ export class TurnWaits {
   private readonly waits = new Set<Wait>()
   private closed = false
 
+  /** The supervisor and its wait hooks need each other, so look it up only once a run is active. */
+  static forSupervisor(db: DatabaseSync, supervisor: () => RunSupervisor): TurnWaits {
+    return new TurnWaits(
+      db,
+      (id) => supervisor().heldFor(id).length > 0,
+      (id) => supervisor().terminalTurnPending(id),
+      (id) => supervisor().hasQueuedComposerReply(id),
+    )
+  }
+
   /**
    * `onItsWay` says whether a message to a run waits to go, not recorded on it yet (RunSupervisor.heldFor: one on its
    * way, or one behind a slash command): a turn still to come. `turnPending` says whether a run Orbit only observes
@@ -61,6 +71,7 @@ export class TurnWaits {
     private readonly db: DatabaseSync,
     private readonly onItsWay: (runId: string) => boolean,
     private readonly turnPending: (runId: string) => boolean = () => false,
+    private readonly replyQueued: (runId: string) => boolean = () => false,
   ) {}
 
   /**
@@ -89,6 +100,11 @@ export class TurnWaits {
     return runTurnLive(run, Date.now()) || run.stopping ? 'working' : null
   }
 
+  /** Return a ready result first. Otherwise let the caller end its turn to receive a queued correction. */
+  private waitOutcome(caller: string, child: string, afterSeq: number): WaitEnd | null {
+    return this.outcome(child, afterSeq) ?? (this.replyQueued(caller) ? { kind: 'reply-queued' } : null)
+  }
+
   /**
    * Where run `runId`'s turn stands for a wait that began after its event `afterSeq`: null while it is still to end.
    * The first turn to end after a message since then ends it, so a message queued behind that turn (released as it
@@ -115,7 +131,7 @@ export class TurnWaits {
    */
   wait(caller: string, child: string, afterSeq: number, budgetMs: number, signal?: AbortSignal): Promise<WaitEnd> {
     if (this.closed) return Promise.resolve({ kind: 'closed' })
-    const now = this.outcome(child, afterSeq)
+    const now = this.waitOutcome(caller, child, afterSeq)
     if (now) return Promise.resolve(now)
     // A caller that is not in a turn ended it before the wait began (a Stop while the side session started), and
     // turnEnded will not come for it again.
@@ -172,7 +188,7 @@ export class TurnWaits {
           wait.done({ kind: 'caller-ended' })
           continue
         }
-        const outcome = this.outcome(wait.child, wait.afterSeq)
+        const outcome = this.waitOutcome(wait.caller, wait.child, wait.afterSeq)
         if (outcome) wait.done(outcome)
       } catch (err) {
         console.warn(`[orbit] a side session wait could not read run ${wait.child}: ${String(err)}`)

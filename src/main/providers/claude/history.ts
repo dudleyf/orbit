@@ -593,6 +593,21 @@ export function promptText(e: Entry): string | null {
 }
 
 /**
+ * A message sent while a turn ran, which the CLI records only as a `queued_command` attachment, as a user line; null
+ * for any other line. It reads as typed when its origin is human, or absent with plain text (machineWritten); Orbit's
+ * is marked meta so only orbitReplies can accept it; any other sender is dropped. The line's own meta flag stands.
+ */
+export function queuedPrompt(e: Entry): Entry | null {
+  const a = e.type === 'attachment' && isRecord(e.attachment) ? e.attachment : null
+  if (a?.['type'] !== 'queued_command' || a['commandMode'] !== 'prompt') return null
+  const origin = a['origin']
+  const fromOrbit = isOrbitOrigin(origin)
+  const typed = origin === undefined ? !machineWritten(textOf(a['prompt'])) : isRecord(origin) && origin['kind'] === 'human'
+  if (!typed && !fromOrbit) return null
+  return { ...e, type: 'user', isMeta: Boolean(e.isMeta || a['isMeta']) || fromOrbit, origin, message: { content: a['prompt'] } }
+}
+
+/**
  * Whether a user line is a prompt someone sent: not meta, a summary, system-sourced, a tool result, or a message Orbit
  * wrote itself (orbitAuthored).
  */
@@ -692,7 +707,12 @@ function parseTranscript(
     if (at && firstAt === null) firstAt = at
     // The line belongs to the turn open once it is read (a prompt to the turn it starts), whose last line it is so far.
     try {
-      if (e.type === 'user') {
+      if (e.type === 'attachment') {
+        const open = turns.at(-1)
+        const absorbed = open?.status === 'in_progress' ? queuedPrompt(e) : null
+        const text = absorbed && promptText(absorbed)
+        if (open && text) open.steeredText = text
+      } else if (e.type === 'user') {
         for (const b of blocks(e.message?.content)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
           const wait = asked.get(b.tool_use_id)
           if (wait && at) wait.end = Date.parse(at)
@@ -720,7 +740,11 @@ function parseTranscript(
           continue
         }
         // A reply Orbit sent while a turn runs is read between tool calls: it joins that turn rather than starting one.
-        if (orbitReplyText(e) !== null && turns.at(-1)?.status === 'in_progress') continue
+        const open = turns.at(-1)
+        if (open?.status === 'in_progress' && orbitReplyText(e) !== null) {
+          open.steeredText = text
+          continue
+        }
         startTurn(text, at, uuid)
       } else if (e.type === 'assistant') {
         // The CLI's own messages (an API error, say) carry a placeholder model, never one the session ran on.

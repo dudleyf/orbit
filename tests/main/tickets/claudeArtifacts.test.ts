@@ -131,7 +131,7 @@ describe('ToolCallLineReader: Claude artifact calls', () => {
 
   it('keeps only pages on claude.ai', () => {
     expect(artifactUrl(PAGE)).toBe(PAGE)
-    expect(artifactUrl('https://claude.ai/code/artifact/6c9a9a81-42b2-4cee-8837-7a1c646200c6')).toBe('https://claude.ai/code/artifact/6c9a9a81-42b2-4cee-8837-7a1c646200c6')
+    expect(artifactUrl('https://claude.ai/code/artifact/00000002-0000-4000-8000-000000000202')).toBe('https://claude.ai/code/artifact/00000002-0000-4000-8000-000000000202')
     expect(artifactUrl('http://claude.ai/artifact/abc')).toBeNull()
     expect(artifactUrl('https://evil.example/artifact/abc')).toBeNull()
     expect(artifactUrl('https://claude.ai/artifact/abc/../../settings')).toBeNull()

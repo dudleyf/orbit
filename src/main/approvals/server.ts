@@ -74,7 +74,7 @@ const keyOf = (provider: Provider, sessionId: string): string => `${provider}:${
  * shape, a question, a session Orbit drives, a Codex thread Chad cannot see in Orbit now) is closed at once with
  * nothing written, and so is one that times out or that its app answered first, so the app's own prompt decides.
  *
- * Who may connect: the socket's folder is 0700 and the socket 0600, so only Chad's own user reaches it. A per-install
+ * Who may connect: the socket's folder is 0700 and the socket 0600, so only the current user reaches it. A per-install
  * secret in the hook command would add nothing, since it would sit in settings files the same user can read, and a
  * forged request could only open a box whose answer goes back to the forger, never to a real session.
  */

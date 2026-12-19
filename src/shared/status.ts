@@ -65,18 +65,18 @@ export const isActive = (s: RunStatus): boolean => (ACTIVE_STATUSES as readonly 
 export const isTerminal = (s: RunStatus): boolean => (TERMINAL_STATUSES as readonly RunStatus[]).includes(s)
 
 /**
- * A run waits on Chad through a question written as text: its latest turn was judged to end on one, no turn runs now
+ * A run waits on Chad through a follow-up in text: its latest turn was judged to leave one, no turn runs now
  * (a running run is Working), and it did not fail (a reply that never reached the session must not read as still
  * waiting). An open request is the other way a run waits on him.
  */
 export const waitsOnYou = (r: { status: RunStatus; waitsOnYou: boolean }): boolean =>
   r.waitsOnYou && !isActive(r.status) && r.status !== 'failed'
 
-/** NeedsYouReason from most to least explicit: an approval, then a question card, then a question asked in text. */
+/** NeedsYouReason from most to least explicit: an approval, then a question card, then a follow-up in text. */
 const NEEDS_YOU_REASONS = ['approval', 'question', 'text'] as const satisfies readonly NeedsYouReason[]
 
 /** Why a session in Needs you waits, in words: the board's reason chip and the menu bar's list say it alike. */
-export const NEEDS_YOU_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', text: 'Asked in text' }
+export const NEEDS_YOU_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', text: 'Follow-up' }
 
 /** The one precedence rule: of the reasons that apply (falsy entries are none), the most explicit; undefined when none does. */
 export const needsYouReason = (...reasons: (NeedsYouReason | false | null | undefined)[]): NeedsYouReason | undefined =>
@@ -86,7 +86,7 @@ export type PendingKind = 'approval' | 'question'
 
 /**
  * The one rule for whether, and why, a run needs Chad: the kinds of its open requests (approval, question), or a
- * question written as text (waitsOnYou); undefined when it does not. The board's runs and a side session's standing
+ * follow-up in text (waitsOnYou); undefined when it does not. The board's runs and a side session's standing
  * (list_side_sessions) both go through it.
  */
 export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean }, openKinds: readonly PendingKind[]): NeedsYouReason | undefined =>

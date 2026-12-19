@@ -158,7 +158,7 @@ describe('Claude history', () => {
   it("claude history's next-step question closes when a turn Orbit hides runs after it", async () => {
     const at = (s: number) => `2026-11-30T15:11:${String(s).padStart(2, '0')}.000Z`
     const entry = (o: object) => JSON.stringify(o)
-    const request = renameRequestText('Slides for Greg')
+    const request = renameRequestText('Slides for Morgan')
     trustOrbitPosters([orbitPoster(4242, [request])])
     try {
       const lines = [
@@ -330,14 +330,14 @@ describe('Claude history', () => {
     // its prompt line's timestamp.
     expect(await adapter.readHistory(SESSIONS.tools)).toEqual({
       turns: [
-        { turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', startedAt: '2026-11-25T21:59:00.299Z', endedAt: '2026-11-25T21:59:04.902Z', lastAt: '2026-11-25T21:59:05.998Z' },
-        { turnId: '00000000-0000-4000-8000-000000000010', userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', startedAt: '2026-11-25T21:59:06.005Z', endedAt: '2026-11-25T21:59:07.973Z', lastAt: '2026-11-25T21:59:08.262Z' },
-        { turnId: '00000000-0000-4000-8000-000000000018', userText: 'User message 3', status: 'completed', assistantFinal: 'Assistant reply 3', startedAt: '2026-11-25T21:59:08.267Z', endedAt: '2026-11-25T21:59:09.794Z', lastAt: '2026-11-25T21:59:10.703Z' },
+        { turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', startedAt: '2025-03-12T21:59:00.299Z', endedAt: '2025-03-12T21:59:04.902Z', lastAt: '2025-03-12T21:59:05.998Z' },
+        { turnId: '00000000-0000-4000-8000-000000000010', userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', startedAt: '2025-03-12T21:59:06.005Z', endedAt: '2025-03-12T21:59:07.973Z', lastAt: '2025-03-12T21:59:08.262Z' },
+        { turnId: '00000000-0000-4000-8000-000000000018', userText: 'User message 3', status: 'completed', assistantFinal: 'Assistant reply 3', startedAt: '2025-03-12T21:59:08.267Z', endedAt: '2025-03-12T21:59:09.794Z', lastAt: '2025-03-12T21:59:10.703Z' },
       ],
       // The newest entry of any kind: here the stop-hook summary after the last answer.
-      lastActivityAt: '2026-11-25T21:59:10.703Z',
+      lastActivityAt: '2025-03-12T21:59:10.703Z',
       precision: 'ms',
-      startedAt: '2026-11-25T21:59:00.250Z',
+      startedAt: '2025-03-12T21:59:00.250Z',
       // The model the session last answered on.
       model: 'claude-haiku-5-5',
     })
@@ -345,31 +345,31 @@ describe('Claude history', () => {
     // An interrupted turn keeps its partial text out of assistantFinal; the next prompt is its own turn.
     expect(await adapter.readHistory(SESSIONS.interrupt)).toEqual({
       turns: [
-        { turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'interrupted', assistantFinal: null, startedAt: '2026-11-25T17:38:48.437Z', endedAt: '2026-11-25T17:39:02.638Z', lastAt: '2026-11-25T17:39:02.644Z' },
-        { turnId: '00000000-0000-4000-8000-000000000007', userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', startedAt: '2026-11-25T17:39:02.656Z', endedAt: '2026-11-25T17:39:04.030Z', lastAt: '2026-11-25T17:39:05.208Z' },
+        { turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'interrupted', assistantFinal: null, startedAt: '2025-03-12T17:38:48.437Z', endedAt: '2025-03-12T17:39:02.638Z', lastAt: '2025-03-12T17:39:02.644Z' },
+        { turnId: '00000000-0000-4000-8000-000000000007', userText: 'User message 2', status: 'completed', assistantFinal: 'Assistant reply 2', startedAt: '2025-03-12T17:39:02.656Z', endedAt: '2025-03-12T17:39:04.030Z', lastAt: '2025-03-12T17:39:05.208Z' },
       ],
-      lastActivityAt: '2026-11-25T17:39:05.208Z',
+      lastActivityAt: '2025-03-12T17:39:05.208Z',
       precision: 'ms',
-      startedAt: '2026-11-25T17:38:48.041Z',
+      startedAt: '2025-03-12T17:38:48.041Z',
       model: 'claude-haiku-5-5',
     })
 
     // The app died mid-turn: the last record is a tool_use, so the turn is still in progress, that call its step.
     expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
-      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2026-11-25T21:28:31.816Z', endedAt: null, lastAt: '2026-11-25T21:28:36.366Z' }],
-      lastActivityAt: '2026-11-25T21:28:36.366Z',
+      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2025-03-12T21:28:31.816Z', endedAt: null, lastAt: '2025-03-12T21:28:36.366Z' }],
+      lastActivityAt: '2025-03-12T21:28:36.366Z',
       precision: 'ms',
-      startedAt: '2026-11-25T21:28:31.683Z',
+      startedAt: '2025-03-12T21:28:31.683Z',
       model: 'claude-opus-5-5',
       step: { tool: { name: 'Bash', summary: '' }, text: null },
     })
 
     // An API error (here an expired login) ends the turn as failed, never as an answer.
     expect(await adapter.readHistory(SESSIONS.authError)).toEqual({
-      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'failed', assistantFinal: null, startedAt: '2026-11-26T17:21:54.781Z', endedAt: '2026-11-26T17:21:55.157Z', lastAt: '2026-11-26T17:21:55.157Z' }],
-      lastActivityAt: '2026-11-26T17:21:55.157Z',
+      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'failed', assistantFinal: null, startedAt: '2025-03-13T17:21:54.781Z', endedAt: '2025-03-13T17:21:55.157Z', lastAt: '2025-03-13T17:21:55.157Z' }],
+      lastActivityAt: '2025-03-13T17:21:55.157Z',
       precision: 'ms',
-      startedAt: '2026-11-26T17:21:54.673Z',
+      startedAt: '2025-03-13T17:21:54.673Z',
       // The CLI's own error message names no real model.
     })
   })
@@ -509,10 +509,10 @@ describe('Claude history', () => {
     const content = claudeFixture('history-in-progress') + '{"type":"assistant","message":{"id":"msg_torn","content":[{"type":"te'
     const adapter = projects({ [SESSIONS.inProgress]: { dir: '-tmp-orbit-fixture', content } })
     expect(await adapter.readHistory(SESSIONS.inProgress)).toEqual({
-      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2026-11-25T21:28:31.816Z', endedAt: null, lastAt: '2026-11-25T21:28:36.366Z' }],
-      lastActivityAt: '2026-11-25T21:28:36.366Z',
+      turns: [{ turnId: '00000000-0000-4000-8000-000000000001', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2025-03-12T21:28:31.816Z', endedAt: null, lastAt: '2025-03-12T21:28:36.366Z' }],
+      lastActivityAt: '2025-03-12T21:28:36.366Z',
       precision: 'ms',
-      startedAt: '2026-11-25T21:28:31.683Z',
+      startedAt: '2025-03-12T21:28:31.683Z',
       model: 'claude-opus-5-5',
       step: { tool: { name: 'Bash', summary: '' }, text: null },
     })
@@ -521,14 +521,14 @@ describe('Claude history', () => {
   it("claude history closes a local slash command's turn at its output: /model or /mcp never reads as running", async () => {
     const user = (content: string, timestamp: string, extra: Json = {}) => JSON.stringify({ type: 'user', timestamp, ...extra, message: { role: 'user', content } })
     const extra = [
-      user('<local-command-caveat>Run directly in Claude Code.</local-command-caveat>', '2026-11-25T21:59:10.000Z', { isMeta: true }),
-      user('<command-name>/mcp</command-name>\n<command-message>mcp</command-message>\n<command-args></command-args>', '2026-11-25T21:59:10.100Z'),
-      user('<local-command-stdout>Authentication successful.</local-command-stdout>', '2026-11-25T21:59:11.000Z'),
+      user('<local-command-caveat>Run directly in Claude Code.</local-command-caveat>', '2025-03-12T21:59:10.000Z', { isMeta: true }),
+      user('<command-name>/mcp</command-name>\n<command-message>mcp</command-message>\n<command-args></command-args>', '2025-03-12T21:59:10.100Z'),
+      user('<local-command-stdout>Authentication successful.</local-command-stdout>', '2025-03-12T21:59:11.000Z'),
     ]
     const content = claudeFixture('history-tools') + extra.join('\n') + '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
     const history = await adapter.readHistory(SESSIONS.tools)
-    expect(history?.turns.at(-1)).toMatchObject({ status: 'completed', assistantFinal: null, endedAt: '2026-11-25T21:59:11.000Z' })
+    expect(history?.turns.at(-1)).toMatchObject({ status: 'completed', assistantFinal: null, endedAt: '2025-03-12T21:59:11.000Z' })
     expect(history?.turns.at(-1)?.userText).toContain('/mcp')
   })
 
@@ -536,7 +536,7 @@ describe('Claude history', () => {
     const user = (content: string, timestamp: string) => JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content } })
     const content =
       claudeFixture('history-tools') +
-      [prompt('Keep working', '2026-11-25T21:59:10.000Z'), orphanToolUse('2026-11-25T21:59:11.000Z'), user('<local-command-stdout>Cost: $0.10</local-command-stdout>', '2026-11-25T21:59:12.000Z')].join('\n') +
+      [prompt('Keep working', '2025-03-12T21:59:10.000Z'), orphanToolUse('2025-03-12T21:59:11.000Z'), user('<local-command-stdout>Cost: $0.10</local-command-stdout>', '2025-03-12T21:59:12.000Z')].join('\n') +
       '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
     const history = await adapter.readHistory(SESSIONS.tools)
@@ -548,9 +548,9 @@ describe('Claude history', () => {
     const content =
       claudeFixture('history-tools') +
       [
-        user('<command-name>/review</command-name>', '2026-11-25T21:59:10.000Z'),
-        orphanToolUse('2026-11-25T21:59:11.000Z'),
-        user('<local-command-stdout>Cost: $0.10</local-command-stdout>', '2026-11-25T21:59:12.000Z'),
+        user('<command-name>/review</command-name>', '2025-03-12T21:59:10.000Z'),
+        orphanToolUse('2025-03-12T21:59:11.000Z'),
+        user('<local-command-stdout>Cost: $0.10</local-command-stdout>', '2025-03-12T21:59:12.000Z'),
       ].join('\n') +
       '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
@@ -561,7 +561,7 @@ describe('Claude history', () => {
 
   it('claude history keeps a slash command Claude answers (a skill) running until Claude ends the turn', async () => {
     const user = (content: string, timestamp: string) => JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content } })
-    const content = claudeFixture('history-tools') + [user('<command-name>/simplify</command-name>', '2026-11-25T21:59:10.100Z'), orphanToolUse('2026-11-25T21:59:12.000Z')].join('\n') + '\n'
+    const content = claudeFixture('history-tools') + [user('<command-name>/simplify</command-name>', '2025-03-12T21:59:10.100Z'), orphanToolUse('2025-03-12T21:59:12.000Z')].join('\n') + '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
     const history = await adapter.readHistory(SESSIONS.tools)
     expect(history?.turns.at(-1)?.status).toBe('in_progress')
@@ -569,9 +569,9 @@ describe('Claude history', () => {
 
   it('claude history ignores meta, compaction and task-notification prompts', async () => {
     const extra = [
-      { type: 'user', isMeta: true, timestamp: '2026-11-25T21:59:10.000Z', message: { role: 'user', content: 'meta reminder' } },
-      { type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: '2026-11-25T21:59:10.100Z', message: { role: 'user', content: 'summary' } },
-      { type: 'user', promptSource: 'system', timestamp: '2026-11-25T21:59:10.200Z', message: { role: 'user', content: '<task-notification>done</task-notification>' } },
+      { type: 'user', isMeta: true, timestamp: '2025-03-12T21:59:10.000Z', message: { role: 'user', content: 'meta reminder' } },
+      { type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: '2025-03-12T21:59:10.100Z', message: { role: 'user', content: 'summary' } },
+      { type: 'user', promptSource: 'system', timestamp: '2025-03-12T21:59:10.200Z', message: { role: 'user', content: '<task-notification>done</task-notification>' } },
     ]
     const content = claudeFixture('history-tools') + extra.map((e) => JSON.stringify(e)).join('\n') + '\n'
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content } })
@@ -610,6 +610,7 @@ describe('Claude history', () => {
       prompt('First ask', '2026-12-01T10:00:00.000Z'),
       orphanToolUse('2026-12-01T10:00:02.000Z'),
       orbit('While you work', '2026-12-01T10:00:03.000Z', { form: 'wrapped' }),
+      orbit('Also fix the tests', '2026-12-01T10:00:04.000Z'),
       orphanAnswer('Done both', '2026-12-01T10:00:05.000Z'),
       orbit('', '2026-12-01T10:01:00.000Z', { members: ['Merged one', 'Merged two'] }),
     ].join('\n') + '\n'
@@ -619,6 +620,7 @@ describe('Claude history', () => {
       ['First ask', 'completed'],
       ['Merged one\n\nMerged two', 'in_progress'],
     ])
+    expect(history?.turns.map((t) => t.steeredText)).toEqual(['Also fix the tests', undefined])
   })
 
   it("claude history: a merged line's turn opens with every reply's shell commands, its words after them", async () => {
@@ -640,11 +642,13 @@ describe('Claude history', () => {
     const adapter = projects({ [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: working.join('\n') + '\n' } })
     expect((await adapter.readHistory(SESSIONS.tools))?.turns.map((t) => [t.userText, t.status])).toEqual([['First ask', 'in_progress']])
     writeFileSync(join(root, '-tmp-orbit-fixture', `${SESSIONS.tools}.jsonl`), [...working, orphanAnswer('Done both', '2026-12-01T10:00:05.000Z')].join('\n') + '\n')
-    expect((await adapter.readHistory(SESSIONS.tools))?.turns.map((t) => [t.userText, t.status, t.assistantFinal])).toEqual([['First ask', 'completed', 'Done both']])
+    const completed = await adapter.readHistory(SESSIONS.tools)
+    expect(completed?.turns.map((t) => [t.userText, t.status, t.assistantFinal])).toEqual([['First ask', 'completed', 'Done both']])
+    expect(completed?.turns.at(-1)?.steeredText).toBe('While you work')
   })
 
   it('claude history: the rename turn Orbit posted is no turn of the session; the same text from an unverified sender stays', async () => {
-    const request = renameRequestText('Vale release notes')
+    const request = renameRequestText('Harbor release notes')
     trustOrbitPosters([orbitPoster(ORBIT_PID, [request])])
     const renameTool = JSON.stringify({
       type: 'assistant',
@@ -749,9 +753,9 @@ describe('Codex history', () => {
         completedAt: null,
         items: [first.items[0], { type: 'agentMessage', id: 'm1', text: 'Looking at the files', phase: 'commentary' }],
       },
-      { ...first, id: 'turn-failed', status: 'failed', completedAt: 1795716200, items: [first.items[0]], error: { message: 'boom' } },
+      { ...first, id: 'turn-failed', status: 'failed', completedAt: 1741889000, items: [first.items[0]], error: { message: 'boom' } },
       // Items not loaded: no user message to read, so no prompt and no answer.
-      { ...first, id: 'turn-summary', status: 'completed', startedAt: 1795716100, completedAt: null, itemsView: 'notLoaded', items: [] },
+      { ...first, id: 'turn-summary', status: 'completed', startedAt: 1741888900, completedAt: null, itemsView: 'notLoaded', items: [] },
     ]
     const { adapter, server } = setup(() => ({ thread: { ...thread, turns } }))
 
@@ -766,18 +770,18 @@ describe('Codex history', () => {
     expect(history).toEqual({
       turns: [
         // lastAt: the latest time any of the turn's items carries (completedAtMs, else startedAtMs); null with none.
-        { turnId: '01a21905-16a1-7cb0-a214-be543cf44781', userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', startedAt: '2026-11-26T18:01:33.000Z', endedAt: '2026-11-26T18:01:37.000Z', lastAt: '2026-11-26T18:01:36.983Z' },
-        { turnId: '01a21905-2409-71b2-86d1-b514c42f3cfe', userText: 'User message 2', status: 'interrupted', assistantFinal: null, startedAt: '2026-11-26T18:01:37.000Z', endedAt: '2026-11-26T18:01:39.000Z', lastAt: '2026-11-26T18:01:38.419Z' },
-        { turnId: '01a21905-2de3-7380-b429-e4ff6296c4d5', userText: 'User message 3', status: 'interrupted', assistantFinal: null, startedAt: '2026-11-26T18:01:39.000Z', endedAt: null, lastAt: '2026-11-26T18:01:39.716Z' },
+        { turnId: '00000001-0000-7000-8000-000000000012', userText: 'User message 1', status: 'completed', assistantFinal: 'Assistant reply 1', startedAt: '2025-03-13T18:01:33.000Z', endedAt: '2025-03-13T18:01:37.000Z', lastAt: '2025-03-13T18:01:36.983Z' },
+        { turnId: '00000001-0000-7000-8000-000000000014', userText: 'User message 2', status: 'interrupted', assistantFinal: null, startedAt: '2025-03-13T18:01:37.000Z', endedAt: '2025-03-13T18:01:39.000Z', lastAt: '2025-03-13T18:01:38.419Z' },
+        { turnId: '00000001-0000-7000-8000-000000000016', userText: 'User message 3', status: 'interrupted', assistantFinal: null, startedAt: '2025-03-13T18:01:39.000Z', endedAt: null, lastAt: '2025-03-13T18:01:39.716Z' },
         // The added commentary item carries no times: the user message's.
-        { turnId: 'turn-live', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2026-11-26T18:01:33.000Z', endedAt: null, lastAt: '2026-11-26T18:01:35.529Z' },
-        { turnId: 'turn-failed', userText: 'User message 1', status: 'failed', assistantFinal: null, startedAt: '2026-11-26T18:01:33.000Z', endedAt: '2026-11-26T18:03:20.000Z', lastAt: '2026-11-26T18:01:35.529Z' },
-        { turnId: 'turn-summary', userText: null, status: 'completed', assistantFinal: null, startedAt: '2026-11-26T18:01:40.000Z', endedAt: null, lastAt: null },
+        { turnId: 'turn-live', userText: 'User message 1', status: 'in_progress', assistantFinal: null, startedAt: '2025-03-13T18:01:33.000Z', endedAt: null, lastAt: '2025-03-13T18:01:35.529Z' },
+        { turnId: 'turn-failed', userText: 'User message 1', status: 'failed', assistantFinal: null, startedAt: '2025-03-13T18:01:33.000Z', endedAt: '2025-03-13T18:03:20.000Z', lastAt: '2025-03-13T18:01:35.529Z' },
+        { turnId: 'turn-summary', userText: null, status: 'completed', assistantFinal: null, startedAt: '2025-03-13T18:01:40.000Z', endedAt: null, lastAt: null },
       ],
       // The newest of the turns' start and end times and the thread's updatedAt: the failed turn's end.
-      lastActivityAt: '2026-11-26T18:03:20.000Z',
+      lastActivityAt: '2025-03-13T18:03:20.000Z',
       precision: 's',
-      startedAt: '2026-11-26T18:01:33.000Z',
+      startedAt: '2025-03-13T18:01:33.000Z',
       model: 'gpt-6.1-terra',
     })
   })
@@ -788,12 +792,12 @@ describe('Codex history', () => {
     const [first] = thread.turns as [Json & { items: Json[] }]
     const prompt = first.items[0]!
     const tools = (turn: string, n: number) =>
-      Array.from({ length: n }, (_, i) => ({ type: 'commandExecution', id: `${turn}-cmd-${i}`, command: 'ls', status: 'completed', completedAtMs: 1795716000000 + i }))
+      Array.from({ length: n }, (_, i) => ({ type: 'commandExecution', id: `${turn}-cmd-${i}`, command: 'ls', status: 'completed', completedAtMs: 1741888800000 + i }))
     const answer = (id: string, text: string, at: number) => ({ type: 'agentMessage', id, text, phase: 'final_answer', completedAtMs: at })
     const turns = [
-      { ...first, id: 't1', items: [prompt, ...tools('t1', 30), answer('a1', 'First answer', 1795716100000)] },
+      { ...first, id: 't1', items: [prompt, ...tools('t1', 30), answer('a1', 'First answer', 1741888900000)] },
       // Its 80 tools and answer cross two item pages.
-      { ...first, id: 't2', items: [prompt, ...tools('t2', 80), answer('a2', 'Second answer', 1795716200000)] },
+      { ...first, id: 't2', items: [prompt, ...tools('t2', 80), answer('a2', 'Second answer', 1741889000000)] },
       { ...first, id: 't3', status: 'inProgress', completedAt: null, items: [prompt, ...tools('t3', 17)] },
     ]
     const { adapter, server } = setup(() => ({ thread: { ...thread, turns } }))
@@ -804,10 +808,10 @@ describe('Codex history', () => {
     expect(pages.map((p) => p['cursor'])).toEqual([null, '50', '100'])
     // t2's answer is its 82nd item, on the second page; each turn's last time is its own last item's.
     expect(history?.turns.map((t) => [t.turnId, t.status, t.assistantFinal, t.lastAt])).toEqual([
-      ['t1', 'completed', 'First answer', new Date(1795716100000).toISOString()],
-      ['t2', 'completed', 'Second answer', new Date(1795716200000).toISOString()],
+      ['t1', 'completed', 'First answer', new Date(1741888900000).toISOString()],
+      ['t2', 'completed', 'Second answer', new Date(1741889000000).toISOString()],
       // Its prompt carries a later time than its tools.
-      ['t3', 'in_progress', null, '2026-11-26T18:01:35.529Z'],
+      ['t3', 'in_progress', null, '2025-03-13T18:01:35.529Z'],
     ])
   })
 
@@ -933,9 +937,9 @@ describe('Codex history', () => {
   it('codex history activity is the thread updatedAt when it is newest', async () => {
     const recorded = codexFixture('history-read')
     const thread = recorded['thread'] as Json
-    const { adapter } = setup(() => ({ thread: { ...thread, updatedAt: 1795716300 } }))
+    const { adapter } = setup(() => ({ thread: { ...thread, updatedAt: 1741889100 } }))
     const history = await adapter.readHistory(String(thread['id']))
-    expect(history?.lastActivityAt).toBe('2026-11-26T18:05:00.000Z')
+    expect(history?.lastActivityAt).toBe('2025-03-13T18:05:00.000Z')
   })
 
   it('codex history is null for an unknown thread', async () => {

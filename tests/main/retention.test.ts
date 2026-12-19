@@ -233,7 +233,7 @@ describe('ticket scans no pass reads any more', () => {
     appendEvent(db, runId, { type: 'message', role: 'user', text: 'File this', final: true })
     session('dismissed', NOW - DAY, { state: 'dismissed' })
     scan('dismissed')
-    const ticket = { id: 'TOOL-1', title: 'A ticket', description: null, url: null, status: 'Todo', statusType: 'unstarted' as const, updatedAt: '2026-08-01T00:00:00.000Z' }
+    const ticket = { id: 'DEMO-4001', title: 'A ticket', description: null, url: null, status: 'Todo', statusType: 'unstarted' as const, updatedAt: '2026-08-01T00:00:00.000Z' }
     recordTickets(db, 'claude', 'dismissed', { created: [{ ticket, at: EDGE - DAY, createdAt: EDGE - DAY }], seen: [] }, EDGE - DAY)
     const tables = ['external_sessions', 'runs', 'events', 'linear_tickets', 'session_tickets']
     const before = tables.map(rows)
@@ -243,7 +243,7 @@ describe('ticket scans no pass reads any more', () => {
 
   it('reads a gone session that is listed again from the start, without a second copy of its tickets', () => {
     scan('back-again')
-    const ticket = { id: 'TOOL-2', title: 'Made by the session', description: 'Why', url: 'https://linear.app/x/TOOL-2', status: 'Done', statusType: 'completed' as const, updatedAt: '2026-08-01T00:00:00.000Z' }
+    const ticket = { id: 'DEMO-4002', title: 'Made by the session', description: 'Why', url: 'https://linear.app/x/DEMO-4002', status: 'Done', statusType: 'completed' as const, updatedAt: '2026-08-01T00:00:00.000Z' }
     const finds = { created: [{ ticket, at: EDGE - DAY, createdAt: EDGE - DAY }], seen: [] }
     recordTickets(db, 'claude', 'back-again', finds, EDGE - DAY)
     expect(pruneDatabase(db, EDGE).ticketScans).toBe(1)
@@ -255,7 +255,7 @@ describe('ticket scans no pass reads any more', () => {
     // The whole record read again finds the same creation: nothing changes and nothing is added.
     expect(recordTickets(db, 'claude', 'back-again', finds, NOW)).toBe(false)
     expect([rows('linear_tickets'), rows('session_tickets')]).toEqual(stored)
-    expect(ticketsForSession(db, 'claude', 'back-again').map((t) => t.id)).toEqual(['TOOL-2'])
+    expect(ticketsForSession(db, 'claude', 'back-again').map((t) => t.id)).toEqual(['DEMO-4002'])
   })
 })
 

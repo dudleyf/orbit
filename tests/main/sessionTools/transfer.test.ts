@@ -152,7 +152,32 @@ describe('copyTransfer', () => {
       await writeFile(join(root, name), '')
       await truncate(join(root, name), name === 'six' ? 1 : 20 * 1024 * 1024)
     }
-    await expect(copy(names)).rejects.toThrow(/104857600 total bytes/i)
+    // Keep real size checks and exclusive creates. Count the sparse files' zero-filled chunks
+    // without queueing thousands of disk reads and writes for this limit check.
+    const originalOpen = vi.mocked(open).getMockImplementation()!
+    let written = 0
+    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+      const handle = await originalOpen(path, flags, mode)
+      if (flags === 'wx') {
+        handle.writeFile = async (chunk) => {
+          if (!Buffer.isBuffer(chunk)) throw new Error('Expected a transfer buffer')
+          written += chunk.length
+        }
+      } else if (dirname(String(path)) === root) {
+        Object.assign(handle, {
+          read: async (buffer: Buffer, offset: number, length: number) => ({
+            bytesRead: length, buffer: buffer.fill(0, offset, offset + length),
+          }),
+        })
+      }
+      return handle
+    })
+    try {
+      await expect(copy(names)).rejects.toThrow(/104857600 total bytes/i)
+    } finally {
+      vi.mocked(open).mockImplementation(originalOpen)
+    }
+    expect(written).toBe(100 * 1024 * 1024)
     expect((await readdir(destination)).sort()).toEqual(names.slice(0, 5).sort())
   })
 

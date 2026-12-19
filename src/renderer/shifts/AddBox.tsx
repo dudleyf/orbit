@@ -7,7 +7,6 @@ import { NO_FOLDERS, useRecentFolders } from '../composer/FolderSet'
 import { ModelPicker } from '../composer/ModelPicker'
 import { EffortPicker, RunMenu } from '../composer/RunSettings'
 import { readHomeFolder } from '../composer/StartComposer'
-import shared from '../shared.module.css'
 import { useAction } from '../state/useAction'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import { NO_SHIFT_FOLDER, shiftModelOf } from './ShiftLinks'
@@ -85,7 +84,6 @@ export function AddBox({ bridge, groups, settings }: { bridge: Pick<OrbitBridge,
               shown={destinations.find((d) => d.value === value)?.label ?? ''}
               items={destinations.map((d) => ({ label: d.label, selected: d.value === value, onSelect: () => setDestination(d.value) }))}
               disabled={busy}
-              className={shared.verbatimControl}
             />
           </>
         }

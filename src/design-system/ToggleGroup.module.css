@@ -1,4 +1,4 @@
-/* An outlined pill; the line is an inset shadow, so it takes none of the room the items fill. */
+/* A segmented control; the line is an inset shadow, so it takes none of the room the items fill. */
 .group {
   position: relative;
   box-sizing: border-box;
@@ -6,9 +6,9 @@
   flex-shrink: 0;
   align-items: stretch;
   gap: var(--gap-sm);
-  height: var(--size-height-standard-xs);
+  height: var(--size-height-standard-sm);
   padding: var(--padding-xs);
-  border-radius: var(--border-radius-rounded);
+  border-radius: var(--border-radius-xs);
   box-shadow: inset 0 0 0 var(--border-width-control) var(--border-input-controls-primary-enabled);
 }
 
@@ -19,19 +19,19 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  gap: var(--gap-xs);
+  gap: var(--gap-sm);
   margin: 0;
-  padding: 0 var(--padding-xs);
+  padding: 0 var(--padding-sm);
   border: none;
-  border-radius: var(--border-radius-rounded);
+  border-radius: var(--border-radius-2xs);
   background: transparent;
   color: var(--fg-primary);
   white-space: nowrap;
-  font-family: var(--type-body-title-xs-font-family);
-  font-weight: var(--type-body-title-xs-weight);
-  font-size: var(--type-body-title-xs-size);
-  line-height: var(--type-body-title-xs-line-height);
-  letter-spacing: var(--type-body-title-xs-tracking);
+  font-family: var(--type-body-emphasis-sm-font-family);
+  font-weight: var(--type-body-emphasis-sm-weight);
+  font-size: var(--type-body-emphasis-sm-size);
+  line-height: var(--type-body-emphasis-sm-line-height);
+  letter-spacing: var(--type-body-emphasis-sm-tracking);
   cursor: pointer;
 }
 
@@ -63,6 +63,6 @@
 /* The chosen item's fill, one layer that glides from item to item. */
 .highlight {
   composes: highlight from './slide.module.css';
-  border-radius: var(--border-radius-rounded);
+  border-radius: var(--border-radius-2xs);
   background: var(--bg-interactive-ghost-selected);
 }

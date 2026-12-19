@@ -4,9 +4,9 @@ import { httpUrl, isEvidenceUrl, linkKind } from '../../src/shared/urls'
 describe('isEvidenceUrl', () => {
   it('keeps only https URLs on the connector hosts', () => {
     const keep = [
-      'https://sectionai.slack.com/archives/C1/p2',
+      'https://example-workspace.slack.com/archives/C1/p2',
       'https://slack.com/x',
-      'https://linear.app/section/issue/INT-1',
+      'https://linear.app/example-workspace/issue/SAMPLE-5001',
       'https://mail.google.com/mail/u/0/#inbox/1',
       'https://docs.google.com/document/d/1',
       'https://drive.google.com/file/d/1',
@@ -21,7 +21,7 @@ describe('isEvidenceUrl', () => {
       'https://evilslack.com/x',
       'https://linear.app.evil.example/x',
       'https://sub.linear.app.evil.example/x',
-      'http://linear.app/section/issue/INT-1',
+      'http://linear.app/example-workspace/issue/SAMPLE-5001',
       'https://user:pw@evil.example@docs.google.com.evil.example/',
       // Google hosts beyond the four connector apps can run code or redirect anywhere.
       'https://script.google.com/macros/s/abc/exec?q=leak',
@@ -68,7 +68,7 @@ describe('linkKind', () => {
       'file\t://server/share/a.md',
       'java\tscript:alert(1)',
       '\u0001mailto:user@example.com',
-      'or\tbit://session/claude/861b72b9-647e',
+      'or\tbit://session/claude/00000002-0000',
     ]) {
       expect(linkKind(href), href).toBeNull()
     }

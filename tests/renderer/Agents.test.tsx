@@ -67,15 +67,25 @@ describe('Agents', () => {
   it('shows Scheduled, In the cloud and Running now, each in the order given', () => {
     renderAgents({
       standing: sampleStanding(NOW),
-      running: [job({ key: 'a', label: 'Gate review workflow', kind: 'workflow' }), job({ key: 'b', label: 'codex review', session: 'Vale: review gate' })],
+      running: [job({ key: 'a', label: 'Gate review workflow', kind: 'workflow' }), job({ key: 'b', label: 'codex review', session: 'Harbor: review gate' })],
     })
     expect(screen.getByRole('heading', { name: 'Agents' })).toBeInTheDocument()
     expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep'])
     expect(rowNames('In the cloud')).toEqual(['Fix the flaky retry test', 'Bump the lint config'])
-    expect(rowNames('Running now')).toEqual(['Gate review workflow in Orbit: agents tab gate', 'codex review in Vale: review gate'])
+    expect(rowNames('Running now')).toEqual(['Gate review workflow in Orbit: agents tab gate', 'codex review in Harbor: review gate'])
     // Each head counts its rows, as a board column's does.
     expect(within(region('Scheduled')).getByText('3')).toBeInTheDocument()
     expect(within(region('Running now')).getByText('2')).toBeInTheDocument()
+  })
+
+  it('keeps the full title and a text status on narrow cards, with an independent action to open the agent', () => {
+    const name = 'Daily review of outstanding requests across all workspaces'
+    const paused = agent({ key: 'a', name, state: 'paused', enabled: false })
+    renderAgents({ standing: { agents: [paused], problems: [] } })
+    const card = within(screen.getByRole('listitem', { name }))
+    expect(card.getByTitle(name)).toHaveTextContent(name)
+    expect(card.getByText('Paused')).toBeVisible()
+    expect(card.getByRole('button', { name: 'Open ' + name })).toBeEnabled()
   })
 
   it('places a row by its source, so a one-time desktop task, which has no schedule, shows under Scheduled', () => {
@@ -421,15 +431,15 @@ describe('runningNow', () => {
 
   it('lists every live job on every row with its session, newest first, unknown starts last', () => {
     const rows = [
-      outsideRow({ id: 's1', title: 'Vale: review gate', recordActivityAt: ago(2), jobs: [bg('j1', 'shell', 'codex review', 30), bg('j2', 'agent', null, null)] }),
+      outsideRow({ id: 's1', title: 'Harbor: review gate', recordActivityAt: ago(2), jobs: [bg('j1', 'shell', 'codex review', 30), bg('j2', 'agent', null, null)] }),
       outsideRow({ id: 's2', provider: 'codex', firstMessage: 'Release notes', recordActivityAt: ago(1), jobs: [bg('j3', 'workflow', null, 5)] }),
       outsideRow({ id: 's3', kind: 'run', title: 'No jobs', recordActivityAt: ago(1) }),
     ]
     const running = runningNow(rows, NOW)
     expect(running.map((r) => [r.label, r.session, r.provider])).toEqual([
       [jobLabel({ kind: 'workflow', name: null }), 'Release notes', 'codex'],
-      ['codex review', 'Vale: review gate', 'claude'],
-      ['Background agent', 'Vale: review gate', 'claude'],
+      ['codex review', 'Harbor: review gate', 'claude'],
+      ['Background agent', 'Harbor: review gate', 'claude'],
     ])
     expect(running[0]).toMatchObject({ key: 'outside:s2:j3', kind: 'workflow', ref: { type: 'outside', id: 's2' } })
   })
@@ -449,12 +459,12 @@ describe('runningNow', () => {
   it('lists jobs from the board rows alone: a run row’s job goes to that run, an outside row’s to that session', () => {
     const rows = [
       outsideRow({ id: 'r7', kind: 'run', title: 'Billing: reconcile seats', cardKey: 'run:r7', recordActivityAt: ago(1), jobs: [bg('j1', 'shell', 'pnpm test', 4)] }),
-      outsideRow({ id: 's1', title: 'Vale: review gate', recordActivityAt: ago(2), jobs: [bg('b1', 'agent', 'Board agent', 10)] }),
+      outsideRow({ id: 's1', title: 'Harbor: review gate', recordActivityAt: ago(2), jobs: [bg('b1', 'agent', 'Board agent', 10)] }),
     ]
     const running = runningNow(rows, NOW)
     expect(running.map((r) => [r.key, r.label, r.session])).toEqual([
       ['run:r7:j1', 'pnpm test', 'Billing: reconcile seats'],
-      ['outside:s1:b1', 'Board agent', 'Vale: review gate'],
+      ['outside:s1:b1', 'Board agent', 'Harbor: review gate'],
     ])
     expect(running[0]!.ref).toEqual({ type: 'run', id: 'r7' })
     expect(running[1]!.ref).toEqual({ type: 'outside', id: 's1' })
@@ -536,7 +546,7 @@ describe('the Agents tab in the app', () => {
     const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'composer.openStarted': 'stay' } })
     bridge.portable = {
       list: async () => ({ drafts: [], problems: [], model: null }),
-      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), openHost: vi.fn(), remove: vi.fn(),
+      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), openHost: vi.fn(), archive: vi.fn(),
       importFile: vi.fn(), exportFile: vi.fn(), history: vi.fn(),
     }
     const start = vi.spyOn(bridge.sessions, 'start')
@@ -580,7 +590,7 @@ describe('the Agents tab in the app', () => {
     expect(rowNames('In the cloud')).toEqual(['Fix the flaky retry test', 'Bump the lint config'])
     const running = rowNames('Running now')
     expect(running).toContain('Gate review workflow in Orbit: agents tab gate')
-    expect(running).toContain('codex review in Vale: review gate')
+    expect(running).toContain('codex review in Harbor: review gate')
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Weekly report' }))
     await waitFor(() => expect(open).toHaveBeenCalledWith('claude-cloud:trig_01weekly', undefined))

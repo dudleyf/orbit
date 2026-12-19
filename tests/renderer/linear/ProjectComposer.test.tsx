@@ -36,7 +36,7 @@ async function fixture(options: { missingMilestones?: boolean; codexMissing?: bo
     agents: { claude: 'installed', codex: options.codexMissing ? 'missing' : 'installed', gemini: 'installed' },
     settings: {
       'agent.preferred': 'claude', 'ui.selected': 'linear', 'composer.openStarted': 'open',
-      'composer.folder': '/home', 'linear.folder': '/section',
+      'composer.folder': '/home', 'linear.folder': '/harbor',
     },
   })
   vi.spyOn(bridge.sessions, 'folders').mockResolvedValue(['/home', '/override'])
@@ -94,7 +94,7 @@ describe('Start a project session in Linear', () => {
     expect(screen.getByText((_, el) => el?.textContent === preview.body)).toBeVisible()
     type()
     await click('Send')
-    expect(checkFolder).toHaveBeenCalledWith('/section', prompt)
+    expect(checkFolder).toHaveBeenCalledWith('/harbor', prompt)
     await click('Start in ' + second.name)
     expect(screen.getByText('Visible project: ' + first)).toBeVisible()
     const editorB = box()
@@ -122,7 +122,7 @@ describe('Start a project session in Linear', () => {
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     expect(screen.queryByRole('option', { name: /Sonnet|Gemini|Pip/ })).toBeNull()
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
-    await click('Folder: section')
+    await click('Folder: harbor')
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'override' })) })
     await click('Permissions: Auto')
     await act(async () => { fireEvent.click(screen.getByRole('menuitemradio', { name: 'Full access' })) })

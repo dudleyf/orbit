@@ -7,7 +7,7 @@ import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
 import { parseJsonObject } from '../../jsonl'
 import { parseCodexThread } from '../../outside/thread/codex'
-import { COMPRESSED_SUFFIX, isCompressedRecord, isoAt, LineSplitter, readTailLines, type RecordLine } from '../../outside/thread/tail'
+import { COMPRESSED_SUFFIX, isCompressedRecord, isoAt, LineSplitter, readTailLines, streamCompressedLines, type RecordLine } from '../../outside/thread/tail'
 import { OUTSIDE_STALE_AFTER_MS } from '../../../shared/status'
 import type { BackgroundSpan, WorkPause } from '../types'
 import { escapeRegExp, newestHeadline } from '../../../shared/text'
@@ -25,30 +25,43 @@ const ROLLOUT_WIDE_BYTES = 8 * 1024 * 1024
 /** Codex's turn lifecycle events: a turn starts with one, and ends with one of the others. */
 const LIFECYCLE: Record<string, 'start' | 'end'> = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' }
 
+export interface RolloutTurn {
+  state: 'open' | 'ended' | 'aborted' | 'unstarted'
+  step: SessionStep | null
+}
+
 /**
- * A Codex rollout's last turn while it is still open, with its latest step; null once it ended, or when the file is
- * gone. A turn is open when it started (`task_started`) and has no end since (`task_complete`, or `turn_aborted` when
- * stopped or interrupted). Codex writes one or the other for every turn that ends, so an open turn is one another
- * process (the Codex app, a terminal) is running. Its step is what the thread view (parseCodexThread) shows last for
- * it: its newest tool call, else its newest assistant text on one line; null when its newest item is a message of
- * Chad's, or it has none yet. With it, what its newest reasoning summary is about (SessionStep.thought) when nothing
- * was written after it; a step with only that thought while the turn shows nothing else. Reads the file's last
- * ROLLOUT_TAIL_BYTES back from the end, and once more its last ROLLOUT_WIDE_BYTES when that tail holds neither a
- * lifecycle event nor a step; a tail with no lifecycle event at all is a turn still writing its output, so open. Read
- * only.
+ * Read the latest turn lifecycle event and step from the rollout's tail. A truncated tail without an event or step
+ * gets a wider read. A whole record with no lifecycle event is unstarted. Null when the rollout is gone.
  */
-export async function rolloutOpenTurn(path: string): Promise<{ step: SessionStep | null } | null> {
+export async function rolloutLastTurn(path: string): Promise<RolloutTurn | null> {
+  if (isCompressedRecord(path)) {
+    // A compressed record is closed, but its last turn may have been interrupted.
+    let state: RolloutTurn['state'] = 'unstarted'
+    const read = await streamCompressedLines(path, (line) => {
+      const event = lifecycle(line.text)
+      if (event) state = event.kind === 'start' ? 'open' : event.aborted ? 'aborted' : 'ended'
+    })
+    return read ? { state, step: null } : null
+  }
   const tail = await readTailLines(path, ROLLOUT_TAIL_BYTES)
   if (!tail) return null
   let turn = lastTurn(tail.lines)
-  if (tail.truncated && !turn.lifecycle && turn.step === undefined) {
+  if (tail.truncated && !turn.event && turn.step === undefined) {
     const wide = await readTailLines(path, ROLLOUT_WIDE_BYTES)
     if (!wide) return null
     turn = lastTurn(wide.lines)
   }
-  // With no lifecycle event, open or not is the first tail's to say: a wider read only looks further back for a step.
-  const open = turn.lifecycle ? turn.lifecycle === 'start' : tail.truncated
-  return open ? { step: thoughtStep(turn.step, turn.thought) } : null
+  const state = turn.event?.kind === 'end' ? (turn.event.aborted ? 'aborted' : 'ended')
+    : turn.event || tail.truncated ? 'open' : 'unstarted'
+  return { state, step: state === 'open' ? thoughtStep(turn.step, turn.thought) : null }
+}
+
+/** The last turn's step while it remains open. */
+export async function rolloutOpenTurn(path: string): Promise<{ step: SessionStep | null } | null> {
+  if (isCompressedRecord(path)) return null
+  const turn = await rolloutLastTurn(path)
+  return turn?.state === 'open' ? { step: turn.step } : null
 }
 
 /**
@@ -56,18 +69,18 @@ export async function rolloutOpenTurn(path: string): Promise<{ step: SessionStep
  * after it yields a thread item), and what the turn's newest reasoning is about when nothing was written since
  * (newestThought).
  */
-function lastTurn(lines: readonly RecordLine[]): { lifecycle: 'start' | 'end' | null; step: SessionStep | null | undefined; thought: string | null } {
+function lastTurn(lines: readonly RecordLine[]): { event: ReturnType<typeof lifecycle>; step: SessionStep | null | undefined; thought: string | null } {
   const thought = newestThought(lines)
   let step: SessionStep | null | undefined
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!
     const event = lifecycle(line.text)
-    if (event) return { lifecycle: event.kind, step, thought }
+    if (event) return { event, step, thought }
     if (step !== undefined) continue
     const item = parseCodexThread([line]).items[0]
     if (item) step = item.kind === 'tools' ? sessionStep(item.calls.at(-1), null) : item.kind === 'assistant' ? sessionStep(null, item.text) : null
   }
-  return { lifecycle: null, step, thought }
+  return { event: null, step, thought }
 }
 
 /**
@@ -184,12 +197,31 @@ export async function rolloutTurnSpans(
 const LINE_TIME_RE = /^\{"timestamp":"([^"]+)"/
 
 /** The lifecycle event a rollout line is, with its time (null when it has none that reads); null for any other line. */
-function lifecycle(line: string): { kind: 'start' | 'end'; at: string | null; aborted: boolean } | null {
+function lifecycle(line: string): { kind: 'start' | 'end'; at: string | null; aborted: boolean; turnId?: string } | null {
   if (!line.includes('task_') && !line.includes('turn_aborted')) return null
-  const o = parseJsonObject<{ type?: unknown; timestamp?: unknown; payload?: { type?: unknown } }>(line)
+  const o = parseJsonObject<{ type?: unknown; timestamp?: unknown; payload?: { type?: unknown; turn_id?: unknown } }>(line)
   const type = eventType(o)
   const kind = type === null ? undefined : LIFECYCLE[type]
-  return kind ? { kind, at: isoAt(o!.timestamp), aborted: type === 'turn_aborted' } : null
+  const id = o?.payload?.turn_id
+  return kind ? { kind, at: isoAt(o!.timestamp), aborted: type === 'turn_aborted', ...(typeof id === 'string' ? { turnId: id } : {}) } : null
+}
+
+/** Identify the newest turn boundary without an app-server read. Its offset is stable while the rollout appends. */
+export async function rolloutTurnMarker(path: string): Promise<{
+  key: string; turnId?: string; completed: boolean
+} | undefined> {
+  if (isCompressedRecord(path)) return
+  const tail = await readTailLines(path, 32 * 1024)
+  const lines = tail?.lines ?? []
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const { text, offset } = lines[i]!
+    const marker = lifecycle(text)
+    if (marker) return {
+      key: `${offset}:${marker.kind}:${marker.aborted}:${marker.at ?? ''}:${marker.turnId ?? ''}`,
+      turnId: marker.turnId,
+      completed: marker.kind === 'end' && !marker.aborted,
+    }
+  }
 }
 
 /** The type of the `event_msg` a parsed rollout line holds; null for any other line. */

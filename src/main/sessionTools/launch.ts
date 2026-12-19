@@ -22,7 +22,7 @@ export const SESSION_TOOLS_SERVER = 'orbit'
 
 /**
  * The longest one call to Orbit's tools may take in each provider's CLI, read from each CLI's own docs and binary
- * (2026-12-09: claude 2.1.340, codex 0.173, agy 1.5.27), so a wait on a side session (TOOL-376) can last as long as its
+ * (2026-12-09: claude 2.1.340, codex 0.173, agy 1.5.27), so a wait on a side session can last as long as its
  * turn does wherever the CLI lets it:
  * - Claude Code: the server entry's `timeout` (ms), set to this. It also lifts the 30-minute cutoff of a call that
  *   answers nothing (code.claude.com/docs/en/mcp), which a wait would otherwise hit.
@@ -62,7 +62,7 @@ export interface McpStdioServer {
 export function sessionToolsServer(runId: string, provider: CliProvider, chrome?: boolean): McpStdioServer {
   if (!isRunId(runId)) throw new Error(`Run id ${JSON.stringify(runId)} is not one the session tools take`)
   const args = [sessionToolsRelayPath(), sessionToolsSocketPath(), runId, String(relayWaitS(provider))]
-  if (provider === 'codex' && chrome === true) args.push('codex-chrome')
+  if (provider === 'codex') args.push(chrome ? 'codex-chrome' : 'codex')
   return { command: '/usr/bin/perl', args }
 }
 

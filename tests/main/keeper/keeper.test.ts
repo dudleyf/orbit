@@ -116,6 +116,15 @@ const userLine = (text: string) => `${JSON.stringify({ type: 'user', message: { 
 const fakeLine = (m: Json) => `${JSON.stringify({ type: 'fake', ...m })}\n`
 const types = (a: Attached) => a.lines.map((l) => l.m['type'])
 
+/** Hold the fake at its first assistant line until the client has left, even if the test missed a timer tick. */
+async function detachDuringTurn(k: Started, a: Attached, ticks: number, ack?: number): Promise<void> {
+  a.child.stdin.write(userLine(`after-detach ${ticks}`))
+  await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
+  if (ack !== undefined) a.child.ack(ack)
+  await a.child.detach()
+  process.kill(k.childPid, 'SIGUSR2')
+}
+
 describe('claude keeper', () => {
   it("passes the child's stdout lines through, numbered from 1", async () => {
     const k = await startKeeper()
@@ -300,9 +309,7 @@ describe('claude keeper', () => {
       },
     })
     const a = await attach(k)
-    a.child.stdin.write(userLine('tick 3'))
-    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
-    await a.child.detach()
+    await detachDuringTurn(k, a, 3)
     // The fake exits when its stdin ends; the keeper follows.
     expect(await k.exited).toBe(0)
     expect(k.jobsCalls).toEqual([SESSION])
@@ -314,9 +321,7 @@ describe('claude keeper', () => {
     let calls = 0
     const k = await startKeeper({ pendingJobs: async () => (++calls < 3 ? fakeJobs(1) : []) }, 100)
     const a = await attach(k)
-    a.child.stdin.write(userLine('tick 2'))
-    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
-    await a.child.detach()
+    await detachDuringTurn(k, a, 2)
     await waitUntil(() => expect(calls).toBe(1), k.exited)
     expect(alive(k.childPid)).toBe(true)
     expect(await k.exited).toBe(0)
@@ -347,10 +352,7 @@ describe('claude keeper', () => {
     const k = await startKeeper({ pendingJobs: async () => [] })
     const a = await attach(k)
     a.child.stdin.write(fakeLine({ do: 'stderr', text: 'a warning' }))
-    a.child.stdin.write(userLine('tick 2'))
-    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
-    a.child.ack(1)
-    await a.child.detach()
+    await detachDuringTurn(k, a, 2, 1)
     expect(await k.exited).toBe(0)
 
     const dead = await readDeadKeeper(k.runId, k.gen)
@@ -508,9 +510,7 @@ describe('a keeper folder with torn files', () => {
   it('reads a torn meta.json as missing, and still has the unacked lines', async () => {
     const k = await startKeeper({ pendingJobs: async () => [] })
     const a = await attach(k)
-    a.child.stdin.write(userLine('tick 1'))
-    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant']), k.exited)
-    await a.child.detach()
+    await detachDuringTurn(k, a, 1)
     expect(await k.exited).toBe(0)
     const dir = keeperDir(k.runId, k.gen)
     writeFileSync(join(dir, KEEPER_FILES.meta), '{"keeperPid": 12')

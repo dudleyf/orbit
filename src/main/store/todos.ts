@@ -274,6 +274,18 @@ export function openTodosInGroup(db: DatabaseSync, groupId: string): Todo[] {
   return rows.map((r) => toTodo(r, [], null))
 }
 
+/** Open tasks for a bounded companion page, or one exact target before a companion action. */
+export function openTodoPage(db: DatabaseSync, limit: number, offset: number, id?: string): Todo[] {
+  const rows = stmt(db, `
+    SELECT ${SOURCED_COLUMNS}, ev.id AS event_id, ev."by" AS event_by, ev.kind AS event_kind
+    ${SOURCED_FROM}
+    LEFT JOIN todo_events ev ON ev.rowid = (SELECT max(rowid) FROM todo_events WHERE todo_id = t.id)
+    WHERE t.deleted_at IS NULL AND t.state = 'open' AND (?3 IS NULL OR t.id = ?3)
+    ORDER BY t.created_at DESC, t.rowid DESC LIMIT ?1 OFFSET ?2`
+  ).all(limit, offset, id ?? null) as unknown as (SourcedRow & { event_id: string | null; event_by: TodoActor; event_kind: TodoEventKind })[]
+  return rows.map(r => toTodo(r, [], r.event_id ? { id: r.event_id, by: r.event_by, kind: r.event_kind } : null))
+}
+
 /**
  * The follow-ups the tab shows: every open one, and those closed (done or dismissed) within the last
  * CLOSED_VISIBLE_DAYS + 1 days of `now` (epoch ms), a superset the renderer narrows to its local-day rule; never a

@@ -1,5 +1,5 @@
 /**
- * What a keeper trusts before it acts (Chad's ruling of 2026-12-03, 3a): the process that started it, and the pipe it
+ * What a keeper trusts before it acts: the process that started it, and the pipe it
  * reads its orders from. A keeper runs code as Orbit, whose macOS privacy grants its child inherits, so it must not do
  * the bidding of anything but Orbit: another process of this user that starts one is refused, and a keeper's config
  * comes only over its stdin, a pipe only Orbit and the keeper hold, never from a file another process could write.
@@ -69,8 +69,7 @@ export const CONFIG_TIMEOUT_MS = 5000
 
 /**
  * What a quit allows a keeper's process to start before its own code runs (Electron's boot; Node compiling it from
- * source), including the hold an endpoint-security agent may put on the exec: on Chad's Mac a bare `node -e ''` took
- * 23 s at a busy moment (measured 2026-12-04). With this a quit's answer time is 30 s.
+ * source), including delays from endpoint security. With this a quit's answer time is 30 s.
  */
 const KEEPER_BOOT_MS = 17_000
 /**

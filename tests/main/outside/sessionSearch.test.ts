@@ -158,7 +158,7 @@ describe('searchSessions', () => {
   it("another user's home is not this one: a path under it finds nothing here", () => {
     add({ title: 'App', firstMessage: 'm', folder: `${HOME}/code/app` })
     const shared = add({ title: 'API', firstMessage: 'GET /users/123 returns 500', folder: '/Users/Shared/api' })
-    expect(ids('/Users/chad/code/app')).toEqual([])
+    expect(ids('/Users/example/code/app')).toEqual([])
     expect(ids('/opt/code/app')).toEqual([])
     // A path still matches as typed: a folder outside home, and a /users/<x> in a message.
     expect(ids('/Users/Shared/api')).toEqual([shared])

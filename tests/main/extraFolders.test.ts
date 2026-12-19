@@ -68,8 +68,10 @@ describe('validateExtraFolders', () => {
     const other = dir('bob')
     await expect(ok([other])).rejects.toThrow(`Extra folder ${other} is a system folder or another user's, which a session cannot take`)
     await expect(ok(['/Library'])).rejects.toThrow("Extra folder /Library is a system folder or another user's, which a session cannot take")
-    // /tmp is a link to /private/tmp: judged by where it leads.
-    await expect(ok(['/tmp'])).rejects.toThrow("Extra folder /private/tmp is a system folder or another user's, which a session cannot take")
+    // Exercise the system-folder check even when TMPDIR puts the fixture home under /private/tmp.
+    await expect(validateExtraFolders(null, ['/tmp'], { home: '/Users/me' })).rejects.toThrow(
+      "Extra folder /private/tmp is a system folder or another user's, which a session cannot take",
+    )
     // The Data volume's second spelling of /Users, which realpath keeps as given.
     await expect(ok(['/System/Volumes/Data/Users/Shared'])).rejects.toThrow(/is a system folder or another user's/)
     // A folder inside another user's, or inside a system folder, still goes.

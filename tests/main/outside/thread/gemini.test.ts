@@ -24,7 +24,7 @@ describe('parseGeminiThread', () => {
           kind: 'user',
           id: 'step-0',
           text: 'Create a file hello.txt containing the word orbit, then run `cat hello.txt` and tell me what it printed.',
-          at: '2026-12-02T15:59:01Z',
+          at: '2025-03-19T15:59:01Z',
         },
         // Two tool steps with only their outputs between them: one run of tool calls.
         {
@@ -39,14 +39,14 @@ describe('parseGeminiThread', () => {
           kind: 'assistant',
           id: 'step-5',
           text: 'Created [hello.txt](file:///tmp/orbit-acp-probe/ws/hello.txt) and ran `cat hello.txt`, which printed:\n\n```\norbit\n```',
-          at: '2026-12-02T15:59:19Z',
+          at: '2025-03-19T15:59:19Z',
         },
         // The system notice and the API error that followed are not part of the thread.
         {
           kind: 'user',
           id: 'step-6',
           text: 'What word is in hello.txt? Answer from memory, no tools. Then count slowly from 1 to 200, one number per line.',
-          at: '2026-12-02T15:59:51Z',
+          at: '2025-03-19T15:59:51Z',
         },
       ],
       taskCalls: [],
@@ -137,8 +137,8 @@ describe('parseGeminiThread', () => {
   it("shows the shell commands a prompt opens with (Orbit's `!`) as shell items, then the person's words", () => {
     // A real agy record of a prompt Orbit sent after `! echo hi`: agy wraps the whole text in <USER_REQUEST>.
     expect(parseGeminiThread(recordLines('transcript-bang-shell.jsonl')).items).toEqual([
-      { kind: 'shell', id: 'step-0:sh0', at: '2026-12-02T17:42:43Z', command: 'echo hi', stdout: 'hi', stderr: '' },
-      { kind: 'user', id: 'step-0', text: 'What did the command I ran print? Answer with just that word, no tools.', at: '2026-12-02T17:42:43Z' },
+      { kind: 'shell', id: 'step-0:sh0', at: '2025-03-19T17:42:43Z', command: 'echo hi', stdout: 'hi', stderr: '' },
+      { kind: 'user', id: 'step-0', text: 'What did the command I ran print? Answer with just that word, no tools.', at: '2025-03-19T17:42:43Z' },
       { kind: 'assistant', id: 'step-1', text: 'hi', at: expect.any(String) },
     ])
   })
@@ -150,7 +150,7 @@ describe('parseGeminiThread', () => {
       kind: 'user',
       id: 'step-0',
       text: 'What is the secret word in the attached PDF? Answer with only the word.',
-      at: '2026-12-02T20:03:36Z',
+      at: '2025-03-19T20:03:36Z',
       files: ['quarterly-report.pdf'],
     })
     expect(items).toContainEqual(expect.objectContaining({ kind: 'assistant', text: 'PLATYPUS' }))
@@ -158,16 +158,16 @@ describe('parseGeminiThread', () => {
 
   it('shows a prompt that is only shell commands as shell items alone', () => {
     const content = '<USER_REQUEST>\n<bash-input>ls</bash-input><bash-stdout>a.txt</bash-stdout><bash-stderr></bash-stderr>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>'
-    const line = JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-02T17:42:43Z', content })
+    const line = JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2025-03-19T17:42:43Z', content })
     expect(parseGeminiThread([{ text: line, offset: 0 }]).items).toEqual([
-      { kind: 'shell', id: 'step-0:sh0', at: '2026-12-02T17:42:43Z', command: 'ls', stdout: 'a.txt', stderr: '' },
+      { kind: 'shell', id: 'step-0:sh0', at: '2025-03-19T17:42:43Z', command: 'ls', stdout: 'a.txt', stderr: '' },
     ])
   })
 
   it('loads images newest first and leaves out older ones past the budget, counted on their message', () => {
     const step = (n: number) =>
       JSON.stringify({
-        step_index: n, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-02T17:42:43Z',
+        step_index: n, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2025-03-19T17:42:43Z',
         content: `<USER_REQUEST>\nimage ${n}\n</USER_REQUEST>`, media: [{ mime_type: 'image/png', uri: `/u/${n}.png` }],
       })
     const lines = [0, 1, 2].map((n) => ({ text: step(n), offset: n * 1000 }))

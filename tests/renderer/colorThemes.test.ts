@@ -95,6 +95,14 @@ describe('color themes', () => {
     for (const name of names) expect(() => parse(resolve(tokens, name)), `${theme.id} ${name}`).not.toThrow()
   })
 
+  it.each(each)('%s keeps usage figures and composer notices legible on the footer', (_id, theme) => {
+    const tokens = tokensOf(theme)
+    const light = theme.kind === 'light'
+    const bg = light ? '--footer-light' : '--footer-dark'
+    const tones = light ? ['--footer-warning', '--footer-error'] : ['--fg-system-warning', '--fg-system-destructive']
+    for (const fg of ['--fg-secondary', ...tones]) expect(contrast(tokens, fg, bg), fg).toBeGreaterThanOrEqual(4.5)
+  })
+
   // Recent shares ready to review's color and done shares ready's, as in theme.css; the four columns' colors differ.
   it.each(each)('%s keeps the board statuses apart: working, needs you, ready to review, ready', (_id, theme) => {
     const tokens = tokensOf(theme)

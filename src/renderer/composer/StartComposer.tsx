@@ -31,7 +31,6 @@ import { PermissionPicker } from './PermissionPicker'
 import { EffortPicker } from './RunSettings'
 import { fitChoice, useShownChoice } from './send'
 import type { ComposerMode } from './SessionComposer'
-import shared from '../shared.module.css'
 import styles from './SessionComposer.module.css'
 
 export const FOLDER_KEY = 'composer.folder'
@@ -148,7 +147,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           {child && (
             <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
               <Text variant="body-sm" tone="secondary" as="span">
-                New child session in this card
+                {child.originalParent ? `New child session under ${child.originalParent}` : 'New child session in this card'}
               </Text>
               <Button hierarchy="ghost" size="xs" onClick={child.onCancel} disabled={sending}>
                 Cancel
@@ -156,16 +155,16 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
             </HStack>
           )}
           {folderCheck.suggested && picks.folder && traits.local && (
-            <HStack gap="gap-sm" align="center" justify="between" className={styles.lead} role="status">
+            <HStack gap="gap-sm" align="center" justify="between" className={styles.lead} role="status" wrap>
               <Text variant="body-sm" tone="secondary" as="span">
                 This reads like work in {folderName(folderCheck.suggested)}
               </Text>
               {/* Folder names read exactly as on disk. */}
-              <HStack gap="gap-xs" align="center">
-                <Button hierarchy="secondary" size="xs" className={shared.verbatimControl} onClick={folderCheck.switchFolder} disabled={sending}>
+              <HStack gap="gap-xs" align="center" wrap>
+                <Button hierarchy="secondary" size="xs" onClick={folderCheck.switchFolder} disabled={sending}>
                   Start in {folderName(folderCheck.suggested)}
                 </Button>
-                <Button hierarchy="ghost" size="xs" className={shared.verbatimControl} onClick={folderCheck.keep} disabled={sending}>
+                <Button hierarchy="ghost" size="xs" onClick={folderCheck.keep} disabled={sending}>
                   Keep {folderName(picks.folder)}
                 </Button>
               </HStack>
@@ -219,7 +218,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
                   Use as default
                 </Button>
               )}
-              <PermissionPicker value={picks.permission} disabled={sending} onChange={picks.setPermission} />
+              <PermissionPicker value={picks.permission} provider={picks.choice.provider} disabled={sending} onChange={picks.setPermission} />
             </>
           )}
           {child && (

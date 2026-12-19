@@ -6,7 +6,7 @@
 
 **Architecture:** A main-process scanner reads each session's own record (Claude transcript, Codex rollout) forward from a stored byte offset, pairs Linear tool calls with their results, and stores tickets (created-by-session links plus latest known state) in SQLite. A 10-minute housekeeping lookup re-reads open tickets through the CLI's Linear connector, read-only. Board rows and session threads carry `tickets`; the renderer draws a `TicketChip`.
 
-**Tech Stack:** Electron, TypeScript, node:sqlite, React 18, `@section/design-system` (HoverTooltip, Text), lucide-react, vitest.
+**Tech Stack:** Electron, TypeScript, node:sqlite, React 18, `@example/design-system` (HoverTooltip, Text), lucide-react, vitest.
 
 **Spec:** `docs/superpowers/specs/2026-12-02-linear-ticket-prefix-design.md`
 
@@ -43,7 +43,7 @@
 ```ts
 export type TicketStateType = 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
 export interface LinearTicket {
-  id: string            // INT-2548
+  id: string            // SAMPLE-7548
   title: string
   description: string | null   // clipped to TICKET_DESCRIPTION_MAX
   url: string
@@ -82,11 +82,11 @@ export class TicketLineReader {
   resumeAt(end: number): number
 }
 ```
-Claude lines: assistant `message.content[]` `tool_use {id,name,input}`; user `message.content[]` `tool_result {tool_use_id, content}` where content is a string or `[{type:'text',text}]`. Codex lines: `{type:'response_item', payload:{type:'function_call', name, namespace?, arguments: string, call_id}}` and `{payload:{type:'function_call_output', call_id, output}}` where output is a string or `[{type:'input_text'|'text', text}]`. Calls of interest: base names `save_issue`, `create_issue`, `update_issue`, `get_issue`, `list_issues`. Lines are JSON-parsed only when they contain one of those names, or contain a pending call's id. `issuesFromResult` maps `identifier ?? id` (Linear MCP `save_issue` returns `id: "INT-2548"`), `status`/`state.name`, `statusType`/`state.type`, clips description.
+Claude lines: assistant `message.content[]` `tool_use {id,name,input}`; user `message.content[]` `tool_result {tool_use_id, content}` where content is a string or `[{type:'text',text}]`. Codex lines: `{type:'response_item', payload:{type:'function_call', name, namespace?, arguments: string, call_id}}` and `{payload:{type:'function_call_output', call_id, output}}` where output is a string or `[{type:'input_text'|'text', text}]`. Calls of interest: base names `save_issue`, `create_issue`, `update_issue`, `get_issue`, `list_issues`. Lines are JSON-parsed only when they contain one of those names, or contain a pending call's id. `issuesFromResult` maps `identifier ?? id` (Linear MCP `save_issue` returns `id: "SAMPLE-7548"`), `status`/`state.name`, `statusType`/`state.type`, clips description.
 
-- [ ] **Step 1: failing tests** in `parse.test.ts`, fixtures built from the real shapes (Claude result text `{"id":"INT-2548","uuid":"...","title":"Vale 3P 1/9: ...","description":"...","url":"https://linear.app/sectionai/issue/INT-2548/vale-3p","status":"Backlog","statusType":"backlog","updatedAt":"2026-11-12T16:28:48.598Z"}`):
-  - `claude save_issue without id is created` → `finds().created[0]` equals `{id:'INT-2548', status:'Backlog', statusType:'backlog', url: ..., title: 'Vale 3P 1/9: ...'}`.
-  - `server name may be a UUID` → `mcp__17421fa5-451f-41a1-b0ce-efcf4b8267ce__save_issue` still creates.
+- [ ] **Step 1: failing tests** in `parse.test.ts`, fixtures built from the real shapes (Claude result text `{"id":"SAMPLE-7548","uuid":"...","title":"Harbor: make imports resumable","description":"...","url":"https://linear.app/example-workspace/issue/SAMPLE-7548/harbor-imports","status":"Backlog","statusType":"backlog","updatedAt":"2026-11-10T10:00:00.000Z"}`):
+  - `claude save_issue without id is created` → `finds().created[0]` equals `{id:'SAMPLE-7548', status:'Backlog', statusType:'backlog', url: ..., title: 'Harbor: make imports resumable'}`.
+  - `server name may be a UUID` → `mcp__00000002-0000-4000-8000-000000000201__save_issue` still creates.
   - `save_issue with id only updates` → `created` empty, `seen` has the ticket with its new status.
   - `list_issues result updates every issue` → `{issues:[a,b]}` gives two `seen`.
   - `codex function_call pairs with its output by call_id` → created from a Codex pair (namespace `mcp__linear`, name `create_issue`, output array of `input_text`).
@@ -198,7 +198,7 @@ Depends on Task 1 only (renders `row.tickets`).
 export function TicketChip({ tickets, openExternal }: { tickets: LinearTicket[]; openExternal(url: string): void }): JSX.Element | null
 export function ticketLook(t: Pick<LinearTicket, 'statusType'>): { Icon: LucideIcon; color: string; struck: boolean; label: string }
 ```
-One ticket: mark + id. Several: `Layers` + `done/total`, aggregate color per spec. Hover (HoverTooltip, `hoverDelayMs` 300): list of rows `id · status · description` (description two-line clamp). Click: toggles a menu (`useDropdown` + `MenuList`, the pattern in `SessionCard`'s add-to-goal) with one item per ticket, label `INT-2548  In Progress  title`, selecting calls `openExternal(url)` (bridge `orbit:openExternal`). Accessible name: `Linear ticket INT-2548, In Progress` or `9 Linear tickets, 4 done`. Empty or absent tickets: renders nothing.
+One ticket: mark + id. Several: `Layers` + `done/total`, aggregate color per spec. Hover (HoverTooltip, `hoverDelayMs` 300): list of rows `id · status · description` (description two-line clamp). Click: toggles a menu (`useDropdown` + `MenuList`, the pattern in `SessionCard`'s add-to-goal) with one item per ticket, label `SAMPLE-7548  In Progress  title`, selecting calls `openExternal(url)` (bridge `orbit:openExternal`). Accessible name: `Linear ticket SAMPLE-7548, In Progress` or `9 Linear tickets, 4 done`. Empty or absent tickets: renders nothing.
 - [ ] **Step 1: failing tests**: `single ticket shows its id with started color`; `canceled is struck through`; `several show done/total and the aggregate color` (all done → done color; one started → working color); `hover lists each ticket's status and description`; `click opens a menu and choosing a ticket opens its url`; `no tickets renders nothing`; card test `chip sits before the title and clicking it does not open the thread`.
 - [ ] **Step 2–4:** fail, implement, pass, typecheck.
 - [ ] **Step 5:** verify in the running app (`pnpm dev`) with a seeded ticket and screenshot the card, the hover, and the thread header.

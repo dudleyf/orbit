@@ -5,6 +5,7 @@ import { isActive } from '../../shared/status'
 import type { BackgroundJob, Provider, Run, SessionStep } from '../../shared/types'
 import { queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
 import { unwrapDelegation } from '../providers/codex/delegation'
+import { withoutMemoryCitation } from '../providers/codex/memoryCitation'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
 import { stmt, transaction } from '../store/db'
@@ -39,6 +40,10 @@ export const OBSERVE_PER_SCAN = 50
 export const watchedLastTurn = (history: Pick<ProviderHistory, 'turns' | 'openElsewhere'> | null): ProviderHistoryTurn['status'] | null =>
   history?.openElsewhere ? 'in_progress' : (history?.turns.at(-1)?.status ?? null)
 
+/** Codex's app-server rounds activity down to whole seconds. Its turn id survives later unrelated record writes. */
+const waitingTurnId = (provider: Provider, history: ProviderHistory | null): string | undefined =>
+  provider === 'codex' && watchedLastTurn(history) === 'completed' ? history?.turns.at(-1)?.turnId ?? undefined : undefined
+
 /**
  * The step a record's read stores: while its last turn runs (watchedLastTurn), that turn's latest step with when the
  * turn began, so a card can time it even before it shows a step; the record's step as read otherwise.
@@ -54,6 +59,9 @@ const answered = (t: ProviderHistoryTurn): boolean => t.status === 'completed' &
 
 /** A turn's text pair, as imported: the user's message (null when the record lost it) and the final answer. */
 const pairKey = (user: string | null, answer: string): string => JSON.stringify([user, answer])
+
+/** Compare older stored replies in the same form as the provider history now supplies. */
+const historyAnswer = (provider: Provider, text: string): string => provider === 'codex' ? withoutMemoryCitation(text) : text
 
 /**
  * Each turn's time: its recorded end, else (no end recorded) the record's last activity when nothing after it ended,
@@ -76,14 +84,18 @@ function turnTimes(turns: ProviderHistoryTurn[], activity: number | null): numbe
  * The text pairs imported into the run, in import order. A user message is compared as records now read it: a Codex
  * live voice delegation imported before records unwrapped it was stored with its wrapper.
  */
-function importedPairs(db: DatabaseSync, runId: string): string[] {
-  const pairs: string[] = []
+function importedPairs(db: DatabaseSync, run: Run): string[][] {
+  const pairs: string[][] = []
   let user: string | null = null
-  for (const e of listEventsForRun(db, runId)) {
+  for (const e of listEventsForRun(db, run.id)) {
     if (e.type !== 'message') continue
     if (e.role === 'user') user = unwrapDelegation(e.text)
     else {
-      pairs.push(pairKey(user, e.text))
+      // The stored text may already be clean and end with a literal example. Keep the exact match too.
+      const answer = historyAnswer(run.provider, e.text)
+      const keys = [pairKey(user, e.text)]
+      if (answer !== e.text) keys.push(pairKey(user, answer))
+      pairs.push(keys)
       user = null
     }
   }
@@ -96,10 +108,10 @@ function importedPairs(db: DatabaseSync, runId: string): string[] {
  * turn with no recorded end whose time moved) come first and were the last ones imported; a turn matching an older
  * import, like the same question asked hours later, is new.
  */
-function alreadyImported(candidates: string[], imported: string[]): number {
+function alreadyImported(candidates: string[], imported: string[][]): number {
   for (let k = Math.min(candidates.length, imported.length); k > 0; k--) {
     const tail = imported.length - k
-    if (candidates.slice(0, k).every((c, i) => c === imported[tail + i])) return k
+    if (candidates.slice(0, k).every((c, i) => imported[tail + i]!.includes(c))) return k
   }
   return 0
 }
@@ -146,7 +158,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     } else {
       const candidates = turns.flatMap((t, i) => (answered(t) && times[i]! >= since ? [{ turn: t, at: times[i]! }] : []))
       const keys = candidates.map(({ turn }) => pairKey(turn.userText, turn.assistantFinal!))
-      fresh = candidates.length > 0 ? candidates.slice(alreadyImported(keys, importedPairs(db, runId))) : []
+      fresh = candidates.length > 0 ? candidates.slice(alreadyImported(keys, importedPairs(db, run))) : []
     }
     // Imported from the record, not seen live: replayed, so the week's agent hours never end a turn at their time.
     for (const { turn: t } of fresh) {
@@ -155,6 +167,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     }
     const importedThrough = fresh.reduce<number | null>((mark, { at }) => Math.max(mark ?? 0, at), since)
     const lastTurn = watchedLastTurn(history)
+    const turnId = waitingTurnId(run.provider, history)
     const jobs = recordJobs(history, prev.jobsText)
     const step = stepText(runningStep(history))
     // A continue Orbit could not deliver left the run failed; that stays in view until the record moves on.
@@ -162,6 +175,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     const status = lastTurn === 'in_progress' ? 'running' : keepFailure ? 'failed' : 'idle'
     let changed =
       fresh.length > 0 || prev.lastTurn !== lastTurn || prev.recordActivityAt !== activity || prev.jobsText !== jobs || prev.stepText !== step
+    if (turnId && prev.waitingTurnId && turnId !== prev.waitingTurnId) changed = true
     if (fresh.length > 0 || run.status !== status) {
       setRunStatus(db, runId, status, { allowTerminal: true, ...(fresh.length > 0 ? { hasOutput: true } : {}) })
       changed = true
@@ -175,7 +189,7 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
     if (history?.startedAt) setSessionStarted(db, runId, Date.parse(history.startedAt))
     // The run was last heard from when the record was last written, not when Orbit read it.
     if (activity !== null) stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(activity, runId)
-    setObservedRecord(db, runId, { lastTurn, recordActivityAt: activity, importedThrough, jobsText: jobs, stepText: step })
+    setObservedRecord(db, runId, { lastTurn, recordActivityAt: activity, importedThrough, jobsText: jobs, stepText: step, waitingTurnId: turnId })
     return changed
   })
 }
@@ -188,6 +202,8 @@ export interface ObserveDeps {
    * not read again. Any other provider's records are always read. Default: none.
    */
   listed?: ReadonlySet<Provider>
+  /** A relisted Codex rollout changed without its whole-second listing time moving. */
+  recordMoved?(provider: Provider, nativeRef: string): Promise<boolean>
   /** Only these providers' records are read (a scan of one provider's changes). Default: every provider. */
   providers?: ReadonlySet<Provider>
   /**
@@ -281,7 +297,7 @@ async function observeRuns(
     if (!run?.nativeRef || (deps.providers && !deps.providers.has(run.provider))) return
     const known = recordSignature(db, id)
     const { skip, sig } = listedSkip(deps, run.provider, known?.listedActivity ?? null, known?.sig ?? null)
-    if (skip && !deps.readOnce?.has(id) && !readAnyway(id)) return
+    if (skip && !deps.readOnce?.has(id) && !readAnyway(id) && !(await deps.recordMoved?.(run.provider, run.nativeRef))) return
     let history: ProviderHistory | null
     try {
       history = await deps.readHistory(run.provider, run.nativeRef)
@@ -358,7 +374,14 @@ function continuedElsewhere(db: DatabaseSync, run: Run, history: ProviderHistory
   if (activity === null || activity <= lastEvent) return false
   if (otherHolder) return true
   const ours = { user: new Set<string>(), answers: new Set<string>() }
-  for (const e of listEventsForRun(db, run.id)) if (e.type === 'message') (e.role === 'user' ? ours.user : ours.answers).add(e.text)
+  for (const e of listEventsForRun(db, run.id)) {
+    if (e.type !== 'message') continue
+    if (e.role === 'user') ours.user.add(e.text)
+    else {
+      ours.answers.add(e.text)
+      ours.answers.add(historyAnswer(run.provider, e.text))
+    }
+  }
   // Completed turns after `after` whose answer Orbit never stored, by when they ended.
   const foreign = history.turns.flatMap((t) =>
     answered(t) && t.endedAt !== null && Date.parse(t.endedAt) > lastEvent && !ours.answers.has(t.assistantFinal!) ? [Date.parse(t.endedAt)] : [],
@@ -440,7 +463,7 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
   await inBatches(sessions, stopped, async (s) => {
     if (deps.providers && !deps.providers.has(s.provider)) return
     const { skip, sig } = listedSkip(deps, s.provider, s.listedActivity, s.sig)
-    if (skip) return
+    if (skip && !(await deps.recordMoved?.(s.provider, s.nativeRef))) return
     let history: ProviderHistory | null
     try {
       history = await deps.readHistory(s.provider, s.nativeRef)
@@ -455,12 +478,14 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     // A slow read landing after a newer one shows an older record: nothing in it is news.
     if (activity !== null && s.recordActivityAt !== null && activity < s.recordActivityAt) return
     const lastTurn = watchedLastTurn(history)
+    const turnId = waitingTurnId(s.provider, history)
     const awaitingUser = history.awaitingUser === true
     const jobs = recordJobs(history, s.jobsText)
     const step = stepText(runningStep(history))
     deps.read?.add(s.id)
     if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText) changed = true
-    setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig })
+    if (turnId && s.waitingTurnId && turnId !== s.waitingTurnId) changed = true
+    setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig, waitingTurnId: turnId })
     // A fresh history: its completed turns since Tasks' mark are queued (sessions marked done included).
     queueFor(db, deps, s.id, sessionTarget(s), history)
   })

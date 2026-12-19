@@ -1,4 +1,4 @@
-# Claude Cowork support (TOOL-354)
+# Claude Cowork support
 
 **Status: superseded 2026-12-09. Cowork support is removed from Orbit.** Since Oct 6 2026 new Cowork tasks run in
 Anthropic's cloud and leave nothing on the Mac; the CLI's teleport returns not found for Cowork tasks; the Compliance
@@ -6,7 +6,7 @@ API was ruled out by Chad. Orbit's Claude support is Claude Code (the CLI and th
 sessions). The rest of this spec is kept as history.
 
 Chad, 2026-12-08: many people use Claude Cowork and nothing else, so Orbit supports Cowork users. This reverses
-TOOL-303 for Cowork only; ChatGPT chat and Claude chat stay unsupported. Orbit cannot drive Cowork itself (it runs
+the unsupported-chat rule for Cowork only; ChatGPT chat and Claude chat stay unsupported. Orbit cannot drive Cowork itself (it runs
 inside the Claude app's VM, with no CLI or API). It shows Cowork work, carries it into Claude Code, and makes Claude Code
 easy to get. Cowork-style sessions run exactly like Claude Code sessions: no sandbox.
 

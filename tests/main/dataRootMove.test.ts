@@ -106,12 +106,12 @@ function untouched(newRoot: string[] | null, oldEntries = OLD_ENTRIES): void {
 
 describe('the data root', () => {
   it('defaults to a Data folder in Orbit’s Application Support folder, which Electron fills with its own files', () => {
-    expect(defaultOrbitHome('/Users/chad')).toBe('/Users/chad/Library/Application Support/Orbit/Data')
-    expect(legacyOrbitHome('/Users/chad')).toBe('/Users/chad/Documents/orbit')
+    expect(defaultOrbitHome('/Users/example')).toBe('/Users/example/Library/Application Support/Orbit/Data')
+    expect(legacyOrbitHome('/Users/example')).toBe('/Users/example/Documents/orbit')
   })
 
   it('keeps the approval socket under macOS’s 104-byte limit for a typical home, and a long one', () => {
-    for (const home of ['/Users/chadupton', '/Users/a-rather-long-user-name-here']) {
+    for (const home of ['/Users/example', '/Users/a-rather-long-user-name-here']) {
       process.env['ORBIT_HOME'] = defaultOrbitHome(home)
       const socket = approvalSocketPath()
       expect(socket).toBe(`${home}/Library/Application Support/Orbit/Data/run/approvals.sock`)
@@ -336,10 +336,10 @@ describe('rewriteDbPaths', () => {
     const db = new DatabaseSync(file)
     db.exec('CREATE TABLE events (run_id TEXT, seq INTEGER, type TEXT, payload TEXT, at INTEGER)')
     const insert = db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, 0)')
-    const old = '/Users/chad/Documents/orbit'
-    const next = '/Users/chad/Library/Application Support/Orbit/Data'
+    const old = '/Users/example/Documents/orbit'
+    const next = '/Users/example/Library/Application Support/Orbit/Data'
     insert.run('r', 1, 'user', JSON.stringify({ text: 'see', images: [{ path: `${old}/attachments/a.png` }, { path: `${old}/attachments/b.png` }] }))
-    insert.run('r', 2, 'user', JSON.stringify({ text: 'a sibling that only starts like it', path: '/Users/chad/Documents/orbit-old/x.png' }))
+    insert.run('r', 2, 'user', JSON.stringify({ text: 'a sibling that only starts like it', path: '/Users/example/Documents/orbit-old/x.png' }))
     insert.run('r', 3, 'tool.started', JSON.stringify({ name: 'Bash', summary: `rm -rf ${old}/attachments/tmp`, paths: [`${old}/attachments`] }))
     insert.run('r', 4, 'text', null)
     db.close()
@@ -347,7 +347,7 @@ describe('rewriteDbPaths', () => {
     const reopened = new DatabaseSync(file)
     const rows = reopened.prepare('SELECT seq, payload FROM events ORDER BY seq').all() as { seq: number; payload: string | null }[]
     expect(JSON.parse(rows[0]!.payload!).images).toEqual([{ path: `${next}/attachments/a.png` }, { path: `${next}/attachments/b.png` }])
-    expect(JSON.parse(rows[1]!.payload!).path).toBe('/Users/chad/Documents/orbit-old/x.png')
+    expect(JSON.parse(rows[1]!.payload!).path).toBe('/Users/example/Documents/orbit-old/x.png')
     expect(JSON.parse(rows[2]!.payload!)).toEqual({ name: 'Bash', summary: `rm -rf ${old}/attachments/tmp`, paths: [`${old}/attachments`] })
     expect(rows[3]!.payload).toBeNull()
     // Run again: nothing left to change.
@@ -377,7 +377,7 @@ describe('rewriteDbPaths', () => {
     db.prepare("INSERT INTO external_sessions (id, provider, native_ref, folder, first_message, last_activity_at, created_at) VALUES ('x', 'claude', 'n', ?, 'hi', 0, 0)").run(`${from}/for-you`)
     db.prepare("INSERT INTO todo_inputs (id, provider, native_ref, turn_key, folder, final_text, queued_at) VALUES ('t', 'claude', 'n', 'k', ?, 'done', 0)").run(from)
     // Others: a folder elsewhere, a sibling that only starts like the old root, a name repeating the old root further in.
-    const elsewhere = createRun(db, { instruction: 'b', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '/Users/chad/code/app' })
+    const elsewhere = createRun(db, { instruction: 'b', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '/Users/example/code/app' })
     const sibling = createRun(db, { instruction: 'c', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}-old` })
     const nested = createRun(db, { instruction: 'd', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: `${from}/projects/x${from}` })
     expect(rewriteDbPaths(db, from, to)).toBe(4)
@@ -386,7 +386,7 @@ describe('rewriteDbPaths', () => {
     expect(folder(inRoot.id)).toBe(`${to}/projects/vendor`)
     expect(value("SELECT folder FROM external_sessions WHERE id = 'x'")).toBe(`${to}/for-you`)
     expect(value("SELECT folder FROM todo_inputs WHERE id = 't'")).toBe(to)
-    expect(folder(elsewhere.id)).toBe('/Users/chad/code/app')
+    expect(folder(elsewhere.id)).toBe('/Users/example/code/app')
     expect(folder(sibling.id)).toBe(`${from}-old`)
     expect(folder(nested.id)).toBe(`${to}/projects/x${from}`)
     // Idempotent: a second rewrite finds nothing under the old root.

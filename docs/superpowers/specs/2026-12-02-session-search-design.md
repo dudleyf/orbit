@@ -54,7 +54,7 @@ after 30 days with no way back. Chad wants one easy place to find any card or se
   500 characters, 78 KB of first messages in all.
 - A pasted `/Users/<name>/...` path also matches its `~/...` form; the path as typed still matches.
 
-## Changed since (TOOL-37, 2026-12-03)
+## Changed since (2026-12-03)
 
 Session matching moved to main, the approach not chosen above. Board rows no longer carry `fullFirstMessage`, and
 `src/shared/sessionSearch.ts` is gone:

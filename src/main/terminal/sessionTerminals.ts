@@ -42,6 +42,10 @@ export class SessionTerminals {
 
   constructor(private readonly deps: SessionTerminalsDeps) {}
 
+  get busy(): boolean {
+    return this.starting.busy
+  }
+
   /** The session's terminals now. */
   list(ref: SessionRef): TerminalInfo[] {
     return this.deps.terminals.list(this.keyOf(ref))

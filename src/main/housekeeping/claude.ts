@@ -187,7 +187,7 @@ export class ClaudeHousekeeper implements Housekeeper {
 
   constructor(private deps: ClaudeHousekeeperDeps = {}) {}
 
-  async run<T>(task: HousekeepingTask, input: string): Promise<HousekeepingResult<T>> {
+  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>> {
     const started = Date.now()
     let bin = ''
     let args: string[] = []
@@ -200,7 +200,7 @@ export class ClaudeHousekeeper implements Housekeeper {
         args = claudeArgs(task, servers)
       },
       spawn: (cwd) => (this.deps.spawn ?? defaultSpawn)(bin, args, { cwd }),
-      parse: (child) => collect(task, child, input, servers),
+      parse: (child) => collect(task, child, atSend?.() ?? input, servers),
       cleanup: (cwd) => removeScratchProject(cwd, this.deps.projectsDir),
     }).catch((err: unknown) => {
       this.bin.reset()

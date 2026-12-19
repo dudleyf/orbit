@@ -73,8 +73,7 @@ export async function sessionRecords(
 /**
  * A listed record where it is on disk, with its size and mtime: the path itself when it exists, else the same path
  * compressed (COMPRESSED_SUFFIX) when that exists, else the path as given, with neither. Codex lists a thread by the
- * `.jsonl` path its state keeps even once it compressed the rollout to `.jsonl.zst` (most of the subagent threads on
- * Chad's machine exist only compressed, 2026-12-07).
+ * `.jsonl` path its state keeps even once it compressed the rollout to `.jsonl.zst`.
  */
 export async function recordOnDisk(path: string): Promise<SessionRecords['records'][number]> {
   for (const at of [path, path + COMPRESSED_SUFFIX]) {

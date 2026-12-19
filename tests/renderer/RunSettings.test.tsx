@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { EffortPicker, RunSettings, runAgent, type RunAgent, type RunSettingChanges } from '../../src/renderer/composer/RunSettings'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { setDiscovered, switchableModels } from '../../src/shared/models'
-import { run } from './helpers'
+import { outsideRow, run } from './helpers'
 import { renderWithAgents } from './renderWithAgents'
 import { tooltipOf } from './tooltip'
 
@@ -296,9 +297,36 @@ describe('runAgent', () => {
     await waitFor(() => expect(changes.setFast).toHaveBeenCalledWith('r2', true))
   })
 
-  it('gives no controls for an outside session, nor for none', () => {
+  it('binds all three controls when the fixture continues an outside session', async () => {
+    const bridge = createFixtureBridge({
+      outside: [outsideRow({ id: 'x1', provider: 'codex', opensIn: 'codex' })],
+    })
+    const ref = await bridge.sessions.reply({ type: 'outside', id: 'x1' }, 'Continue here')
+    expect(ref.type).toBe('run')
+    const { run: continued } = await bridge.sessions.thread(ref)
+    expect(continued).toMatchObject({
+      origin: 'external', nativeRef: 'x1', outside: { startedIn: 'codex_app', driven: true },
+    })
+    const agent = runAgent(continued, bridge.runs)
+    expect(agent).toBeDefined()
+    render(<RunSettings agent={agent!} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Sol' }))
+    await act(async () => { fireEvent.click(screen.getByRole('menuitemradio', { name: 'GPT-6.2 Astra' })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Effort: High' }))
+    await act(async () => { fireEvent.click(screen.getByRole('menuitemradio', { name: 'Low' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Fast mode' })) })
+    expect((await bridge.sessions.thread(ref)).run).toMatchObject({
+      origin: 'external', nativeRef: 'x1', model: 'gpt-6.2-astra', effort: 'low', fast: true,
+    })
+
+    const observed = { ...continued!, outside: { ...continued!.outside!, driven: false } }
+    expect(runAgent(observed, bridge.runs)).toBeUndefined()
+  })
+
+  it('gives no controls for an outside run without a session record, nor for none', () => {
     const changes = fakeChanges()
     expect(runAgent(null, changes)).toBeUndefined()
-    expect(runAgent(run({ id: 'x1', provider: 'claude', origin: 'external', model: 'unknown', effort: null }), changes)).toBeUndefined()
+    expect(runAgent(run({ id: 'x1', provider: 'claude', origin: 'external' }), changes)).toBeUndefined()
   })
 })

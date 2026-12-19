@@ -45,6 +45,8 @@ describe('codex tool-less runs', () => {
     const params = server.sent('thread/start')[0]!['params'] as Json
     expect(params['sandbox']).toBe('read-only')
     expect(params['approvalPolicy']).toBe('never')
+    expect(params).not.toHaveProperty('approvalsReviewer')
+    expect(server.sent('turn/start')[0]?.['params']).not.toHaveProperty('approvalsReviewer')
     const config = params['config'] as { features: Json; mcp_servers: Json; web_search: string; notify: unknown[] }
     for (const f of DISABLED_FEATURES) expect(config.features[f]).toBe(false)
     expect(config).toMatchObject({ web_search: 'disabled', notify: [] })
@@ -90,6 +92,31 @@ describe('codex tool-less runs', () => {
     expect(config).toMatchObject({ web_search: 'disabled', notify: [], mcp_servers: { mine: { enabled: false } } })
     for (const f of DISABLED_FEATURES) expect(config.features[f]).toBe(false)
     adapter.dispose()
+  })
+
+  it('refuses both connector approval formats in a tool-less session', async () => {
+    const server = new FakeAppServer(loadFixture('simple'))
+    server.handlers.set('mcpServerStatus/list', () => ({ data: [], nextCursor: null }))
+    server.handlers.set('thread/resume', ({ threadId }) => ({ thread: { id: threadId } }))
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
+    const opened = vi.fn()
+    adapter.onEvent((_runId, e) => { if (e.type === 'request.opened') opened(e) })
+    const threadId = 'locked'
+    await adapter.resume({ ...cfg({ tools: 'none' }), nativeRef: threadId })
+    server.emitLine({ id: 71, method: 'mcpServer/elicitation/request', params: {
+      threadId, mode: 'form', message: 'Update sample?', requestedSchema: { type: 'object', properties: {} },
+      _meta: { codex_approval_kind: 'mcp_tool_call' },
+    } })
+    server.emitLine({ id: 72, method: 'item/tool/requestUserInput', params: {
+      threadId, itemId: 'call-demo', questions: [{ id: 'mcp_tool_call_approval_demo', question: 'Update sample?',
+        options: [{ label: 'Allow' }, { label: 'Cancel' }] }],
+    } })
+    await vi.waitFor(() => {
+      expect(server.responsesTo(71)[0]?.['result']).toEqual({ action: 'decline', content: null, _meta: null })
+      expect(server.responsesTo(72)[0]?.['error']).toMatchObject({ message: 'Approvals are disabled for this Codex session' })
+    })
+    expect(opened).not.toHaveBeenCalled()
+    await adapter.dispose()
   })
 
   // The deadline's clock is faked and moved only once the held call is out: the handshake before it (answered through

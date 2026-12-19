@@ -16,7 +16,6 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 
 **Spec:** `docs/superpowers/specs/2026-12-09-multi-folder-sessions-design.md` (read it first; this plan argues from it).
 
-**Ticket:** TOOL-377. Commit messages start `TOOL-377:` and end with the repo's attribution line.
 
 ## Global Constraints
 
@@ -79,7 +78,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 4: Add the columns and store functions;** a store test creates a run with `extraFolders`, reads it back,
   sets a new list, and reads `[]` from a run made without one. Same for a task group.
 - [ ] **Step 5: Run** the two test files and `pnpm typecheck`. Expected: PASS.
-- [ ] **Step 6: Commit** `TOOL-377: validate and store extra folders`.
+- [ ] **Step 6: Commit** `feat: validate and store extra folders`.
 
 ### Task 2: Sessions plumbing and IPC
 
@@ -109,7 +108,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 3: Implement.** `checkExtraFolders` runs in `send` before the message is accepted and in `launch`.
   `setExtraFolders` validates against the run's main folder, writes, then calls `supervisor.extraFoldersChanged`.
 - [ ] **Step 4: Run** the files and `pnpm typecheck`. Expected: PASS.
-- [ ] **Step 5: Commit** `TOOL-377: carry extra folders from start and reply to the adapters`.
+- [ ] **Step 5: Commit** `feat: carry extra folders from start and reply to the adapters`.
 
 ### Task 3: Claude
 
@@ -132,7 +131,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 2: Run** the three files. Expected: FAIL.
 - [ ] **Step 3: Implement.** `foldersChanged` marks the proc stale through the same path as `settingsStale`.
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `TOOL-377: Claude gets extra folders as --add-dir`.
+- [ ] **Step 5: Commit** `feat: Claude gets extra folders as --add-dir`.
 
 ### Task 4: Codex
 
@@ -157,7 +156,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
   (removal restarts the thread's app-server process and resumes with the new roots) and rerun until both pass. Record
   which path held in a comment beside `foldersChanged`.
 - [ ] **Step 5: Run** unit and `pnpm test:live -- tests/live/codex.live.test.ts`. Expected: PASS.
-- [ ] **Step 6: Commit** `TOOL-377: Codex gets extra folders as runtime workspace roots`.
+- [ ] **Step 6: Commit** `feat: Codex gets extra folders as runtime workspace roots`.
 
 ### Task 5: Gemini (agy) and terminal launches
 
@@ -180,7 +179,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
   the mid-session read fails, `foldersChanged` restarts the agy process so the next send resumes with the new params
   (mirror Claude's stale path); rerun until it passes.
 - [ ] **Step 5: Run** unit and live. Expected: PASS.
-- [ ] **Step 6: Commit** `TOOL-377: Gemini and terminal launches get extra folders`.
+- [ ] **Step 6: Commit** `feat: Gemini and terminal launches get extra folders`.
 
 ### Task 6: `@` across folders
 
@@ -201,7 +200,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `TOOL-377: @ lists files from every folder of the session`.
+- [ ] **Step 5: Commit** `feat: @ lists files from every folder of the session`.
 
 ### Task 7: The composer split, `FolderSet` and the `+` menu (Board and thread)
 
@@ -226,7 +225,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 
 - [ ] **Step 1: Move code without changing behavior:** split `SessionComposer.tsx` into the files above. Run
   `node --run test -- tests/renderer/SessionComposer.test.tsx tests/renderer/ThreadView.test.tsx tests/renderer/attachments.test.tsx`.
-  Expected: PASS unchanged. Commit `TOOL-377: split SessionComposer by mode`.
+  Expected: PASS unchanged. Commit `feat: split SessionComposer by mode`.
 - [ ] **Step 2: Failing tests:** the `+` button opens a menu with "Attach files" and "Add folder"; "Add folder" lists
   recent folders and "Choose folder..."; picking one shows a chip named by `folderName` with the path as its title;
   the chip's remove drops it; on start, `onStart` receives `extraFolders`; in a reply, adding calls
@@ -240,7 +239,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 5: Run** the three files and typecheck. Expected: PASS.
 - [ ] **Step 6: Screenshot** Board and thread with two chips through the fixture preview; compare spacing with the
   existing pickers. Link the images in the report.
-- [ ] **Step 7: Commit** `TOOL-377: add folders from the composer's + menu`.
+- [ ] **Step 7: Commit** `feat: add folders from the composer's + menu`.
 
 ### Task 8: `tell` mode replaces `TellBox`
 
@@ -267,7 +266,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** and typecheck. Expected: PASS.
-- [ ] **Step 5: Commit** `TOOL-377: Tasks uses the shared composer`.
+- [ ] **Step 5: Commit** `feat: Tasks uses the shared composer`.
 
 ### Task 9: `SendDialog` and task-group sends
 
@@ -287,7 +286,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `TOOL-377: task sends start with the group's extra folders`.
+- [ ] **Step 5: Commit** `feat: task sends start with the group's extra folders`.
 
 ### Task 10: "+N" on the card and thread header
 
@@ -297,13 +296,13 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
   title: string }` helper)
 - Test: `tests/renderer/folders.test.ts`, `tests/renderer/Board.test.tsx`, `tests/renderer/ThreadView.test.tsx`
 
-- [ ] **Step 1: Failing tests:** `folderSummary('~/orbit', ['~/section'])` is `{ label: 'orbit +1', title:
-  '~/orbit\n~/section' }`; no extras gives the plain name; the card foot and thread header show the label with the
+- [ ] **Step 1: Failing tests:** `folderSummary('~/orbit', ['~/cypress'])` is `{ label: 'orbit +1', title:
+  '~/orbit\n~/cypress' }`; no extras gives the plain name; the card foot and thread header show the label with the
   title.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS. Screenshot the card and header through the fixture preview.
-- [ ] **Step 5: Commit** `TOOL-377: show extra folders on the card and thread header`.
+- [ ] **Step 5: Commit** `feat: show extra folders on the card and thread header`.
 
 ### Task 11: Claude live check and the whole suite
 
@@ -314,7 +313,7 @@ list and each adapter maps it natively. The renderer's `SessionComposer` stays t
   read it; assert the content. Add a second folder mid-session; ask for a file there; assert.
 - [ ] **Step 2: Run** `pnpm test:live -- tests/live/claude.live.test.ts`. Expected: PASS.
 - [ ] **Step 3: Run** `pnpm typecheck && node --run test`. Expected: all green.
-- [ ] **Step 4: Commit** `TOOL-377: live check for Claude extra folders`.
+- [ ] **Step 4: Commit** `feat: live check for Claude extra folders`.
 
 ## Order
 

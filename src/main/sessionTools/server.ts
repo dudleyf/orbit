@@ -92,7 +92,8 @@ export class SessionToolsServer {
     }
     if (!isRecord(envelope) || envelope['orbit'] !== 1 || typeof envelope['run'] !== 'string' || !isRunId(envelope['run'])) return null
     const run = envelope['run']
-    return answerMcp(run, envelope['message'], this.tools, this.opts.version, signal, this.callsOf(run), envelope['codexChrome'] === true)
+    const chrome = envelope['codexChrome']
+    return answerMcp(run, envelope['message'], this.tools, this.opts.version, signal, this.callsOf(run), typeof chrome === 'boolean' ? chrome : undefined)
   }
 
   /** Run `run`'s calls under way (ToolCalls): the CLI's notifications/cancelled comes on a connection of its own. */

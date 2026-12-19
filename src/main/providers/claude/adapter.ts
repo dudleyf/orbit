@@ -38,7 +38,7 @@ import {
 import type { KeeperLaunch } from '../../keeper/mode'
 import type { KeeperExit, KeptLine } from '../../keeper/protocol'
 import { sleep, waitAtMost } from '../../timeout'
-import { assertNotStopped, CLAUDE_DISPOSE_MARGIN_MS, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
+import { assertNotStopped, CLAUDE_DISPOSE_MARGIN_MS, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
 import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from '../types'
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
 import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory } from './history'
@@ -323,7 +323,7 @@ interface Proc {
 }
 
 /**
- * A child's Remote Control (TOOL-305), which opens its session in the Claude app and claude.ai/code: a control request
+ * A child's Remote Control, which opens its session in the Claude app and claude.ai/code: a control request
  * (remote_control) after its initialize, never a launch argument, so it can change while the child runs.
  */
 interface RemoteBridge {
@@ -578,7 +578,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (this.sessions.get(runId) !== session) throw new Error(`No live Claude session for run ${runId}`)
     if (session.proc) this.markBlind(session, session.proc, skills)
     await this.dropStaleIdle(session)
-    if (!session.proc) await this.respawn(session, skills, signal)
+    if (!session.proc) await this.respawn(session, skills, signal, message.beforeCreate)
     else if (!session.proc.blind) await this.reloadSkills(session, session.proc, skills)
     const proc = session.proc
     if (this.sessions.get(runId) !== session || !proc) throw new Error(`No live Claude session for run ${runId}`)
@@ -586,8 +586,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     assertNotStopped(signal)
     // A child blind to the skills, kept for what holds it, takes the message without them: the run says why (M3, N4).
     const held = session.busy || session.dropping || proc.requests.size > 0 || proc.unstarted > 0
-    if (held && message.beforeWrite) throw new Error('The worker is still busy. Wait for it to finish.')
-    message.beforeWrite?.()
+    if (message.beforeWrite) {
+      if (held) throw new Error('The worker is still busy. Wait for it to finish.')
+      const pendingSettings = waitNotice(session, proc)
+      if (pendingSettings) throw new DeliveryCancelledError(pendingSettings)
+      message.beforeWrite()
+    }
     const wait = !proc.blind ? null : held ? 'turn' : session.jobsPending ? 'jobs' : 'quiet'
     for (const p of byPath) session.sentFiles.add(p)
     this.write(session, line)
@@ -630,8 +634,8 @@ export class ClaudeAdapter implements ProviderAdapter {
    * A child that must be relaunched (launchStale: another speed or effort than its session asks, or blind to the skills
    * folder), while nothing holds it (no turn, open request, message queued in its last turn, or background job), takes
    * the message in a new child: it is stopped now rather than after STALE_GRACE_MS, which is only for a message queued
-   * in its last turn. With a job still running, the message goes to the old child, and a speed or effort change says
-   * the wait (SPEED_WAITS).
+   * in its last turn. With a job still running, the old child stays and reports any pending launch settings. Only
+   * unguarded sends may use the old settings.
    */
   private async dropStaleIdle(session: Session): Promise<void> {
     const proc = session.proc
@@ -658,7 +662,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    * keeper runs and another client holds it, rejects with ProcessAwayError, changing nothing. A run that ends with
    * Orbit never has a keeper.
    */
-  async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
+  async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
     const live = this.sessions.get(cfg.runId)
     // The run's current extra folders, which the live process may not have: a child at another list is stopped once
     // that is safe, as after a speed change (relaunchAt).
@@ -672,25 +676,26 @@ export class ClaudeAdapter implements ProviderAdapter {
     // A Stop meanwhile reads the session's record through it (interrupt).
     this.resuming.set(cfg.runId, cfg)
     try {
-      await this.resumeSession(cfg, signal)
+      await this.resumeSession(cfg, signal, beforeResume)
     } finally {
       if (this.resuming.get(cfg.runId) === cfg) this.resuming.delete(cfg.runId)
     }
   }
 
-  private async resumeSession(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
+  private async resumeSession(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
     await this.takeBackKept(cfg)
     if (this.sessions.get(cfg.runId)?.proc) return
     const existing = this.sessions.get(cfg.runId)
-    if (existing) return this.respawn(existing, undefined, signal)
+    if (existing) return this.respawn(existing, undefined, signal, beforeResume)
     await this.exiting.get(cfg.runId)
     const bin = await this.bin.get()
     const fastGap = await this.fastNeeds(cfg)
     const skills = await this.inject(cfg)
     // Synchronous from here: a concurrent resume that got here first stands.
     const raced = this.sessions.get(cfg.runId)
-    if (raced) return raced.proc ? undefined : this.respawn(raced, skills, signal)
+    if (raced) return raced.proc ? undefined : this.respawn(raced, skills, signal, beforeResume)
     this.assertNoStopSince(cfg.runId, signal)
+    beforeResume?.()
     const session = this.newSession(this.fastSlowed(cfg, fastGap))
     this.spawnProc(session, true, bin, skills)
     this.sessions.set(cfg.runId, session)
@@ -994,7 +999,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    * already). Concurrent callers share the one spawn: whoever finds a child after the awaits uses it. A Stop since the
    * caller's send began (`signal` aborted), or the restricted child of one still running, refuses it (assertNoStopSince).
    */
-  private async respawn(session: Session, skills?: Injected | null, signal?: AbortSignal): Promise<void> {
+  private async respawn(session: Session, skills?: Injected | null, signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
     await this.exiting.get(session.cfg.runId)
     const bin = await this.bin.get()
     let asked = session.cfg
@@ -1004,6 +1009,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     while (session.cfg.fast !== asked.fast || session.cfg.model !== asked.model) fastGap = await this.fastNeeds((asked = session.cfg))
     if (session.proc || this.sessions.get(session.cfg.runId) !== session) return
     this.assertNoStopSince(session.cfg.runId, signal)
+    beforeResume?.()
     session.cfg = this.fastSlowed(session.cfg, fastGap)
     this.spawnProc(session, true, bin, skills)
   }

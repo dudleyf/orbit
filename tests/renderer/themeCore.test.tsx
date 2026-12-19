@@ -5,7 +5,8 @@ import { registerLevels } from '../../src/renderer/theme/levels'
 import { TEXT_THEMES } from '../../src/renderer/theme/text'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { activeTheme, applyAppearance, applyVars, registerFileThemes, registerLevel, registerThemes, themesFor, unregisterLevel, useTheme } from '../../src/renderer/theme/core'
-import { useAppliedThemes } from '../../src/renderer/theme/core/appearance'
+import * as themeCore from '../../src/renderer/theme/core'
+import { loadThemes, useAppliedThemes } from '../../src/renderer/theme/core/appearance'
 import type { ThemeDef, ThemeFiles, ThemeLevel } from '../../src/shared/themes'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 
@@ -235,6 +236,23 @@ describe('Appearance section', () => {
       await waitFor(() => expect(sent).toHaveLength(2))
     } finally {
       document.body.style.backgroundColor = ''
+    }
+  })
+
+  it('reports resolved file colors to the phone even when the card border is transparent', async () => {
+    const def: ThemeDef = { id: 'clear', label: 'Clear', level: 'color', kind: 'light', data: { '--border-cards': 'transparent' } }
+    const h = harness({ settings: { appearance: '{"color":"clear"}' }, files: { themes: [{ file: 'clear.json', def }], errors: [] } })
+    // jsdom does not compute inherited CSS tokens or paint a canvas.
+    const style = getComputedStyle(document.body)
+    vi.spyOn(style, 'getPropertyValue').mockImplementation(key => key === '--border-cards' ? 'transparent' : '#fefefe')
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue(style)
+    vi.spyOn(themeCore, 'colorBytes').mockImplementation(value => value === 'transparent' ? null : [254, 254, 254, 255])
+    vi.stubGlobal('CSS', { supports: (_: string, value: string) => value === 'transparent' })
+    try {
+      await loadThemes(h.bridge)
+      expect(h.grounds[0]).toMatchObject({ kind: 'light', customTheme: { id: 'clear', colors: { border: 0, canvas: 0xfefefeff } } })
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 

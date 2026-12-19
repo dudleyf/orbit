@@ -80,7 +80,7 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     sendChoice: startingChoice('claude'),
     readPermission: vi.fn(async () => 'auto' as const),
     readFolder: vi.fn(async () => null),
-    folders: vi.fn(async () => ['/Users/chad/github/orbit']),
+    folders: vi.fn(async () => ['/Users/example/github/orbit']),
     chooseFolder: vi.fn(async () => null),
     runTitle: vi.fn(() => null),
     onOpenRun: vi.fn(),
@@ -95,7 +95,7 @@ const regions = () => screen.getAllByRole('region').map((r) => r.getAttribute('a
 const tasksPage = () => screen.getByRole('heading', { name: 'Tasks' }).closest<HTMLElement>('[tabindex="-1"]')!
 const section = (name: string) => within(screen.getByRole('region', { name }))
 
-const dueToday = todo({ id: 'due', text: 'Follow up with Elvex', dueOn: '2026-11-30' })
+const dueToday = todo({ id: 'due', text: 'Follow up with Northwind', dueOn: '2026-11-30' })
 const openOne = todo({ id: 'open', text: 'Separate PR for the retry logic' })
 const doneOne = todo({ id: 'done', text: 'Send the board deck', state: 'done', closedAt: '2026-11-29T18:00:00.000Z', closedBy: 'chad' })
 const pending: TodoSuggestion = {
@@ -110,7 +110,7 @@ describe('ForYou', () => {
   it('sections in order: Due, Open, Suggested only when it has items, Done this week collapsed', () => {
     const { rerender } = render(<ForYou {...props({ todos: [dueToday, openOne, doneOne] })} />)
     expect(regions()).toEqual(['Due', 'Open', 'Done this week'])
-    expect(section('Due').getByText('Follow up with Elvex')).toBeInTheDocument()
+    expect(section('Due').getByText('Follow up with Northwind')).toBeInTheDocument()
     expect(section('Open').getByText('Separate PR for the retry logic')).toBeInTheDocument()
     // Done this week starts collapsed: its rows are hidden until it is opened.
     const toggle = section('Done this week').getByRole('button', { name: /Done this week/ })
@@ -174,9 +174,9 @@ describe('ForYou', () => {
     const p = props()
     render(<ForYou {...p} />)
     const input = screen.getByRole('textbox', { name: 'New todo' })
-    fireEvent.change(input, { target: { value: '  Follow up with Elvex ' } })
+    fireEvent.change(input, { target: { value: '  Follow up with Northwind ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Follow up with Elvex', dueOn: null })
+    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Follow up with Northwind', dueOn: null })
     await waitFor(() => expect(input).toHaveValue(''))
   })
 
@@ -185,9 +185,9 @@ describe('ForYou', () => {
     render(<ForYou {...p} />)
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-12-03' } })
     const input = screen.getByRole('textbox', { name: 'New todo' })
-    fireEvent.change(input, { target: { value: 'Check the Vale dashboard on iOS' } })
+    fireEvent.change(input, { target: { value: 'Check the Harbor dashboard on iOS' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Check the Vale dashboard on iOS', dueOn: '2026-12-03' })
+    expect(p.onCreate).toHaveBeenCalledWith({ text: 'Check the Harbor dashboard on iOS', dueOn: '2026-12-03' })
     // Saved: the date resets for the next one.
     await waitFor(() => expect(input).toHaveValue(''))
     expect(screen.getByLabelText('Due date')).toHaveValue('')
@@ -256,14 +256,14 @@ describe('ForYou', () => {
   it('a session row shows its host mark and title and opens it', () => {
     const fromSession = todo({
       id: 's',
-      text: 'Check the Vale dashboard on iOS',
+      text: 'Check the Harbor dashboard on iOS',
       origin: 'session',
-      source: { provider: 'claude', nativeRef: 'abc', title: 'Vale development', runId: null, opens: true },
+      source: { provider: 'claude', nativeRef: 'abc', title: 'Harbor development', runId: null, opens: true },
     })
     const p = props({ todos: [fromSession] })
     render(<ForYou {...p} />)
-    const row = within(screen.getByRole('listitem', { name: 'Check the Vale dashboard on iOS' }))
-    const open = row.getByRole('button', { name: 'Open Vale development' })
+    const row = within(screen.getByRole('listitem', { name: 'Check the Harbor dashboard on iOS' }))
+    const open = row.getByRole('button', { name: 'Open Harbor development' })
     expect(open.querySelector('svg')).not.toBeNull()
     expect(row.getByText('Anthropic')).toBeInTheDocument()
     fireEvent.click(open)
@@ -385,9 +385,9 @@ describe('ForYou', () => {
     expect(p.onUpdate).toHaveBeenCalledWith('open', { dueOn: '2026-12-03' })
 
     // A date shows as its label and changes from there; clearing it removes the date.
-    const due = screen.getByRole('button', { name: 'Change the due date of Follow up with Elvex' })
+    const due = screen.getByRole('button', { name: 'Change the due date of Follow up with Northwind' })
     expect(due).toHaveTextContent('Today')
-    fireEvent.change(screen.getByLabelText('Due date for Follow up with Elvex'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Due date for Follow up with Northwind'), { target: { value: '' } })
     expect(p.onUpdate).toHaveBeenCalledWith('due', { dueOn: null })
 
     // Its tooltip says what a click does.
@@ -583,12 +583,12 @@ describe('ForYou', () => {
     await remove('Separate PR for the retry logic')
     expect(screen.getByRole('status')).toHaveTextContent('Deleted "Separate PR for the retry logic".')
     act(() => vi.advanceTimersByTime(5000))
-    await remove('Follow up with Elvex')
+    await remove('Follow up with Northwind')
     expect(screen.getAllByRole('status')).toHaveLength(1)
-    expect(screen.getByRole('status')).toHaveTextContent('Deleted "Follow up with Elvex".')
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted "Follow up with Northwind".')
     // The replacement gets its own 8 seconds.
     act(() => vi.advanceTimersByTime(7999))
-    expect(screen.getByRole('status')).toHaveTextContent('Deleted "Follow up with Elvex".')
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted "Follow up with Northwind".')
     act(() => vi.advanceTimersByTime(1))
     expect(screen.queryByText(/Deleted "/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
@@ -606,9 +606,9 @@ describe('ForYou', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Dismiss' }))
     const open = within(screen.getByRole('listitem', { name: 'Separate PR for the retry logic' }))
     expect(await open.findByRole('alert')).toHaveTextContent('Dismiss failed')
-    fireEvent.click(screen.getByRole('button', { name: 'More actions for Follow up with Elvex' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Follow up with Northwind' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
-    const due = within(screen.getByRole('listitem', { name: 'Follow up with Elvex' }))
+    const due = within(screen.getByRole('listitem', { name: 'Follow up with Northwind' }))
     expect(await due.findByRole('alert')).toHaveTextContent('Delete failed')
     expect(screen.queryByText(/Deleted "/)).not.toBeInTheDocument()
   })
@@ -620,7 +620,7 @@ describe('ForYou', () => {
     let second!: (v: { reply: string | null }) => void
     const onTell = vi
       .fn<ForYouProps['onTell']>()
-      .mockResolvedValueOnce({ reply: 'Added a follow-up for the Elvex call.' })
+      .mockResolvedValueOnce({ reply: 'Added a follow-up for the Northwind call.' })
       .mockImplementationOnce(() => new Promise((r) => (second = r)))
     render(<ForYou {...props({ todos: [openOne, doneOne], onTell })} />)
     // No one-line box of its own any more.
@@ -631,10 +631,10 @@ describe('ForYou', () => {
     const sections = screen.getAllByRole('region')
     expect(sections.at(-1)!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    fireEvent.change(box, { target: { value: 'remind me to call Elvex Thursday' } })
+    fireEvent.change(box, { target: { value: 'remind me to call Northwind Thursday' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(onTell).toHaveBeenCalledWith('remind me to call Elvex Thursday', [])
-    const reply = await screen.findByText('Added a follow-up for the Elvex call.')
+    expect(onTell).toHaveBeenCalledWith('remind me to call Northwind Thursday', [])
+    const reply = await screen.findByText('Added a follow-up for the Northwind call.')
     await waitFor(() => expect(box).toHaveValue(''))
     expect(reply.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
@@ -642,7 +642,7 @@ describe('ForYou', () => {
     fireEvent.change(box, { target: { value: 'never mind' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(onTell).toHaveBeenLastCalledWith('never mind', [])
-    expect(screen.queryByText('Added a follow-up for the Elvex call.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Added a follow-up for the Northwind call.')).not.toBeInTheDocument()
     expect(await screen.findByText('Tasks is reading it')).toBeInTheDocument()
     await act(async () => second({ reply: 'Removed it.' }))
     expect(screen.getByText('Removed it.')).toBeInTheDocument()
@@ -653,7 +653,7 @@ describe('ForYou', () => {
     const onTell = vi.fn<ForYouProps['onTell']>().mockResolvedValueOnce({ reply: null })
     render(<ForYou {...props({ onTell })} />)
     const box = tellBox()
-    fireEvent.change(box, { target: { value: 'move the Elvex call to Friday' } })
+    fireEvent.change(box, { target: { value: 'move the Northwind call to Friday' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('status')).toHaveTextContent('Sent.')
     await waitFor(() => expect(box).toHaveValue(''))
@@ -666,29 +666,29 @@ describe('ForYou', () => {
     fireEvent.change(box, { target: { value: '   ' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(onTell).not.toHaveBeenCalled()
-    fireEvent.change(box, { target: { value: 'close the Elvex one' } })
+    fireEvent.change(box, { target: { value: 'close the Northwind one' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('alert')).toHaveTextContent('Tasks is off')
     // A failed message stays in the box, so it can be sent again.
-    expect(box).toHaveValue('close the Elvex one')
+    expect(box).toHaveValue('close the Northwind one')
   })
 
   it("Tell Tasks' folder chips are the Tasks default extra folders: read once, and saved as they change", async () => {
-    const extraFolderDefaults = vi.fn(async () => ['/Users/chad/github/site'])
+    const extraFolderDefaults = vi.fn(async () => ['/Users/example/github/site'])
     // Main keeps the folder as its real path.
-    const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders.map((f) => (f === '/Users/chad/github/orbit' ? '/Volumes/chad/orbit' : f)))
+    const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders.map((f) => (f === '/Users/example/github/orbit' ? '/Volumes/user/orbit' : f)))
     render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
     const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
     const chips = () => within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem')
-    await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/site']))
+    await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/example/github/site']))
     expect(extraFolderDefaults).toHaveBeenCalledTimes(1)
     fireEvent.click(tell.getByRole('button', { name: 'Add (Tell Tasks)' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'orbit' }))
-    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/chad/github/site', '/Users/chad/github/orbit']))
-    await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/site', '/Volumes/chad/orbit']))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/example/github/site', '/Users/example/github/orbit']))
+    await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/example/github/site', '/Volumes/user/orbit']))
     fireEvent.click(tell.getByRole('button', { name: 'Remove folder site' }))
-    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenLastCalledWith(['/Volumes/chad/orbit']))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenLastCalledWith(['/Volumes/user/orbit']))
     await waitFor(() => expect(chips()).toHaveLength(1))
   })
 
@@ -705,26 +705,26 @@ describe('ForYou', () => {
     expect(addFolderRow()).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     expect(screen.queryByRole('menu', { name: 'Add folder' })).not.toBeInTheDocument()
-    await act(async () => read.resolve(['/Users/chad/github/site']))
+    await act(async () => read.resolve(['/Users/example/github/site']))
     expect(screen.getByRole('menuitem', { name: 'Add folder' })).not.toHaveAttribute('aria-disabled')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'orbit' }))
     // The saved one is kept: the list saved is the read one plus the new one.
-    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/chad/github/site', '/Users/chad/github/orbit']))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/example/github/site', '/Users/example/github/orbit']))
   })
 
   it('Tell Tasks says so when the Tasks default extra folders cannot be read, and Retry reads them again', async () => {
     const extraFolderDefaults = vi
       .fn<() => Promise<string[]>>()
       .mockRejectedValueOnce(new Error('The saved Tasks extra folders could not be read'))
-      .mockResolvedValueOnce(['/Users/chad/github/site'])
+      .mockResolvedValueOnce(['/Users/example/github/site'])
     const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
     render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
     const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
     const alert = await tell.findByRole('alert')
     expect(alert).toHaveTextContent('Could not read the default extra folders: The saved Tasks extra folders could not be read')
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem').map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/site']))
+    await waitFor(() => expect(within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem').map((c) => c.getAttribute('title'))).toEqual(['/Users/example/github/site']))
     expect(tell.queryByRole('alert')).not.toBeInTheDocument()
     expect(extraFolderDefaults).toHaveBeenCalledTimes(2)
     expect(onSetExtraFolderDefaults).not.toHaveBeenCalled()
@@ -743,10 +743,10 @@ describe('ForYou', () => {
     expect(addFolderRow()).not.toHaveAttribute('aria-disabled')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'orbit' }))
-    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/chad/github/orbit']))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/example/github/orbit']))
     expect(onSetExtraFolderDefaults).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(tell.queryByRole('alert')).not.toBeInTheDocument())
-    expect(within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem').map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/orbit'])
+    expect(within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem').map((c) => c.getAttribute('title'))).toEqual(['/Users/example/github/orbit'])
     expect(extraFolderDefaults).toHaveBeenCalledTimes(1)
   })
 
@@ -771,7 +771,7 @@ describe('ForYou task groups', () => {
     createdBy: 'for_you',
     source: { provider: 'claude', nativeRef: 'n1', title: 'Watcher work', runId: null, opens: true },
   })
-  const manual = todo({ id: 'm1', text: 'Ask Jack about the queue' })
+  const manual = todo({ id: 'm1', text: 'Ask Morgan about the queue' })
   const cards = () => within(screen.getByRole('list', { name: 'Task groups' }))
   const card = (name: string) => within(cards().getByRole('listitem', { name }))
 
@@ -783,13 +783,13 @@ describe('ForYou task groups', () => {
   })
 
   it('an Auto task with a current screen shows its verdict, the reason on hover; a Manual one never does', () => {
-    const screened = { ...auto, screen: { id: 's1', verdict: 'not_needed' as const, reason: 'Fixed in TOOL-66.', rewrite: null, at: '2026-11-30T10:00:00.000Z' } }
+    const screened = { ...auto, screen: { id: 's1', verdict: 'not_needed' as const, reason: 'Fixed in DEMO-4066.', rewrite: null, at: '2026-11-30T10:00:00.000Z' } }
     // A Manual task carrying a screen (it was Auto when screened) shows none.
     const manualScreened = { ...manual, screen: { ...screened.screen, verdict: 'ready' as const } }
     render(<ForYou {...props({ todos: [screened, manualScreened] })} />)
-    const verdict = within(screen.getByRole('listitem', { name: auto.text })).getByRole('note', { name: 'Not needed: Fixed in TOOL-66.' })
+    const verdict = within(screen.getByRole('listitem', { name: auto.text })).getByRole('note', { name: 'Not needed: Fixed in DEMO-4066.' })
     expect(verdict).toHaveTextContent('Not needed')
-    expect(tooltipOf(verdict)).toBe('Fixed in TOOL-66.')
+    expect(tooltipOf(verdict)).toBe('Fixed in DEMO-4066.')
     expect(within(screen.getByRole('listitem', { name: manual.text })).queryByText('Ready')).toBeNull()
   })
 

@@ -6,7 +6,7 @@ describe('toolView', () => {
   it("names Claude's tools as Claude Code shows them, and MCP tools by server and tool", () => {
     expect(toolView('claude', { name: 'Grep', summary: 'TODO' })).toEqual({ kind: 'search', label: 'Search', target: 'TODO' })
     expect(toolView('claude', { name: 'MultiEdit', summary: 'a.ts' })).toEqual({ kind: 'edit', label: 'Edit', target: 'a.ts', file: true })
-    expect(toolView('claude', { name: 'mcp__linear__save_issue', summary: 'INT-1' })).toEqual({ kind: 'other', label: 'linear: save_issue', target: 'INT-1' })
+    expect(toolView('claude', { name: 'mcp__linear__save_issue', summary: 'SAMPLE-5001' })).toEqual({ kind: 'other', label: 'linear: save_issue', target: 'SAMPLE-5001' })
     expect(toolView('claude', { name: 'Skill', summary: 'simplify' })).toEqual({ kind: 'other', label: 'Skill', target: 'simplify' })
   })
 

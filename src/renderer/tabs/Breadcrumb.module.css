@@ -1,0 +1,38 @@
+/* Give the whole remaining row to the path. */
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-tertiary);
+}
+
+.separator {
+  flex: none;
+}
+
+/* Doubled up: the design system's own button class holds flex-shrink at 0, whichever stylesheet loads last. */
+.crumbs .link,
+.current {
+  min-width: 0;
+  flex-shrink: 1;
+  text-transform: none;
+}
+
+/* The button wraps its label in a span: that is what is cut short. */
+.link > span,
+.current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.current {
+  display: block;
+}
+
+.crumbs .link:first-child {
+  flex-shrink: 0;
+  max-width: 30%;
+}

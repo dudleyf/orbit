@@ -72,6 +72,10 @@ export class DeviceSpeech {
 
   constructor(private readonly deps: SpeechDeps) {}
 
+  get busy(): boolean {
+    return this.utterances.size > 0
+  }
+
   async start(): Promise<string> {
     if (!(this.deps.exists ?? existsSync)(this.deps.binary)) throw new Error(NOT_BUILT)
     const id = randomUUID()

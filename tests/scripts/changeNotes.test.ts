@@ -31,7 +31,7 @@ describe('the note for a public commit', () => {
 
   it("is its rewrite when release-note-rewrites.json names its SHA, before every other rule, and left out for null", () => {
     const rewrites = { [SHA]: '  You can widen a thread\nto fill the window. ', [OTHER]: null }
-    expect(noteFor(shipped('Wide mode: a button beside Terminal (TOOL-9)', ['docs/a.md']), rewrites)).toBe('You can widen a thread to fill the window.')
+    expect(noteFor(shipped('Wide mode: a button beside Terminal (DEMO-9)', ['docs/a.md']), rewrites)).toBe('You can widen a thread to fill the window.')
     expect(noteFor(shipped('Wide mode', ['src/a.ts'], OTHER), rewrites)).toBeNull()
     // A rewrite overrides the internal trailer too: the rewrite is the later word.
     expect(noteFor(shipped(`Wide mode\n\n${INTERNAL_TRAILER}`), rewrites)).toBe('You can widen a thread to fill the window.')

@@ -92,7 +92,9 @@ describe('reconcileRun', () => {
 
   it('a matching turn that was interrupted or failed is interrupted', () => {
     for (const status of ['interrupted', 'failed'] as const) {
-      expect(reconcileRun(stored(), history([turn({ status, assistantFinal: null })]))).toEqual({ kind: 'interrupted' })
+      expect(reconcileRun(stored(), history([turn({ status, assistantFinal: null })]))).toEqual(
+        status === 'failed' ? { kind: 'interrupted', failed: true } : { kind: 'interrupted' },
+      )
     }
   })
 

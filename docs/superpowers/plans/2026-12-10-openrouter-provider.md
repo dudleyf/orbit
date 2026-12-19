@@ -1,9 +1,9 @@
-# OpenRouter provider (TOOL-410)
+# OpenRouter provider
 
 ## Intent
 
 Chad wants OpenRouter's two router models, Auto (`openrouter/auto`) and Auto Code (`openrouter/auto-code`), pickable
-for any session the way Sol or Opus are, set up from Settings > Providers. TOOL-372 assessed it; the 2026-12-09 bakeoff
+for any session the way Sol or Opus are, set up from Settings > Providers. The 2026-12-09 bakeoff
 ran Auto Code through Codex for real. This makes that path a product feature.
 
 ## Decisions (Chad, 2026-12-10)

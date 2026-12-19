@@ -10,8 +10,8 @@ import { SettingRow } from './SettingRow'
 import { useAgents } from './state/useAgents'
 import { saveFailed } from './state/useSettingsChoice'
 
-/** Settings rows' dropdowns: outlined, extra small (DropdownSelect's there). */
-export const SETTINGS_LOOK: DropdownLook = { hierarchy: 'secondary', size: 'xs' }
+/** Settings rows' dropdowns: outlined and the same height as the fields. */
+export const SETTINGS_LOOK: DropdownLook = { hierarchy: 'secondary', size: 'sm' }
 
 /**
  * The Default model row: the model, effort and speed new sessions start on, picked with the prompt box's own Model and

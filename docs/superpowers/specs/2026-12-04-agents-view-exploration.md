@@ -1,4 +1,4 @@
-# Agents view: exploration (TOOL-68)
+# Agents view: exploration
 
 Chad's ask (2026-12-04): explore showing every agentic process (agents, managed agents, scheduled tasks and the like)
 across all providers in one unified tab, with the same kind of support sessions and threads already get. The aim is to
@@ -76,7 +76,7 @@ Scheduled
 In the cloud
   [Codex]  Fix flaky retry test   Running 12m     orbit env                                       Open
 Running now
-  [Claude] Gate review workflow   3 of 5 agents   in "TOOL-66 perf pass"                          Go to session
+  [Claude] Gate review workflow   3 of 5 agents   in "Import performance review"                          Go to session
   [Codex]  2 sub-agents           exploring       in "Release notes"                              Go to session
 ```
 

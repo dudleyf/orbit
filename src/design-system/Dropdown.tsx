@@ -30,7 +30,7 @@ export const Dropdown = forwardRef<HTMLButtonElement, DropdownProps>(function Dr
   return (
     <button ref={ref} type={type} className={cx(styles.control, dropdownStyles.dropdown, className)} data-hierarchy={hierarchy} data-size={size} {...props}>
       {icon != null && <Icon icon={icon} size={size} className={styles.glyph} />}
-      <span className={cx(dropdownStyles.label, truncate && dropdownStyles.truncate)}>{label}</span>
+      <span className={truncate ? dropdownStyles.truncate : undefined}>{label}</span>
       <Icon icon={<ChevronDown />} size={size} className={styles.glyph} />
     </button>
   )

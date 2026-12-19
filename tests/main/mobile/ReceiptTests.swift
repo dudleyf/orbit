@@ -1,7 +1,17 @@
-import Foundation
+import AppKit
+import SwiftUI
 
 @main struct ReceiptTests {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
+        for action in ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"] {
+            precondition(Request(action: action).needsAIConsent)
+        }
+        for action in ["read", "receipt", "stop", "deny", "denyRequest", "work", "workReceipt", "workTaskAdd"] {
+            precondition(!Request(action: action).needsAIConsent)
+        }
+
+        try checkThemes()
+        try checkHomeCardPalettes()
         let session = Session()
         let page = ResultPage(status: "ok", session: "session", title: "Test", folder: "/tmp",
                               messages: [], roles: [], attachments: true)
@@ -39,7 +49,192 @@ import Foundation
         precondition(session.composer === draft)
         try checkStartDraft(file)
         try checkHomeStacks()
-        print("Mobile receipt, start draft and Home grouping checks passed")
+        try await checkHomeLoading()
+        try await checkPins()
+        print("Mobile theme, receipt, start draft, Home grouping, incremental loading and pin checks passed")
+    }
+
+    @MainActor private static func checkPins() async throws {
+        let json = #"""
+            {"status":"ok","projects":[],"models":[],"permissions":"Auto","revision":"models","pinnedOnly":true,
+             "cards":[{"session":"child","title":"Child","folder":"Orbit","section":"Working","detail":"",
+                       "parent":"parent","parentTitle":"Parent","pinned":true,
+                       "pin":{"generation":"pin-revision","pinned":true}}]}
+            """#
+        var result = try JSONDecoder().decode(ResultPage.self, from: Data(json.utf8))
+        let filtered = try HomePage(result)
+        let card = filtered.cards[0]
+        let request = card.pin!.request(session: card.session)
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as! [String: Any]
+        precondition(Set(fields.keys) == ["action", "session", "pinned", "generation"])
+        precondition(fields["action"] as? String == "pin" && fields["pinned"] as? Bool == false)
+        precondition(fields["generation"] as? String == "pin-revision")
+        precondition(filtered.pinnedOnly && filtered.stacks().count == 1 && filtered.stacks()[0].primary == nil)
+        precondition(filtered.stacks()[0].children.map(\.id) == [card.id])
+
+        let device = Device()
+        device.applyHome(filtered)
+        let draft = device.startDraft!
+        draft.message.text = "Keep my draft"
+
+        // A legacy Home response has no filter capability or write affordance.
+        result.pinnedOnly = nil
+        result.cards?[0].pin = nil
+        let legacyCard = result.cards![0]
+        result.cards?.append(legacyCard)
+        let legacy = try HomePage(result)
+        device.applyHome(legacy)
+        precondition(legacy.pinFilter == nil && legacy.cards.count == 1 && legacy.cards[0].pin == nil)
+        precondition(device.startDraft === draft && draft.message.text == "Keep my draft")
+        await device.setPin(card)
+        precondition(device.home == legacy && device.startDraft === draft, "An offline tap must leave Home and drafts alone")
+    }
+
+    @MainActor private static func checkThemes() throws {
+        let device = Device()
+        func resolved(_ choice: String = "") -> MobileTheme {
+            .resolve(override: choice, mac: device.session.macTheme)
+        }
+        let choices = MobileTheme.builtIns
+        precondition(choices.count == 16 && Set(choices.map(\.id)).count == choices.count)
+        precondition(choices.allSatisfy { !$0.id.isEmpty && $0.label?.isEmpty == false },
+                     "Only Follow Mac uses the empty selection, and every built-in theme needs a display label")
+        precondition(resolved().id == "default", "Follow Mac must work before pairing")
+        for theme in choices { precondition(resolved(theme.id) == theme) }
+
+        let home = ResultPage(status: "ok", cards: [], projects: [], models: [], permissions: "Auto",
+                              revision: "1", theme: MobileTheme(id: "light"))
+        device.applyHome(try HomePage(home))
+        precondition(resolved().scheme == .light && resolved().colors?["canvas"] == 0xffffffff)
+        for theme in choices { precondition(resolved(theme.id) == theme) }
+        let page = ResultPage(status: "ok", session: "one", title: "Test", folder: "/tmp",
+                              messages: [], roles: [], theme: MobileTheme(id: "nord"))
+        try device.session.apply(page, mode: .home, requestedSession: "one")
+        precondition(resolved("light").id == "light" && resolved().id == "nord")
+        precondition(resolved("removed") == resolved())
+        let custom = MobileTheme(id: "file", light: false, colors: MobileTheme.builtIns[0].colors)
+        device.session.macTheme = custom
+        precondition(resolved() == custom)
+        device.session.macTheme = MobileTheme(id: "unknown")
+        precondition(resolved().id == "default")
+        let legacy = try JSONDecoder().decode(ResultPage.self, from: Data(#"{"status":"ok"}"#.utf8))
+        try device.session.apply(legacy, mode: .pilot)
+        precondition(resolved().colors?["canvas"] == 0x181818ff && resolved().colors?["accent"] == 0x339cffff)
+        precondition(resolved("light").scheme == .light, "Test pairings can still use the iPhone’s theme preference")
+    }
+
+    @MainActor private static func checkHomeCardPalettes() throws {
+        func family(in section: String, pin: HomePin? = nil) throws -> HomeStack {
+            let parent = HomeCard(session: "family", title: "Pinned parent", folder: "Orbit", section: section,
+                                  detail: "", pinned: true, group: nil, parent: nil, parentTitle: nil,
+                                  sideSession: nil, differentFolder: nil, pin: pin)
+            let children = (1...24).map {
+                HomeCard(session: "child-\($0)", title: "Side session \($0)", folder: "Orbit", section: "Recent · Idle",
+                         detail: "", pinned: true, group: nil, parent: parent.session, parentTitle: parent.title,
+                         sideSession: true, differentFolder: nil)
+            }
+            let page = try HomePage(ResultPage(status: "ok", cards: [parent] + children, projects: [], models: [],
+                                               permissions: "Auto", revision: "1"))
+            return page.stacks()[0]
+        }
+
+        let working = try family(in: "Working")
+        let idle = try family(in: "Recent · Idle")
+        precondition(idle.id == working.id && idle.section != working.section && idle.children.count == 24)
+
+        func content(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool) -> some View {
+            let wrongTheme = MobileTheme.resolve(override: theme.scheme == .light ? "default" : "light", mac: nil)
+            return HomeFamilyCard(stack: stack, theme: theme, expanded: expanded, showToggle: true,
+                                  openDisabled: false, draftStatus: { _ in nil },
+                                  open: { _ in }, toggle: {}, setPin: { _ in })
+                .frame(width: 340)
+                .environment(\.orbitTheme, wrongTheme)
+                .environment(\.colorScheme, wrongTheme.scheme)
+                .foregroundStyle(Color(red: 1, green: 0, blue: 1))
+        }
+        let dark = MobileTheme.resolve(override: "", mac: MobileTheme(id: "default"))
+        let light = MobileTheme.resolve(override: "light", mac: dark)
+        let renderer = ImageRenderer(content: content(working, dark, expanded: false))
+        renderer.scale = 2
+        func render(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool = false) -> NSBitmapImageRep {
+            renderer.content = content(stack, theme, expanded: expanded)
+            guard let image = renderer.cgImage, image.bitsPerComponent == 8 else {
+                preconditionFailure("Could not render the Home family as 8-bit RGB")
+            }
+            return NSBitmapImageRep(cgImage: image)
+        }
+
+        func pixel(_ image: NSBitmapImageRep, _ x: Int, _ y: Int) -> (red: Int, green: Int, blue: Int) {
+            var channels = [Int](repeating: 0, count: image.samplesPerPixel)
+            image.getPixel(&channels, atX: x, y: y)
+            let red = image.bitmapFormat.contains(.alphaFirst) ? 1 : 0
+            return (channels[red], channels[red + 1], channels[red + 2])
+        }
+
+        let darkWorkingHeader = pixel(render(working, dark), 440, 30)
+        precondition(darkWorkingHeader.blue > darkWorkingHeader.green + 8,
+                     "Working in the Mac's dark theme should have a blue header")
+        let lightWorking = render(working, light)
+        let moved = render(idle, light)
+        let withPin = try family(in: "Working", pin: HomePin(generation: "pin", pinned: true, group: nil))
+        let withPinImage = render(withPin, light)
+        precondition(pixel(withPinImage, 660, 34) == pixel(withPinImage, 440, 34),
+                     "The working tint reaches behind the pin target")
+        let workingHeader = pixel(lightWorking, 440, 30)
+        let idleHeader = pixel(moved, 440, 30)
+        precondition(workingHeader.blue > workingHeader.green + 10 && workingHeader.red > 210,
+                     "Working in the light theme should have a light blue header")
+        precondition(idleHeader.green > idleHeader.red + 10 && idleHeader.green > idleHeader.blue + 7 && idleHeader.red > 210,
+                     "Moving to Idle in the same light theme should give the card a light green header")
+        precondition(pixel(lightWorking, 440, lightWorking.pixelsHigh - 40) == (255, 255, 255) &&
+                     pixel(moved, 440, moved.pixelsHigh - 40) == (255, 255, 255),
+                     "The card surface should stay white across a light-theme lane change")
+
+        // Both renders keep the same theme ID, light appearance and collapsed state.
+        var file = MobileTheme(id: "file", light: true, colors: light.colors)
+        file.colors?["surface"] = 0xffe4c0ff
+        let beforeEdit = render(idle, .resolve(override: "", mac: file))
+        file.colors?["surface"] = 0xf4ffe4ff
+        file.colors?["primary"] = 0x500080ff
+        file.colors?["secondary"] = 0x007040ff
+        let editedTheme = MobileTheme.resolve(override: "", mac: file)
+        let afterEdit = render(idle, editedTheme)
+        let fileHeader = pixel(afterEdit, 440, 30)
+        precondition(beforeEdit.pixelsHigh == afterEdit.pixelsHigh &&
+                     pixel(beforeEdit, 440, 30) == (255, 228, 192) &&
+                     pixel(beforeEdit, 440, beforeEdit.pixelsHigh - 40) == (255, 228, 192) &&
+                     fileHeader == (244, 255, 228) && fileHeader == pixel(afterEdit, 440, afterEdit.pixelsHigh - 40),
+                     "Editing a file theme updates both surfaces of the collapsed card without a lane tint")
+
+        func contains(_ image: NSBitmapImageRep, _ rgb: (Int, Int, Int), x: Range<Int>, y: Range<Int>) -> Bool {
+            y.contains { row in
+                x.contains { column in
+                    let sample = pixel(image, column, row)
+                    return abs(sample.red - rgb.0) < 8
+                        && abs(sample.green - rgb.1) < 8
+                        && abs(sample.blue - rgb.2) < 8
+                }
+            }
+        }
+
+        let primary = (80, 0, 128)
+        let secondary = (0, 112, 64)
+        let summary = (afterEdit.pixelsHigh - 84)..<(afterEdit.pixelsHigh - 4)
+        precondition(contains(afterEdit, primary, x: 66..<250, y: summary), "The side-session count uses the new primary color")
+        precondition(contains(afterEdit, primary, x: 28..<64, y: summary), "The stack icon uses the new primary color")
+        precondition(contains(afterEdit, secondary, x: 620..<656, y: summary), "The collapsed chevron uses the new secondary color")
+
+        let expanded = render(idle, editedTheme, expanded: true)
+        precondition(expanded.pixelsHigh > afterEdit.pixelsHigh, "Showing side sessions grows the card")
+        let backToDark = render(idle, .resolve(override: dark.id, mac: file), expanded: true)
+        precondition(backToDark.pixelsHigh == expanded.pixelsHigh &&
+                     pixel(backToDark, 440, backToDark.pixelsHigh - 40) == (33, 33, 33),
+                     "The expanded card should keep its size when returning to dark")
+        for band in [0..<80, (expanded.pixelsHigh - 86)..<expanded.pixelsHigh] {
+            precondition(contains(expanded, primary, x: 30..<250, y: band), "Title uses the current primary color")
+            precondition(contains(expanded, primary, x: 560..<630, y: band), "Pin uses the current primary color")
+            precondition(contains(expanded, secondary, x: 620..<656, y: band), "Chevron uses the current secondary color")
+        }
     }
 
     private static func checkHomeStacks() throws {
@@ -88,6 +283,110 @@ import Foundation
         let offPageSearch = offPage.stacks(query: "Release")
         precondition(offPageSearch[0].primary == nil && offPageSearch[0].children.map(\.session) == ["review", "working"])
         precondition(offPageSearch.last?.children.map(\.session) == ["other-child"], "Only the parent ID joins siblings")
+    }
+
+    @MainActor private static func checkHomeLoading() async throws {
+        func batch(_ ids: [String], digest: String? = "original", more: Bool = false, theme: String = "default") throws -> HomePage {
+            let cards = ids.map { id in
+                HomeCard(session: id, title: id, folder: "Orbit", section: "Working", detail: "", pinned: false,
+                         group: nil, parent: id == "child" ? "parent" : nil, parentTitle: nil,
+                         sideSession: id == "child", differentFolder: nil)
+            }
+            return try HomePage(ResultPage(status: "ok", cards: cards, projects: [], models: [], permissions: "Auto",
+                                           revision: "options", more: more, boardDigest: digest, theme: MobileTheme(id: theme)))
+        }
+
+        let first = try batch(["child", "first"], more: true)
+        let device = Device()
+        device.applyHome(first)
+        let draft = device.startDraft!
+        draft.message.text = "Keep this draft while loading"
+        let familyID = first.stacks()[0].id
+        let loaded = try await first.loadingMore { offset in
+            precondition(offset == 2)
+            return try batch(["parent", "needle"], more: true)
+        }
+        device.applyHome(loaded)
+        precondition(device.startDraft === draft && draft.message.text == "Keep this draft while loading")
+        precondition(loaded.nextOffset == 4 && loaded.cards.map(\.session) == ["child", "first", "parent", "needle"])
+        precondition(loaded.stacks(query: "needle").map(\.primary?.session) == ["needle"])
+        let family = loaded.stacks(query: "parent")[0]
+        precondition(family.id == familyID && family.primary?.session == "parent" && family.children.map(\.session) == ["child"])
+
+        let same = try await batch(["child", "first"], more: true, theme: "light").restoring(loaded) { _ in
+            preconditionFailure("An unchanged board must not reread loaded batches")
+        }
+        precondition(same.nextOffset == 4 && same.cards.map(\.id) == loaded.cards.map(\.id) && same.theme?.id == "light")
+
+        let changed = try await batch(["new", "child"], digest: "changed", more: true).restoring(loaded) { offset in
+            precondition(offset == 2)
+            return try batch(["parent"], digest: "changed")
+        }
+        precondition(changed.nextOffset == nil && changed.cards.map(\.session) == ["new", "child", "parent"])
+        precondition(changed.stacks().first(where: { $0.id == familyID })?.children.map(\.session) == ["child"])
+
+        let replacement = try batch(["new", "child"], digest: "changed", more: true)
+        do {
+            _ = try await replacement.restoring(loaded) { _ in try batch(["parent"], digest: "changed again") }
+            preconditionFailure("A refresh must not combine batches from different board revisions")
+        } catch {}
+        do {
+            _ = try await replacement.restoring(loaded) { _ in throw CancellationError() }
+            preconditionFailure("A canceled refresh must propagate cancellation")
+        } catch is CancellationError {}
+
+        var reads: [Int] = []
+        let rebased = try await first.loadingMore { offset in
+            reads.append(offset)
+            return try offset == 0
+                ? batch(["new", "child"], digest: "changed", more: true)
+                : batch(["parent", "last"], digest: "changed")
+        }
+        precondition(reads == [2, 0, 2] && rebased.cards.map(\.session) == ["new", "child", "parent", "last"])
+
+        let legacy = try await batch(["first", "second"], digest: nil, more: true).loadingMore { offset in
+            precondition(offset == 2)
+            return try batch(["second", "third"], digest: nil, more: true)
+        }
+        precondition(legacy.cards.map(\.session) == ["first", "second", "third"] && legacy.nextOffset == 4,
+                     "Overlap must not repeat a card or move the next offset backward")
+        let ended = try await legacy.loadingMore { offset in
+            if offset == 0 { return try batch(["first", "second", "third"], digest: nil) }
+            precondition(offset == 4)
+            return try batch([], digest: nil, more: true)
+        }
+        precondition(ended.nextOffset == nil && ended.cards.map(\.id) == legacy.cards.map(\.id))
+        _ = try await ended.loadingMore { _ in preconditionFailure("An empty batch ends the feed") }
+
+        let olderMac = try batch(["first", "second"], digest: nil, more: true)
+        let afterRemoval = try await olderMac.loadingMore { offset in
+            precondition(offset == 0 || offset == 2)
+            return try batch(offset == 0 ? ["second", "needle"] : [], digest: nil)
+        }
+        precondition(afterRemoval.stacks(query: "needle").first?.primary?.session == "needle")
+
+        let verified = try await olderMac.restoring(loaded) { offset in
+            precondition(offset == 1)
+            return try batch(["second", "needle"], digest: nil)
+        }
+        precondition(verified.cards.map(\.session) == ["first", "second", "needle"] && verified.nextOffset == nil)
+        do {
+            _ = try await olderMac.restoring(loaded) { offset in
+                precondition(offset == 1)
+                return try batch(["needle", "last"], digest: nil)
+            }
+            preconditionFailure("A shifted boundary cannot be trusted as a complete legacy search")
+        } catch {}
+
+        do {
+            _ = try await first.loadingMore { _ in throw PilotError.missingResponse }
+            preconditionFailure("A failed load must surface the error for retry")
+        } catch PilotError.missingResponse {}
+        let retried = try await first.loadingMore { offset in
+            precondition(offset == 2)
+            return try batch(["parent"])
+        }
+        precondition(retried.nextOffset == nil && retried.cards.map(\.session) == ["child", "first", "parent"])
     }
 
     @MainActor private static func checkStartDraft(_ file: MobileAttachment) throws {

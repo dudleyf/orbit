@@ -100,9 +100,11 @@ function useStayInWindow(menuRef: RefObject<HTMLElement | null>, placement: Drop
       // Measuring the uncapped list can reset its scroll position even when the active row hasn't changed.
       const list = menu.querySelector<HTMLElement>('[aria-activedescendant]')
       const activeId = list?.getAttribute('aria-activedescendant')
-      if (list && activeId && list.scrollHeight > list.clientHeight) {
-        document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
-      }
+      // A roving tab list puts focus directly on the active row.
+      const active = list && activeId && list.scrollHeight > list.clientHeight
+        ? document.getElementById(activeId)
+        : menu.querySelector('[role="tab"]:focus')
+      active?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
     }
     const replace = () => {
       kept = undefined

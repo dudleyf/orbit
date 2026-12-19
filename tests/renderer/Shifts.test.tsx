@@ -529,7 +529,7 @@ describe('the Shifts tab in Orbit', () => {
     return { ...seed, settings: { ...seed.settings, ...SETTLED, ...settings } }
   }
 
-  it('a picked brief is the view, restored after a restart; its Open session opens the thread, whose Back returns to it', async () => {
+  it('a picked brief is the view, restored after a restart; its Open session opens the thread, whose breadcrumb leads back to it by name', async () => {
     const bridge = createFixtureBridge(shiftSeed({ 'ui.selected': 'shifts' }))
     const first = render(<App bridge={bridge} />)
     const past = await screen.findByRole('region', { name: 'Past' })
@@ -541,7 +541,9 @@ describe('the Shifts tab in Orbit', () => {
     const restored = await screen.findByRole('article', { name: brief.getAttribute('aria-label')! })
     const stream = within(restored).getByRole('listitem', { name: 'Done: Stream the CSV export instead of building it in memory' })
     fireEvent.click(within(stream).getByRole('button', { name: 'Open session' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Shift' }))
+    const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
+    await waitFor(() => expect(within(crumbs).getByText('Stream the CSV export')).toHaveAttribute('aria-current', 'page'))
+    fireEvent.click(within(crumbs).getByRole('button', { name: 'Night shift' }))
     expect(await screen.findByRole('article', { name: brief.getAttribute('aria-label')! })).toBeInTheDocument()
   })
 

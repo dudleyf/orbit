@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
@@ -23,7 +23,10 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toMatch(/start_side_session/)
     // Files the user should look at come as Markdown links to their absolute paths, which Orbit shows as images.
     expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\. /)
-    // A session writes its cost to a ticket itself, only one it created and is closing (TOOL-296): every provider's model
+    expect(known.result['instructions']).toContain('standing approval to track this task')
+    expect(known.result['instructions']).toContain('Linear, Jira, Notion ticket databases, GitHub Issues, GitLab Issues or any equivalent tracker')
+    expect(known.result['instructions']).toContain('Respect user restrictions, including read-only requests')
+    // A session writes its cost to a ticket itself, only one it created and is closing: every provider's model
     // reads it here (agy's through its session's system prompt, providers/gemini/adapter.ts).
     expect(known.result['instructions']).toMatch(
       /When you move an issue tracker ticket \(such as a Linear issue\) that you created in this session to a completed state, first call session_cost, then add a comment to that ticket with the cost it returns\. Do not add cost to tickets you did not create in this session, and do not close tickets just to add it\. /,
@@ -32,7 +35,7 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toMatch(
       /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
     )
-    // The loop (TOOL-376): start with wait, then continue the same session with send_to_session; read any session by link.
+    // The loop: start with wait, then continue the same session with send_to_session; read any session by link.
     expect(known.result['instructions']).toMatch(/start the side session with wait set to true, then continue that same session with send_to_session \(wait true\) for each round/)
     expect(known.result['instructions']).toMatch(/read_session reads any session on this Mac, its latest answer or its transcript, by its orbit:\/\/ link or by words from its title\./)
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
@@ -43,8 +46,15 @@ describe('the orbit MCP server', () => {
     const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'draft_pr_reviewer', 'draft_agent'])
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'draft_pr_reviewer', 'draft_agent',
+      'list_managed_agents', 'read_managed_agent', 'verify_managed_agent', 'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL])
     const [start, send, wait, read, list, cost, notify] = res.result.tools
+    const managed = res.result.tools.find((t) => t.name === 'request_managed_agent_action')
+    expect(managed?.inputSchema['properties']).toMatchObject({
+      effort: { type: ['string', 'null'] }, enable: { type: 'boolean' }, replace: { required: ['id', 'revision', 'bindingVersion'] },
+      action: { enum: expect.arrayContaining(['revise', 'rename', 'archive', 'detach']) },
+      name: { type: 'string' }, instructions: { type: 'string' },
+    })
     expect(send!.inputSchema['required']).toEqual(['session', 'prompt'])
     expect(Object.keys(send!.inputSchema['properties'] as object)).toEqual(['session', 'prompt', 'inputs', 'wait'])
     expect(send!.annotations['readOnlyHint']).toBe(false)
@@ -77,6 +87,24 @@ describe('the orbit MCP server', () => {
     expect(start!.annotations['readOnlyHint']).toBe(false)
   })
 
+  it('exposes status, feed check and a version-specific restart request, and forwards the caller and cancellation signal', async () => {
+    const update = vi.fn(async () => 'Orbit update response')
+    const signal = new AbortController().signal
+    const tools = handlers({ update })
+    const listing = await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, tools)
+    expect(listing).toMatchObject({ result: { tools: expect.arrayContaining([
+      expect.objectContaining({ name: UPDATE_STATUS_TOOL, annotations: expect.objectContaining({ readOnlyHint: true }) }),
+      expect.objectContaining({ name: UPDATE_CHECK_TOOL, inputSchema: { type: 'object', properties: {}, additionalProperties: false } }),
+      expect.objectContaining({ name: UPDATE_RESTART_TOOL, inputSchema: expect.objectContaining({ required: ['version'], additionalProperties: false }) }),
+    ]) } })
+    for (const name of [UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL]) {
+      const args = name === UPDATE_RESTART_TOOL ? { version: '1.2.4' } : {}
+      const message = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }
+      expect(await answerMcp('run-1', message, tools, '1.2.3', signal)).toMatchObject({ result: { content: [{ text: 'Orbit update response' }] } })
+      expect(update).toHaveBeenLastCalledWith('run-1', name, args, signal)
+    }
+  })
+
   it('routes a local draft to the calling session without starting a provider', async () => {
     const tools = handlers({ draft: vi.fn(async () => 'Local only') })
     const args = { name: 'Reviewer', instructions: 'Check expiry', examples: [{ input: 'Styles', expect: 'no_finding' }] }
@@ -86,6 +114,22 @@ describe('the orbit MCP server', () => {
     await ask({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'draft_agent', arguments: plan } }, tools)
     expect(tools.draft).toHaveBeenCalledWith('run-1', plan, 'plan')
     expect(tools.start).not.toHaveBeenCalled()
+  })
+
+  it('routes managed reads and proposals to the originating run, without an answer tool', async () => {
+    const tools = handlers({ managed: vi.fn(async () => 'Managed response') })
+    const signal = new AbortController().signal
+    const args = { id: 'fixture', revision: 1 }
+    for (const [name, operation] of [
+      ['list_managed_agents', 'list'], ['read_managed_agent', 'read'],
+      ['verify_managed_agent', 'verify'], ['request_managed_agent_action', 'request'],
+    ]) {
+      const reply = await answerMcp('run-1', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, tools, '1.2.3', signal)
+      expect(reply).toMatchObject({ result: { content: [{ text: 'Managed response' }] } })
+      expect(tools.managed).toHaveBeenLastCalledWith('run-1', operation, args, signal)
+    }
+    await ask({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'answer_managed_agent_action', arguments: args } }, tools)
+    expect(tools.managed).toHaveBeenCalledTimes(4)
   })
 
   it('a tools/call goes to its tool for the calling run and answers its text', async () => {

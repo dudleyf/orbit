@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Show every visible provider's usage in the content area's bottom-right corner, an agents:you weekly hours ratio in the prompt bar, and add Providers and Schedule settings tabs (TOOL-28).
+**Goal:** Show every visible provider's usage in the content area's bottom-right corner, an agents:you weekly hours ratio in the prompt bar, and add Providers and Schedule settings tabs.
 
 **Architecture:** Pure shared modules (schedule math, usage types) feed two main-process services (usage fetchers, agent-hours ledger) exposed through the bridge and pushed with change events; the renderer adds a corner widget, a ratio chip and two Settings tabs. Hidden providers are applied once in a shared helper both sides use.
 
@@ -60,7 +60,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 - [ ] **Step 2: Run `pnpm vitest run tests/shared/schedule.test.ts`**, expect FAIL (module missing).
 - [ ] **Step 3: Implement** with `Intl.DateTimeFormat` parts to find local dates and offsets per day (no date library); iterate local days between `from` and `to`, intersect each scheduled day's `[start, end)` with the range.
 - [ ] **Step 4: Run the test**, expect PASS; `pnpm typecheck`.
-- [ ] **Step 5: Commit** `feat(schedule): work schedule and week math (TOOL-28)`.
+- [ ] **Step 5: Commit** `feat(schedule): work schedule and week math`.
 
 ### Task 2: Usage types and parsers
 
@@ -85,7 +85,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 - [ ] **Step 1: Capture fixtures** from the real calls (Global Constraints commands, in a `mktemp -d` folder; Codex shape built from the protocol types with realistic values). `claude-limits.jsonl` is hand-written with `session` 12% and `weekly_all` 42% rows.
 - [ ] **Step 2: Write failing tests**: credits fixture gives headline `{ label: 'Monthly credits', kind: 'monthly', percentUsed: 25 }`; limits fixture gives headline weekly 42; agy fixture gives headline weekly 40 (from 0.6) with reset `2026-12-09T16:00:00Z`; codex primary 300 min and secondary 10080 min map to session and weekly; garbage input gives `state: 'error'`; `severityOf(74) === 'normal'`, `severityOf(75) === 'warning'`, `severityOf(90) === 'critical'`.
 - [ ] **Step 3: Run**, expect FAIL. **Step 4: Implement.** **Step 5: Run**, expect PASS; typecheck.
-- [ ] **Step 6: Commit** `feat(usage): parse each CLI's usage report (TOOL-28)`.
+- [ ] **Step 6: Commit** `feat(usage): parse each CLI's usage report`.
 
 ### Task 3: Usage service, bridge and Codex rate limits
 
@@ -106,7 +106,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 - [ ] **Step 1: Failing tests** (fake fetchers, fake timers): `refresh()` skips providers not in `visible()`; a rejecting fetcher yields `state: 'error'` with its message and leaves others `ok`; two `refresh()` calls while one is in flight call the fetcher once; `turnEnded()` refreshes after 30 s, coalescing three calls into one; the 5-minute interval refreshes; `onChange` fires once per changed snapshot. Runner-level tests: `fetchClaudeUsage` passes `--no-session-persistence` and `--setting-sources ""` and the timeout; a runner throwing ENOENT gives `error` "Claude Code is not installed or not on PATH.".
 - [ ] **Step 2: Run**, expect FAIL. **Step 3: Implement**, then wire IPC, preload, app, fixture bridge. **Step 4: Run** tests + typecheck, expect PASS.
 - [ ] **Step 5: Live check** in a temp folder: a small `scripts/usage-probe.mjs`-style one-off is NOT added; instead run `ORBIT_HOME=$(mktemp -d) pnpm dev`, open devtools, `await orbit.usage.get()` once the first reads land; expect a reading for each installed provider (Claude's windows or monthly credits, Gemini's weekly bucket, Codex's windows). Confirm `ls ~/.claude/projects | grep <scratch>` shows no `.jsonl`. Run `pnpm codex:tidy` after.
-- [ ] **Step 6: Commit** `feat(usage): fetch and push provider usage (TOOL-28)`.
+- [ ] **Step 6: Commit** `feat(usage): fetch and push provider usage`.
 
 ### Task 4: Agent hours ledger
 
@@ -128,7 +128,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 - [ ] **Step 1: Failing tests**: history `startedAt` from a Claude fixture (`tests/fixtures/claude/two-turns.jsonl`) equals the prompt line's timestamp; `drivenTurnMs` for started 10:00 / completed 10:30 / started 11:00 / failed 11:10 is 40 min; an open turn on an active run counts to `now`; a turn spanning `from` is clipped; two runs overlapping 10:00 to 11:00 sum to 2h; outside session with turns at 09:00 to 09:20 and 12:00 to 12:30 and `external.driven` at 11:00 counts 20 min from the ledger (the 12:00 turn is the events' to count); sessions with `origin='orbit'` contribute 0; `get()` with zero elapsed schedule returns `ratio: null`.
 - [ ] **Step 2: Run**, expect FAIL. **Step 3: Implement.** **Step 4: Run** + typecheck, PASS.
 - [ ] **Step 5: Real-data sanity** (read-only): copy the real `orbit.db` to a temp folder, run `drivenTurnMs` for 2026-12-02 local; expect about 33.2h (matches the recon query).
-- [ ] **Step 6: Commit** `feat(hours): count agent hours this week (TOOL-28)`.
+- [ ] **Step 6: Commit** `feat(hours): count agent hours this week`.
 
 ### Task 5: Hidden providers
 
@@ -141,7 +141,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 
 - [ ] **Step 1: Failing tests**: `withHidden({claude:'installed',codex:'installed',gemini:'installed'}, ['codex']).codex === 'missing'`; preferred agent stored as codex while codex is hidden resolves to another installed agent; `applyAutoPick` with two installed and one hidden auto-picks the remaining one; `parseHidden('nope')` is `[]` and drops unknown providers.
 - [ ] **Step 2 to 4:** run FAIL, implement, run PASS + typecheck. Renderer tests touching pickers stay green.
-- [ ] **Step 5: Commit** `feat(providers): hide a provider everywhere (TOOL-28)`.
+- [ ] **Step 5: Commit** `feat(providers): hide a provider everywhere`.
 
 ### Task 6: Settings tabs (Providers, Schedule)
 
@@ -157,7 +157,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 - [ ] **Step 1: Failing tests**: toggling "Show Codex" off writes `providers.hidden = ["codex"]`; a provider with `state: 'unavailable'` shows its reason; Schedule saving Tue..Thu 10:00 to 16:00 writes the JSON; end before start shows an inline error and does not save.
 - [ ] **Step 2 to 4:** FAIL, implement with design-system components only (frontend-design skill for the layout; reuse Settings.module.css `group`/`row`), PASS + typecheck.
 - [ ] **Step 5: Screenshot** both tabs via the fixture preview (memory: renderer-fixture-preview) in light and dark; compare spacing with the General tab.
-- [ ] **Step 6: Commit** `feat(settings): Providers and Schedule tabs (TOOL-28)`.
+- [ ] **Step 6: Commit** `feat(settings): Providers and Schedule tabs`.
 
 ### Task 7: Usage corner and ratio chip
 
@@ -173,7 +173,7 @@ Shared wiring files (`src/shared/types.ts` bridge and `ChangeEvent`, `src/main/i
 - [ ] **Step 1: Failing tests**: three providers render three items in `PROVIDERS` order; a hidden provider renders none; `state: 'error'` renders the mark with `!` and the reason in the tooltip; the corner is absent while Settings is open; RatioChip shows `n/a` when `ratio` is null and `2.5x` for 2.54.
 - [ ] **Step 2 to 4:** FAIL, implement (frontend-design skill), PASS + typecheck.
 - [ ] **Step 5: Screenshots** via fixture preview at 1440 and 1000 px wide on the board, thread and For You views: the corner never overlaps the composer dock; at narrow widths it moves above the dock line or condenses to marks only.
-- [ ] **Step 6: Commit** `feat(usage): usage corner and hours ratio (TOOL-28)`.
+- [ ] **Step 6: Commit** `feat(usage): usage corner and hours ratio`.
 
 ### Task 8: Whole-feature verification
 

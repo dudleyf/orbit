@@ -68,6 +68,7 @@ describe('CodexAdapter live voice', () => {
   it('routes realtime notifications to the run by thread, and never as run events; started is not one Orbit uses', async () => {
     const { adapter, server, events, realtime, waitFor } = setup()
     await adapter.resume(cfg())
+    expect(events.shift()).toEqual({ runId: 'run-v', e: { type: 'request.connectorReset' } })
     notify(server(), 'thread/realtime/started', { threadId: THREAD, realtimeSessionId: 'rs-1', version: 'v3' })
     notify(server(), 'thread/realtime/sdp', { threadId: THREAD, sdp: 'v=0 answer' })
     notify(server(), 'thread/realtime/transcript/delta', { threadId: THREAD, role: 'user', delta: 'hello' })
@@ -99,10 +100,11 @@ describe('CodexAdapter live voice', () => {
     notify(server(), 'turn/completed', { threadId: THREAD, turn: { id: 'turn-d', status: 'completed', error: null } })
     await waitFor(() => events.some((x) => x.e.type === 'turn.completed'))
     expect(events.filter((x) => x.e.type !== 'heartbeat').map((x) => x.e)).toEqual([
+      { type: 'request.connectorReset' },
       { type: 'turn.started', turnId: 'turn-d' },
       { type: 'message', role: 'user', text: 'List the files in this folder and count the text files', final: true, itemId: 'u1' },
       { type: 'message', role: 'assistant', text: 'There is one text file.', final: true, itemId: 'a1' },
-      { type: 'turn.completed' },
+      { type: 'turn.completed', turnId: 'turn-d' },
     ])
   })
 

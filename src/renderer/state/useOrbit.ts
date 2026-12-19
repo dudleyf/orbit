@@ -123,7 +123,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
   const [intent, setIntent] = useState<{ key: string; intent: ViewIntent } | null>(null)
   /** The view key Chad last navigated to himself (select); null for the view restored at launch. */
-  const [openedKey, setOpenedKey] = useState<string | null>(null)
+  const [openedVisit, setOpenedVisit] = useState<{ key: string } | null>(null)
   // Kept apart: a successful refresh clears its own error, never an action's.
   const [actionError, setActionError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
@@ -445,7 +445,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         setHistory((old) => typeof source === 'number' ? { ...old, at: source } : visit(old, key))
       }
       selected.current = key
-      setOpenedKey(key)
+      setOpenedVisit({ key })
       setIntent(withIntent ? { key, intent: withIntent } : null)
       // Every explicit visit, including a link to the already selected thread. Restores and refreshes leave alerts alone.
       if (typeof source !== 'object' && next.kind === 'session') {
@@ -594,7 +594,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     intent: intent && intent.key === viewKey(view) ? intent.intent : null,
     consumeIntent,
     /** Whether Chad navigated to the view on screen himself (a click, a link), not the view restored at launch. */
-    opened: openedKey !== null && openedKey === viewKey(view),
+    openedVisit,
+    opened: openedVisit?.key === viewKey(view),
     currentVisit,
     navigate(delta: 1 | -1) {
       const target = destination(history, delta, (v) => v.kind !== 'session' ||

@@ -22,7 +22,7 @@ interface Spawned {
   child: FakeClaudeOneShot
 }
 
-const SERVERS = ['claude_ai_Slack', 'claude_ai_Linear', 'claude_ai_Notion', 'granola', 'claude_ai_Section_Google_Workspace']
+const SERVERS = ['claude_ai_Slack', 'claude_ai_Linear', 'claude_ai_Notion', 'granola', 'claude_ai_Example_Google_Workspace']
 /** Every task but the ticket refresh, the only one that loads connectors. */
 const OTHER_TASKS = (Object.keys(TASKS) as HousekeepingTask[]).filter((t) => t !== 'tickets')
 
@@ -76,14 +76,14 @@ interface ToolCall {
  */
 function ticketStream(structured: unknown, calls: ToolCall[], extra: Record<string, unknown> = {}): string {
   const lines: unknown[] = [{ type: 'system', subtype: 'init', session_id: 's1', tools: ['ToolSearch', 'StructuredOutput'] }]
-  const call = (id: string, name: string, input: unknown, result: ToolCall['result'] = 'ok', ok: unknown = '{"identifier":"INT-1","status":"Done","statusType":"completed"}') => {
+  const call = (id: string, name: string, input: unknown, result: ToolCall['result'] = 'ok', ok: unknown = '{"identifier":"SAMPLE-5001","status":"Done","statusType":"completed"}') => {
     lines.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null })
     if (result === 'none') return
     const content = result === 'error' ? 'Error: Entity not found: Issue' : ok
     const block = { tool_use_id: id, type: 'tool_result', content, ...(result === 'error' ? { is_error: true } : {}) }
     lines.push({ type: 'user', message: { role: 'user', content: [block] }, parent_tool_use_id: null })
   }
-  calls.forEach((c, i) => call(`toolu_${i}`, c.name, c.input ?? { id: 'INT-1' }, c.result, c.content))
+  calls.forEach((c, i) => call(`toolu_${i}`, c.name, c.input ?? { id: 'SAMPLE-5001' }, c.result, c.content))
   call('toolu_answer', 'StructuredOutput', structured)
   lines.push({ type: 'rate_limit_event', rate_limit_info: {} })
   lines.push({ ...JSON.parse(claudeResult(structured, { num_turns: calls.length + 2, stop_reason: 'tool_use' })), ...extra })
@@ -180,10 +180,10 @@ describe('ClaudeHousekeeper', () => {
   })
 
   it('claude args for tickets allow only Linear get_issue and list_issues', async () => {
-    const tickets = [{ id: 'INT-1', status: 'Done', statusType: 'completed' }]
+    const tickets = [{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }]
     const stdout = ticketStream({ tickets }, [{ name: 'mcp__claude_ai_Linear__get_issue' }])
     const { hk, spawned, listServers } = setup(() => new FakeClaudeOneShot({ stdout }))
-    const res = await hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1')
+    const res = await hk.run<{ tickets: typeof tickets }>('tickets', 'SAMPLE-5001')
     expect(res.value).toEqual({ tickets })
     expect(listServers).toHaveBeenCalledTimes(1)
 
@@ -204,7 +204,7 @@ describe('ClaudeHousekeeper', () => {
       'mcp__claude_ai_Slack__slack_send_message',
       'mcp__claude_ai_Slack__slack_search_public',
       'mcp__granola__search_meetings',
-      'mcp__claude_ai_Section_Google_Workspace__search_gmail_messages',
+      'mcp__claude_ai_Example_Google_Workspace__search_gmail_messages',
       'mcp__claude_ai_Notion__notion-search',
       'Bash',
       'Write',
@@ -215,14 +215,14 @@ describe('ClaudeHousekeeper', () => {
     }
     // A user-level allow rule cannot reopen another Linear read tool or another connector.
     const denied = flagValues(args, '--disallowedTools')
-    expect(denied).toEqual(expect.arrayContaining(['mcp__claude_ai_Slack', 'mcp__granola', 'mcp__claude_ai_Notion', 'mcp__claude_ai_Section_Google_Workspace']))
+    expect(denied).toEqual(expect.arrayContaining(['mcp__claude_ai_Slack', 'mcp__granola', 'mcp__claude_ai_Notion', 'mcp__claude_ai_Example_Google_Workspace']))
     expect(denied).toContain('mcp__claude_ai_Linear__list_teams')
     expect(denied.some((r) => ruleMatches(r, 'mcp__claude_ai_Linear__save_issue'))).toBe(true)
     expect(denied.some((r) => ruleMatches(r, 'mcp__claude_ai_Linear__get_issue'))).toBe(false)
   })
 
   it('a ticket lookup is accepted only when a Linear get_issue or list_issues call returned without error', async () => {
-    const tickets = [{ id: 'INT-1', status: 'Done', statusType: 'completed' }]
+    const tickets = [{ id: 'SAMPLE-5001', status: 'Done', statusType: 'completed' }]
     const accepted: Record<string, ToolCall[]> = {
       'get_issue returned': [{ name: 'ToolSearch' }, { name: 'mcp__claude_ai_Linear__get_issue' }],
       'list_issues returned': [{ name: 'mcp__claude_ai_Linear__list_issues' }],
@@ -234,7 +234,7 @@ describe('ClaudeHousekeeper', () => {
     }
     for (const [label, calls] of Object.entries(accepted)) {
       const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }), [...SERVERS, 'linear'])
-      expect((await hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1')).value, label).toEqual({ tickets })
+      expect((await hk.run<{ tickets: typeof tickets }>('tickets', 'SAMPLE-5001')).value, label).toEqual({ tickets })
     }
 
     const rejected: Record<string, ToolCall[]> = {
@@ -248,40 +248,40 @@ describe('ClaudeHousekeeper', () => {
     }
     for (const [label, calls] of Object.entries(rejected)) {
       const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }))
-      await expect(hk.run('tickets', 'INT-1'), label).rejects.toThrow(/housekeeping tickets: no Linear lookup ran/)
+      await expect(hk.run('tickets', 'SAMPLE-5001'), label).rejects.toThrow(/housekeeping tickets: no Linear lookup ran/)
     }
     // A tool_result for an id no Linear read used does not count.
     const stray = ticketStream({ tickets }, [{ name: 'mcp__claude_ai_Linear__get_issue' }]).replace('"tool_use_id":"toolu_0"', '"tool_use_id":"toolu_x"')
     expect(stray).toContain('"tool_use_id":"toolu_x"')
     const strayRun = setup(() => new FakeClaudeOneShot({ stdout: stray }))
-    await expect(strayRun.hk.run('tickets', 'INT-1')).rejects.toThrow(/no Linear lookup ran/)
+    await expect(strayRun.hk.run('tickets', 'SAMPLE-5001')).rejects.toThrow(/no Linear lookup ran/)
     // The json-format result alone carries no tool calls.
     const jsonOnly = setup(() => new FakeClaudeOneShot({ stdout: claudeResult({ tickets }, { num_turns: 5 }) }))
-    await expect(jsonOnly.hk.run('tickets', 'INT-1')).rejects.toThrow(/no Linear lookup ran/)
+    await expect(jsonOnly.hk.run('tickets', 'SAMPLE-5001')).rejects.toThrow(/no Linear lookup ran/)
   })
 
   it('a ticket state stands only when a Linear read that returned showed its id', async () => {
     const tickets = [
-      { id: 'INT-1', status: 'Done', statusType: 'completed' },
-      { id: 'INT-2', status: 'In Progress', statusType: 'started' },
-      { id: 'INT-24', status: 'Todo', statusType: 'unstarted' },
+      { id: 'SAMPLE-1', status: 'Done', statusType: 'completed' },
+      { id: 'SAMPLE-7', status: 'In Progress', statusType: 'started' },
+      { id: 'SAMPLE-74', status: 'Todo', statusType: 'unstarted' },
     ]
-    // INT-1's read returned (as text blocks); INT-2's was denied; INT-24 appears only inside INT-2426.
+    // SAMPLE-1's read returned (as text blocks); SAMPLE-7's was denied; SAMPLE-74 appears only inside SAMPLE-7426.
     const calls: ToolCall[] = [
-      { name: 'mcp__claude_ai_Linear__get_issue', content: [{ type: 'text', text: '{"identifier":"INT-1","status":"Done","parent":"INT-2426"}' }] },
+      { name: 'mcp__claude_ai_Linear__get_issue', content: [{ type: 'text', text: '{"identifier":"SAMPLE-1","status":"Done","parent":"SAMPLE-7426"}' }] },
       { name: 'mcp__claude_ai_Linear__get_issue', result: 'error' },
     ]
     const { hk } = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, calls) }))
-    expect((await hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1\nINT-2\nINT-24')).value).toEqual({ tickets: [tickets[0]] })
+    expect((await hk.run<{ tickets: typeof tickets }>('tickets', 'SAMPLE-1\nSAMPLE-7\nSAMPLE-74')).value).toEqual({ tickets: [tickets[0]] })
 
     // A list_issues answer vouches for every ticket it lists, in a plain-string result too.
     const listed = [{ name: 'mcp__claude_ai_Linear__list_issues', content: JSON.stringify({ issues: tickets.slice(0, 2) }) }]
     const both = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, listed) }))
-    expect((await both.hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1\nINT-2')).value).toEqual({ tickets: tickets.slice(0, 2) })
+    expect((await both.hk.run<{ tickets: typeof tickets }>('tickets', 'SAMPLE-1\nSAMPLE-7')).value).toEqual({ tickets: tickets.slice(0, 2) })
 
     // A read that returned but showed none of them leaves nothing to apply.
     const empty = setup(() => new FakeClaudeOneShot({ stdout: ticketStream({ tickets }, [{ name: 'mcp__claude_ai_Linear__get_issue', content: 'No issue found' }]) }))
-    expect((await empty.hk.run<{ tickets: typeof tickets }>('tickets', 'INT-1')).value).toEqual({ tickets: [] })
+    expect((await empty.hk.run<{ tickets: typeof tickets }>('tickets', 'SAMPLE-1')).value).toEqual({ tickets: [] })
   })
 
   it('takes structured connector state and discards nested error content', async () => {
@@ -403,11 +403,11 @@ describe('ClaudeHousekeeper', () => {
     const calls = [{ name: 'mcp__claude_ai_Linear__get_issue' }]
     const noResult = ticketStream({ tickets }, calls).split('\n').filter((l) => !l.includes('"type":"result"')).join('\n')
     const a = setup(() => new FakeClaudeOneShot({ stdout: noResult }))
-    await expect(a.hk.run('tickets', 'INT-1')).rejects.toThrow(/housekeeping tickets: claude printed no JSON result/)
+    await expect(a.hk.run('tickets', 'SAMPLE-5001')).rejects.toThrow(/housekeeping tickets: claude printed no JSON result/)
 
     const failed = ticketStream({ tickets }, calls, { is_error: true, result: 'Rate limited' })
     const b = setup(() => new FakeClaudeOneShot({ stdout: failed }))
-    await expect(b.hk.run('tickets', 'INT-1')).rejects.toThrow(/housekeeping tickets: claude failed: Rate limited/)
+    await expect(b.hk.run('tickets', 'SAMPLE-5001')).rejects.toThrow(/housekeeping tickets: claude failed: Rate limited/)
   })
 
   it('tasks other than tickets keep the json output and need no tool evidence', async () => {
@@ -423,8 +423,8 @@ describe('ClaudeHousekeeper', () => {
   it('lists connector servers once per housekeeper', async () => {
     const out = ticketStream({ tickets: [] }, [{ name: 'mcp__claude_ai_Linear__get_issue' }])
     const { hk, listServers } = setup(() => new FakeClaudeOneShot({ stdout: out }))
-    await hk.run('tickets', 'INT-1')
-    await hk.run('tickets', 'INT-2')
+    await hk.run('tickets', 'SAMPLE-5001')
+    await hk.run('tickets', 'SAMPLE-5002')
     expect(listServers).toHaveBeenCalledTimes(1)
   })
 
@@ -525,7 +525,7 @@ describe('ClaudeHousekeeper', () => {
       listServers: () => new Promise((r) => (finishListing = r)),
       spawn,
     })
-    const settled = expect(hk.run('tickets', 'INT-1')).rejects.toThrow(/housekeeping tickets: timed out after 60s/)
+    const settled = expect(hk.run('tickets', 'SAMPLE-5001')).rejects.toThrow(/housekeeping tickets: timed out after 60s/)
     await vi.advanceTimersByTimeAsync(HOUSEKEEPING_TIMEOUT_MS)
     await settled
     finishListing(['claude_ai_Linear'])
@@ -542,7 +542,7 @@ describe('connector allowlist', () => {
       'claude.ai Slack: https://mcp.slack.com/mcp - ✔ Connected',
       'claude.ai Zendesk: https://example.zendesk.com/mcp - ! Needs authentication',
       'plugin:legal:box: https://mcp.box.com (HTTP) - ✘ Failed to connect',
-      'section-forge-dev: https://forge.example.com/mcp (HTTP) - ✔ Connected',
+      'example-forge: https://forge.example.com/mcp (HTTP) - ✔ Connected',
       'slack: npx -y @modelcontextprotocol/server-slack - ✔ Connected',
       'claude.ai relay.app: https://relay.test/mcp - ✘ Failed to connect: HTTP 502: Error POSTing to endpoint',
       'project-thing: node server.js - ⏸ Pending approval',
@@ -551,7 +551,7 @@ describe('connector allowlist', () => {
       'claude_ai_Slack',
       'claude_ai_Zendesk',
       'plugin_legal_box',
-      'section-forge-dev',
+      'example-forge',
       'slack',
       'claude_ai_relay_app',
       'project-thing',
@@ -568,7 +568,7 @@ describe('connector allowlist', () => {
   })
 
   it('Linear is the only connector: its servers get the ticket reads, every other server is denied whole', () => {
-    const others = ['claude_ai_Slack', 'slack', 'claude_ai_Gmail', 'granola', 'claude_ai_Google_Drive', 'google-workspace', 'section-forge-dev', 'claude_ai_Datadog']
+    const others = ['claude_ai_Slack', 'slack', 'claude_ai_Gmail', 'granola', 'claude_ai_Google_Drive', 'google-workspace', 'example-forge', 'claude_ai_Datadog']
     const perms = connectorPermissions(['claude_ai_Linear', 'linear', ...others])
     for (const server of ['claude_ai_Linear', 'linear']) {
       expect(perms.allowed.filter((t) => t.startsWith(`mcp__${server}__`))).toEqual(TICKET_READS.map((t) => `mcp__${server}__${t}`))

@@ -15,7 +15,7 @@ through `useDragDrop`), and the add box is the shared `SessionComposer`.
 **Tech Stack:** Electron, TypeScript, React, node:sqlite (`DatabaseSync`), vitest, the in-repo design system
 (`@orbit/design-system`).
 
-**Spec:** `docs/superpowers/specs/2026-12-10-shifts-simplify-design.md` (TOOL-448). The shared contract is already
+**Spec:** `docs/superpowers/specs/2026-12-10-shifts-simplify-design.md`. The shared contract is already
 written: `src/shared/shifts.ts` and the `shifts` bridge in `src/shared/types.ts`. Implementers do not change either
 without saying so in their report (additive changes only).
 
@@ -113,7 +113,7 @@ Each line has its test in the task that owns the code (Task 2 for 1, 2, 3, 5; Ta
   `shift_reports`, `shift_attempts`, `shift_items`, `shifts`, then `dropColumns(db, 'runs', ['execution'])`; after
   `db.exec(schema)`, `INSERT OR IGNORE` the Night shift group), and the store functions.
 - [ ] **Step 4: Run them to see them pass.**
-- [ ] **Step 5: Commit** `TOOL-448: shifts store: groups, items, runs`.
+- [ ] **Step 5: Commit** `feat: shifts store: groups, items, runs`.
 
 **Data** (`schema.sql`; times epoch ms; JSON columns as text):
 
@@ -237,7 +237,7 @@ CREATE INDEX IF NOT EXISTS shift_items_run ON shift_items(run_id);
   `min(nextNight, the next cutoff)` (capped at 2^31-1 ms); on fire, a Night shift slot whose cutoff has not passed and
   that has not run starts once (`slotAt` = the slot). Every state change calls `deps.changed()`.
 - [ ] **Step 4: Run them to see them pass.**
-- [ ] **Step 5: Commit** `TOOL-448: shift runner: items run as ordinary sessions, checks, Night shift schedule`.
+- [ ] **Step 5: Commit** `feat: shift runner: items run as ordinary sessions, checks, Night shift schedule`.
 
 `shiftMessage` copy (exact):
 
@@ -277,7 +277,7 @@ Task:
   `sweep.process.test.ts`, `tools.test.ts`, `verify.process.test.ts`, `projectRoots.process.test.ts` if only the fence
   used it)
 - Modify: `docs/feasibility.md` (the "Shifts: the contained Codex route" section becomes two sentences: removed on
-  2026-12-10, TOOL-448, shifts run as ordinary sessions; the probes are in git history),
+  2026-12-10, shifts run as ordinary sessions; the probes are in git history),
   `docs/superpowers/specs/2026-12-10-shifts.md` (a first line pointing to the simplified design)
 - Test: `tests/main/ipc.test.ts`, `tests/main/supervisor.test.ts`, `tests/main/sessionTools/server.test.ts`,
   `tests/main/providers/codex.lockdown.test.ts`, `tests/main/outside/worktreeCleanup.test.ts`,
@@ -295,7 +295,7 @@ Task:
   `grep -rn -E "contained|SHIFT_CODEX_ONLY|execution === 'shift'|shiftTools|endLeftovers" src tests` finds nothing
   shift-related.
 - [ ] **Step 4: Run** `pnpm typecheck` and `node --run test -- tests/main tests/shared`; all pass.
-- [ ] **Step 5: Commit** `TOOL-448: shifts bridge and wiring; the contained route is removed`.
+- [ ] **Step 5: Commit** `feat: shifts bridge and wiring; the contained route is removed`.
 
 ---
 
@@ -346,7 +346,7 @@ group); Past (one line per run: date, name, `runSummary`; click opens the brief)
   `Queued`) beside the model. Its model defaults to the shift model from `parseShiftSettings(settings.get('shifts'))`
   (else the default model).
 - [ ] **Step 4: Run them to see them pass;** run `pnpm typecheck`.
-- [ ] **Step 5: Commit** `TOOL-448: Shifts page: groups, Queued, running, past and the morning brief`.
+- [ ] **Step 5: Commit** `feat: Shifts page: groups, Queued, running, past and the morning brief`.
 
 ---
 
@@ -379,7 +379,7 @@ group); Past (one line per run: date, name, `runSummary`; click opens the brief)
   default model` first), `Keep this Mac awake while a shift runs`, and the note `Shifts start while Orbit is running,
   also with its window closed.`
 - [ ] **Step 4: Run them to see them pass;** run `pnpm typecheck`.
-- [ ] **Step 5: Commit** `TOOL-448: Settings > Shifts, Add to a shift, shift links`.
+- [ ] **Step 5: Commit** `feat: Settings > Shifts, Add to a shift, shift links`.
 
 ---
 

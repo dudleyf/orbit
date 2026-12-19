@@ -237,8 +237,8 @@ describe('the fixture bridge task groups', () => {
       seeded('a1', 'Separate PR for the retry logic', 'Retry logic'),
       seeded('a2', 'Check the flaky watcher test', 'Retry logic'),
       seeded('b1', 'Tidy the bakeoff output', 'Bakeoff'),
-      seeded('m1', 'Ask Jack about the queue'),
-      seeded('m2', 'Check the vale dashboard'),
+      seeded('m1', 'Ask Morgan about the queue'),
+      seeded('m2', 'Check the harbor dashboard'),
     ],
   })
   const choice = { provider: 'claude' as const, model: DEFAULT_MODEL.claude.model, effort: DEFAULT_MODEL.claude.effort ?? null, fast: false }

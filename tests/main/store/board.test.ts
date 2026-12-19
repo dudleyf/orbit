@@ -48,6 +48,27 @@ const boardRun = (provider: Provider = 'codex') =>
   })
 
 describe('groups', () => {
+  it.each([[A, B], [B, A]])('keeps the independent child pin when regrouping %s then %s', (first, second) => {
+    makeGroup(db, [A, B], 'Original')
+    setPinned(db, childPinKey(B), true)
+    makeGroup(db, [first, second], 'Replacement')
+    expect(boardLayout(db).pinned).toEqual([childPinKey(B)])
+  })
+
+  it('keeps a pin movable when a later scan identifies a parent', () => {
+    const session = { provider: 'claude' as const, nativeRef: A.slice(7), folder: null, title: 'Card', firstMessage: 'x', lastActivityAt: 1_000 }
+    upsertExternalSession(db, session)
+    setPinned(db, A, true)
+    setPinned(db, B, true)
+    expect(boardLayout(db).pinned).toEqual([A, B])
+    upsertExternalSession(db, { ...session, parentRef: C })
+    expect(boardLayout(db).pinned).toEqual([childPinKey(A), B])
+    movePin(db, childPinKey(A), null)
+    expect(boardLayout(db).pinned).toEqual([B, childPinKey(A)])
+    setPinned(db, childPinKey(A), false)
+    expect(boardLayout(db).pinned).toEqual([B])
+  })
+
   it('starts empty', () => {
     expect(boardLayout(db)).toEqual({ groups: [], groupOf: {}, pinned: [] })
   })
@@ -187,6 +208,16 @@ describe('pins', () => {
     setPinned(db, E, false)
     expect(boardLayout(db).pinned).toEqual([`group:${g.id}`])
     expect(cardRows()).toEqual([A, B, `group:${g.id}`].sort())
+  })
+
+  it('reads one tab for older duplicate pins and clears both aliases together', () => {
+    const child = childPinKey(A)
+    setPinned(db, A, true)
+    db.prepare('INSERT INTO board_cards (card_key, pinned_at, pin_position) VALUES (?, 2, 2)').run(child)
+    expect(boardLayout(db).pinned).toEqual([child])
+    setPinned(db, child, false)
+    expect(boardLayout(db).pinned).toEqual([])
+    expect(cardRows()).toEqual([])
   })
 
   it('pinning a pinned card keeps its place', () => {

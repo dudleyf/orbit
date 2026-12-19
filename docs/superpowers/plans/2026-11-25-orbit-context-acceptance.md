@@ -25,7 +25,7 @@ Picked Terra in the gear menu (`housekeeping.backend` read back as `codex`). Cre
 - Generated title (`runs.generated_title`): "Create answers file for renewal notice and pricing", shown with the Generated label in the run header. The goal's status summary keeps the plain title (final-review ruling).
 - Generated update line (`runs.update_line`): "Created answers.md with the renewal notice and pricing answers, then verified it.", shown with the Generated label.
 - Decision candidate, 10 s after the run settled: "Keep the renewal notice at 60 days and fix pricing for the first year." (`made_by = generated`, state `candidate`), shown with the Generated label and Confirm, Edit, Dismiss.
-- Through the UI: Edit, replaced the text with "Keep the 60 day renewal notice for the Vendor RFP.", Confirm. Stored as `confirmed`, `made_by = chad`; the row now reads "Your decision".
+- Through the UI: Edit, replaced the text with "Keep the 60 day renewal notice for the Vendor RFP.", Confirm. Stored as `confirmed`, `made_by = user`; the row now reads "Your decision".
 - No housekeeping failures were logged by the main process.
 
 ![settings](acceptance-shots/plan2-06-settings-terra.png)
@@ -39,7 +39,7 @@ Created "Other goal" and recorded its own decision through the UI: "Other goal: 
 - The run used the Write tool, and `vendor-rfp/other.md` is versioned as an artifact of Other goal (`window.orbit.artifacts.current(Other goal)` lists exactly that path). This closes the vacuous check of the previous run, where `other.md` was written with Bash and never versioned.
 - Vendor RFP: New run, GPT-6.2 Sol, "Hand off to Codex". The preview showed only "Keep the 60 day renewal notice for the Vendor RFP." (Your decision) and `vendor-rfp/answers.md` at `7d4049fb55ba` (on-disk sha256 `7d4049fb55ba190a...`). Neither Other goal's decision, its distinctive substring "30 day cancellation", nor `other.md` appeared.
 - Sent. The stored first user message is the instruction, then the `<orbit_context>` fence with the goal line, the one decision and `answers.md (7d4049fb55ba)`. The `handoffs` row's packet holds one decision (`654ce32f...`, Vendor RFP's, `source: null`) and one file; "30 day cancellation" is in neither the message nor the packet.
-- Codex (thread `01a214b7-2ac4-77d3-a70b-e6e017059cfb`) replied in one line quoting the decision and `7d4049fb55ba`.
+- Codex (thread `00000002-0000-7000-8000-000000000131`) replied in one line quoting the decision and `7d4049fb55ba`.
 
 ![preview](acceptance-shots/plan2-07-handoff-preview.png)
 ![sent](acceptance-shots/plan2-07-handoff-sent.png)
@@ -63,10 +63,10 @@ Opened a handoff from the Codex run back to Claude (Opus 5.5). The preview showe
 The four non-ephemeral Codex threads the run created, archived at the end (`<ORBIT_HOME>/archive.log`):
 
 ```
-[accept] archived codex thread 01a214b5-d80d-7ff1-802f-bc69bedf5a0f
-[accept] archived codex thread 01a214b6-4e88-7200-ab12-55dca865786b
-[accept] archived codex thread 01a214b6-76c0-7413-b975-f07283944b56
-[accept] archived codex thread 01a214b7-2ac4-77d3-a70b-e6e017059cfb
+[accept] archived codex thread 00000002-0000-7000-8000-00000000012e
+[accept] archived codex thread 00000002-0000-7000-8000-00000000012f
+[accept] archived codex thread 00000002-0000-7000-8000-000000000130
+[accept] archived codex thread 00000002-0000-7000-8000-000000000131
 ```
 
 Housekeeping threads are ephemeral; nothing to archive.

@@ -8,11 +8,59 @@ struct Request: Codable, Sendable {
     var text: String?
     var generation: String?
     var offset: Int?
+    var trackBoard: Bool?
     var project: String?
     var model: String?
     var effort: String?
     var revision: String?
     var images: [MobileAttachment]?
+    var answers: [MobileChoice]?
+    var confirmed: Bool?
+    var pinned: Bool?
+    var pinnedOnly: Bool?
+    var workSection: String?
+    var workTarget: String?
+
+    var needsAIConsent: Bool {
+        ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
+    }
+
+    var isControl: Bool { ["queue", "steer", "stop", "allowOnce", "denyRequest", "answer"].contains(action) }
+}
+
+struct MobileChoice: Codable, Sendable {
+    var choices: [Int] = []
+    var text = ""
+}
+
+struct TurnControls: Codable, Sendable {
+    let generation: String
+    let queue: Bool
+    let steer: Bool
+    let stop: Bool
+    let queued: Bool
+}
+
+struct MobilePrompt: Codable, Sendable {
+    struct Question: Codable, Sendable {
+        struct Option: Codable, Sendable {
+            let label: String
+            let description: String
+        }
+        let text: String
+        let header: String
+        let options: [Option]
+        let freeText: Bool
+        let multiSelect: Bool
+    }
+
+    let generation: String
+    let kind: String
+    var title: String?
+    var details: String?
+    var allow: Bool?
+    var deny: Bool?
+    var questions: [Question]?
 }
 
 struct MobileAttachment: Codable, Sendable {
@@ -36,7 +84,17 @@ enum HomeDraftStatus: String, CaseIterable {
     case draft = "Draft"
 }
 
-struct HomeCard: Codable, Identifiable, Sendable {
+struct HomePin: Codable, Equatable, Sendable {
+    let generation: String
+    let pinned: Bool
+    let group: String?
+
+    func request(session: String) -> Request {
+        Request(action: "pin", session: session, generation: generation, pinned: !pinned)
+    }
+}
+
+struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     let session: String
     let title: String
     let folder: String
@@ -48,6 +106,7 @@ struct HomeCard: Codable, Identifiable, Sendable {
     let parentTitle: String?
     let sideSession: Bool?
     let differentFolder: Bool?
+    var pin: HomePin?
 
     var id: Data { Data(session.utf8) }
 
@@ -94,7 +153,7 @@ struct HomeModel: Codable, Equatable, Sendable {
     let effort: String
 }
 
-struct HomePage {
+struct HomePage: Equatable {
     struct StartOptions: Equatable {
         let projects: [HomeProject]
         let models: [HomeModel]
@@ -103,18 +162,90 @@ struct HomePage {
         let attachments: Bool
     }
 
-    let cards: [HomeCard]
+    let theme: MobileTheme?
+    private(set) var cards: [HomeCard]
     let startOptions: StartOptions
-    let more: Bool
+    let pinFilter: Bool?
+    var pinnedOnly: Bool { pinFilter == true }
+    private let boardDigest: String?
+    private var readCount: Int
+    private var more: Bool
+
+    var nextOffset: Int? { more ? readCount : nil }
+
+    private enum ReadError: Error { case boardChanged }
 
     init(_ result: ResultPage) throws {
         guard result.status == "ok", let cards = result.cards, let projects = result.projects,
               let models = result.models, let permissions = result.permissions,
               let revision = result.revision else { throw PilotError.missingResponse }
-        self.cards = cards
+        self.theme = result.theme
+        var seen = Set<Data>()
+        self.cards = cards.filter { seen.insert($0.id).inserted }
         self.startOptions = StartOptions(projects: projects, models: models, permissions: permissions,
                                          revision: revision, attachments: result.attachments == true)
-        self.more = result.more == true
+        self.pinFilter = result.pinnedOnly
+        self.boardDigest = result.boardDigest
+        self.readCount = cards.count
+        self.more = result.more == true && !cards.isEmpty
+    }
+
+    // A fresh first batch always has current connection options. Reuse the
+    // rest on an identical board, or rebuild the loaded window from offset zero.
+    @MainActor func restoring(_ previous: HomePage?, read: (Int) async throws -> HomePage) async throws -> HomePage {
+        guard let previous, pinFilter == previous.pinFilter, readCount < previous.readCount else { return self }
+        if let boardDigest, boardDigest == previous.boardDigest {
+            var refreshed = self
+            refreshed.cards = previous.cards
+            refreshed.readCount = previous.readCount
+            refreshed.more = previous.more
+            return refreshed
+        }
+        return try await filling(through: previous.readCount, read: read)
+    }
+
+    @MainActor func loadingMore(read: (Int) async throws -> HomePage) async throws -> HomePage {
+        guard let nextOffset else { return self }
+        let batch = try await read(nextOffset)
+        // An insertion or removal can shift cards across the offset. Older Macs
+        // lack a digest, so verify the loaded range before declaring it complete.
+        if boardDigest != batch.boardDigest || (boardDigest == nil && !batch.more) {
+            let first = try await read(0)
+            return try await first.filling(through: nextOffset + max(1, batch.readCount), read: read)
+        }
+        return try appending(batch)
+    }
+
+    @MainActor private func filling(through count: Int, read: (Int) async throws -> HomePage) async throws -> HomePage {
+        var page = self
+        while let offset = page.nextOffset, offset < count {
+            // Legacy reads have no revision. Check the boundary card so a removal
+            // during verification cannot silently move a match past the offset.
+            var batch: HomePage
+            if page.boardDigest == nil, let boundary = page.cards.last {
+                batch = try await read(offset - 1)
+                guard batch.cards.first?.id == boundary.id else { throw ReadError.boardChanged }
+                if batch.readCount == 1 && batch.more {
+                    // A large card can fill a whole response by itself.
+                    batch = try await read(offset)
+                } else {
+                    batch.readCount -= 1
+                }
+            } else {
+                batch = try await read(offset)
+            }
+            page = try page.appending(batch)
+        }
+        return page
+    }
+
+    private func appending(_ batch: HomePage) throws -> HomePage {
+        guard pinFilter == batch.pinFilter, boardDigest == batch.boardDigest else { throw ReadError.boardChanged }
+        var combined = batch
+        var seen = Set(cards.map(\.id))
+        combined.cards = cards + batch.cards.filter { seen.insert($0.id).inserted }
+        combined.readCount += readCount
+        return combined
     }
 
     func stacks(query: String = "", draftStatus: (HomeCard) -> HomeDraftStatus? = { _ in nil }) -> [HomeStack] {
@@ -126,8 +257,8 @@ struct HomePage {
             return (parentID ?? card.id, card)
         }
         var families = Dictionary(grouping: matches, by: \.id)
-        // The first visible member sets the lane. Off-page siblings keep
-        // their family ID and show compact rows without a primary card.
+        // The first visible member sets the lane. Siblings whose parent has
+        // not loaded yet keep their family ID and show compact rows.
         return matches.compactMap { member in
             guard let family = families.removeValue(forKey: member.id) else { return nil }
             let children = family.map(\.card).filter { $0.id != member.id }
@@ -137,6 +268,7 @@ struct HomePage {
 }
 
 struct ResultPage: Codable, Sendable {
+    var explore: String? = nil
     let status: String
     var session: String?
     var title: String?
@@ -149,6 +281,8 @@ struct ResultPage: Codable, Sendable {
     var blocked: String?
     var generation: String?
     var command: String?
+    var controls: TurnControls?
+    var prompt: MobilePrompt?
     var code: String?
     var address: String?
     var cards: [HomeCard]?
@@ -157,16 +291,54 @@ struct ResultPage: Codable, Sendable {
     var permissions: String?
     var revision: String?
     var more: Bool?
+    var boardDigest: String?
+    var pinnedOnly: Bool?
+    var theme: MobileTheme?
+    var tasks: [WorkTask]?
+    var shifts: [WorkShift]?
+    var agents: [WorkAgent]?
+    var workDraft: String?
+    var incomplete: Bool?
 }
 
-struct MessageDetail: Codable, Sendable {
+struct WorkTask: Codable, Identifiable, Sendable {
+    let id, text, generation: String
+    let dueOn, session: String?
+    let canDraft, linked: Bool
+}
+
+struct WorkShift: Codable, Identifiable, Sendable {
+    struct Item: Codable, Identifiable, Sendable {
+        let id, title, state: String
+        let brief, check, session: String?
+        let linked: Bool
+    }
+    let id, title, state, startedAt: String
+    let items: [Item]
+    let more: Bool
+}
+
+struct WorkAgent: Codable, Identifiable, Sendable {
+    struct Attempt: Codable, Identifiable, Sendable {
+        let id, state, trigger: String
+        let at: Double
+        let session: String?
+        let linked: Bool
+    }
+    let id, title, state: String
+    let detail, project, model, session, generation: String?
+    let scheduled, linked: Bool?
+    let attempts: [Attempt]?
+}
+
+struct MessageDetail: Codable, Equatable, Sendable {
     let files: [String]?
     let images: Int?
     let markdown: [MarkdownBlock]?
 }
 
 // The wire tree comes from the same parser as the desktop thread. It contains no executable markup.
-struct MarkdownBlock: Codable, Sendable {
+struct MarkdownBlock: Codable, Equatable, Sendable {
     let t: String
     let c: [MarkdownBlock]?
     let v: String?
@@ -200,7 +372,8 @@ actor Phone {
         let data = try encoder.encode(request)
         let uploading = request.images?.isEmpty == false
         let timeout: Duration = uploading ? .seconds(90) : .seconds(10)
-        guard data.count <= (uploading ? 14 * 1024 * 1024 : 8192) else { throw PilotError.oversized }
+        let fits = request.isControl ? !uploading && data.count < 8192 : data.count <= (uploading ? 14 * 1024 * 1024 : 8192)
+        guard fits else { throw PilotError.oversized }
         if let permitted, !(await permitted()) { throw PilotError.inactive }
         try Task.checkCancellation()
         let stream = try await client.connect(port: 8642)

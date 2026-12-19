@@ -188,7 +188,7 @@ export function resultTexts(content: unknown): string[] {
   return isRecord(content) ? resultTexts(content.content ?? content.output) : []
 }
 
-/** Whether the script names this ticket id whole (a script naming INT-2426 does not name INT-24). */
+/** Whether the script names the whole ticket ID, including its full issue number. */
 const namesId = (script: string, id: string): boolean => wholeTicketId(id).test(script)
 
 const isQuote = (c: string | undefined): boolean => c === '"' || c === "'" || c === '`'
@@ -413,7 +413,7 @@ export class ToolCallLineReader {
   /**
    * `by`: the session whose line it is, which published any artifact it names. A line of another session than this
    * record's (see the constructor) is foreign: nothing in it was created here. `failed`: the result says the call
-   * failed (Claude's is_error); an artifact call that failed published, retitled and deleted nothing.
+   * failed (Claude's is_error).
    */
   private result(id: unknown, content: unknown, at: number, by: string | null, failed = false): void {
     const foreign = this.nativeRef !== undefined && by !== this.nativeRef
@@ -423,7 +423,7 @@ export class ToolCallLineReader {
     this.pending.delete(id)
     // A routine is known as of its result line's time; a line without one (a copy of the request) cannot be placed.
     if (call.routine) {
-      if (!Number.isNaN(at)) addRoutineResult(call.routine, resultTexts(content), at, this.routines)
+      if (!failed && !Number.isNaN(at)) addRoutineResult(call.routine, resultTexts(content), at, this.routines)
       return
     }
     if (call.artifact) {

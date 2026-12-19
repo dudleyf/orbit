@@ -8,7 +8,7 @@ import { openSettingsSection } from './settingsPage'
 const NOW = Date.now()
 const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
 const session = (id: string, title: string) =>
-  outsideRow({ id, title, folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}` })
+  outsideRow({ id, title, folder: '~/work/harbor', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}` })
 
 // Each test opens its own session: a session's toggle is kept for the window, which is this module.
 const outside = [session('w1', 'Tidy the release script'), session('w2', 'Vendor review'), session('w3', 'Draft the notes'), session('w4', 'Fix the hook')]

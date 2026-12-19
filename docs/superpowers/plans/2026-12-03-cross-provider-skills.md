@@ -16,7 +16,7 @@ method. The renderer shows a combobox menu built on the Search bar's pattern.
 **Tech Stack:** TypeScript, Electron (main, preload, React renderer), vitest (jsdom for renderer, node for live),
 `node:fs/promises`, the existing JSON-RPC clients for Codex app-server and ACP.
 
-**Spec:** `docs/superpowers/specs/2026-12-03-cross-provider-skills-design.md` (approved 2026-12-03, TOOL-29). Read it
+**Spec:** `docs/superpowers/specs/2026-12-03-cross-provider-skills-design.md` (approved 2026-12-03). Read it
 before any task.
 
 ## Global Constraints
@@ -33,12 +33,11 @@ before any task.
 - Tool-less runs (`cfg.tools === 'none'`) and housekeeping get no injection.
 - Live checks against real Codex run in temp folders, and `pnpm codex:tidy` runs after them. Never launch Orbit through
   LaunchServices; never run a worktree `pnpm dev` on the real data root.
-- Commit messages end with `(TOOL-29)` and carry the `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` trailer.
 - No em dashes in code comments, copy or docs.
 
 ## Review Focus
 
-1. A message that starts with a path (`/Users/chad/x.png is broken`) or an unknown `/word` is sent as plain text,
+1. A message that starts with a path (`/Users/example/x.png is broken`) or an unknown `/word` is sent as plain text,
    unchanged. Pinned in Task 2 (`commandCall`).
 2. A skill folder with no `SKILL.md`, unreadable frontmatter, a broken symlink, a name that is not a safe path segment,
    or a source folder that does not exist is skipped (logged once), never thrown. Pinned in Task 3.
@@ -103,7 +102,7 @@ plus its arguments, `probe-beta` answers `BETA-4402`). Cheapest models: Claude `
 - [ ] **Step 5: Gate.** If Step 1 or Step 2 fails, STOP: do not start Tasks 7 or 8 (Step 1) or Task 8 (Step 2); report
   the failure output to Chad (the alternatives are an app-server per folder, or Antigravity skills lost on resume,
   both his call). If Step 3 shows `/loop` is not available under `-p`, STOP Task 6 and report.
-- [ ] **Step 6: Commit** `test: live probes for skill injection and /loop (TOOL-29)`.
+- [ ] **Step 6: Commit** `test: live probes for skill injection and /loop`.
 
 ### Task 2: Shared command types and parsing
 
@@ -138,7 +137,7 @@ plus its arguments, `probe-beta` answers `BETA-4402`). Cheapest models: Claude `
 - [ ] **Step 1: Write the failing tests** in `tests/shared/commands.test.ts`:
   - `commandCall finds an exact name and its arguments`: list `[{name:'review',...}]`, `'/review  the auth flow '`
     returns `{ name: 'review', args: 'the auth flow' }`; `'/review'` returns `{ name: 'review', args: '' }`.
-  - `commandCall leaves paths and unknown words as text`: `'/Users/chad/a.png is broken'`, `'/reviewer x'`,
+  - `commandCall leaves paths and unknown words as text`: `'/Users/example/a.png is broken'`, `'/reviewer x'`,
     `'please /review'`, `''` all return null.
   - `commandCall is case-sensitive and allows a leading newline only as whitespace`: `'/Review'` null; `'\n/review'`
     returns the call.
@@ -149,7 +148,7 @@ plus its arguments, `probe-beta` answers `BETA-4402`). Cheapest models: Claude `
 - [ ] **Step 3: Implement** `src/shared/commands.ts` and the three type additions. No adapter implements the new
   optional methods yet.
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm vitest run tests/shared/commands.test.ts`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: shared slash command types and parsing (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: shared slash command types and parsing`.
 
 ### Task 3: Skill discovery
 
@@ -190,7 +189,7 @@ stripped (no YAML dependency). A name must match `/^[A-Za-z0-9][A-Za-z0-9._-]*$/
 - [ ] **Step 2: Run** `pnpm vitest run tests/main/skills/discover.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** `src/main/skills/discover.ts`. Skips log once per path via `console.warn('[orbit] ...')`.
 - [ ] **Step 4: Run** the test. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: discover skills from every provider's folders (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: discover skills from every provider's folders`.
 
 ### Task 4: Injection folders
 
@@ -228,7 +227,7 @@ its tree writable first.
 - [ ] **Step 2: Run** `pnpm vitest run tests/main/skills/inject.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the test. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: per-folder skill injection folders (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: per-folder skill injection folders`.
 
 ### Task 5: Claude: inject with --add-dir and report commands
 
@@ -260,7 +259,7 @@ its tree writable first.
   `Proc`, and marks `terminal: true` on the names its latest system/init lists as terminal-only. Before the first
   system/init it marks none; the catalog (Task 9) filters with its cached terminal names too.
 - [ ] **Step 4: Run** the test files. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: claude sessions load foreign skills and report commands (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: claude sessions load foreign skills and report commands`.
 
 ### Task 6: Claude: /loop keeps the session alive
 
@@ -289,7 +288,7 @@ its tree writable first.
 - [ ] **Step 3: Implement.** The idle path needs no change beyond the job kind: `jobsPending` already keeps the child.
   "Process gone means no jobs" (`store/external.ts liveJobs`) already ends a loop with its child.
 - [ ] **Step 4: Run** them. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: claude /loop keeps its session alive, Stop ends it (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: claude /loop keeps its session alive, Stop ends it`.
 
 ### Task 7: Codex: roots lock, skill input, commands, goal pause
 
@@ -328,7 +327,7 @@ call answers. Not applied to tool-less runs.
 - [ ] **Step 3: Implement.** Track `goalActive` per session from `thread/goal/updated` and `thread/goal/cleared`.
   Turns Codex starts toward a goal are handled by the existing notification path; they skip the lock (spec decision 8).
 - [ ] **Step 4: Run** the test. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: codex sessions load foreign skills, run skills and commands (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: codex sessions load foreign skills, run skills and commands`.
 
 ### Task 8: Antigravity: additionalDirectories and commands
 
@@ -350,7 +349,7 @@ call answers. Not applied to tool-less runs.
 - [ ] **Step 3: Implement.** Keep `availableCommands` per `sessionId` on the connection, read from every
   `available_commands_update` (today only the tool-less guard reads it).
 - [ ] **Step 4: Run** the test. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: antigravity sessions load foreign skills and report commands (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: antigravity sessions load foreign skills and report commands`.
 
 ### Task 9: Command catalog, IPC, supervisor and reply rules
 
@@ -396,7 +395,7 @@ first.
   interrupt or `run.failed`. `replyToSession` classifies before `withShellContext` and, for a command, sends without the
   shells and leaves them held.
 - [ ] **Step 4: Run** the test files. Expected: PASS.
-- [ ] **Step 5: Commit** `feat: command catalog, IPC and command delivery rules (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: command catalog, IPC and command delivery rules`.
 
 ### Task 10: The `/` menu in both composers
 
@@ -440,7 +439,7 @@ model picker is live (start mode; goal composer on New run); `/clear` only in re
   tokens only, no new colors.
 - [ ] **Step 4: Run** the tests. Expected: PASS. Then `ORBIT_HOME=$(mktemp -d) pnpm dev` (or the fixture preview),
   type `/` in the board composer and in a thread, and screenshot both.
-- [ ] **Step 5: Commit** `feat: slash command menu in the composers (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: slash command menu in the composers`.
 
 ### Task 11: Supported features and end-to-end live tests
 
@@ -464,4 +463,4 @@ model picker is live (start mode; goal composer on New run); `/clear` only in re
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm test`, then
   `ORBIT_LIVE=1 pnpm vitest run --config vitest.live.config.ts tests/live/skills.live.test.ts` and `pnpm codex:tidy`.
   Expected: all PASS.
-- [ ] **Step 5: Commit** `feat: slash commands listed as supported on every provider (TOOL-29)`.
+- [ ] **Step 5: Commit** `feat: slash commands listed as supported on every provider`.

@@ -43,7 +43,7 @@ export function NextStepCard({ ask, onPick, disabled, held, folder }: NextStepCa
               key={i}
               hierarchy={i === 0 ? 'primary' : 'secondary'}
               size="sm"
-              className={shared.verbatimControl}
+              className={shared.verbatim}
               disabled={answer.locked || disabled}
               onClick={() => answer.send(() => onPick(label))}
             >

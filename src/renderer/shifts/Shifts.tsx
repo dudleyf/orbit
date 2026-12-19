@@ -6,12 +6,12 @@ import type { OrbitBridge } from '../../shared/types'
 import { ColumnIcon } from '../board/status'
 import { Section } from '../foryou/ForYou'
 import taskStyles from '../foryou/ForYou.module.css'
-import shared from '../shared.module.css'
 import { useAction } from '../state/useAction'
 import { AddBox } from './AddBox'
 import { ShiftBrief } from './ShiftBrief'
 import { ShiftGroupCard } from './ShiftGroupCard'
 import { RunItemRow, ShiftItemRow, type FolderSource } from './ShiftItemRow'
+import composerStyles from '../composer/SessionComposer.module.css'
 import styles from './Shifts.module.css'
 import { useShiftDrag } from './useShiftDrag'
 import { findRun, useShiftRun, useShiftSettings } from './useShifts'
@@ -74,7 +74,7 @@ export function Shifts({ bridge, state, selectedRunId, now, onSelectRun, onOpenS
       <div className={styles.scroll}>
         <Queue bridge={bridge} state={state} settings={settings} now={now} onSelectRun={onSelectRun} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} />
       </div>
-      <div className={styles.dock}>
+      <div className={composerStyles.dock}>
         {/* Once both are read, so it never shows the wrong model or where the work goes. */}
         <div className={styles.measure}>{settings && state && <AddBox bridge={bridge} groups={state.groups} settings={settings} />}</div>
       </div>
@@ -118,7 +118,7 @@ function Queue({ bridge, state, settings, now, onSelectRun, onOpenSession, onOpe
           Shifts
         </Text>
         {settings && (
-          <Button hierarchy="ghost" size="sm" endIcon={<ChevronRight />} className={`${styles.night} ${shared.verbatimControl}`} onClick={onOpenSettings}>
+          <Button hierarchy="ghost" size="sm" endIcon={<ChevronRight />} className={styles.night} onClick={onOpenSettings}>
             {nightLine(settings)}
           </Button>
         )}

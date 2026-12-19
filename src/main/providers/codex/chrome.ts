@@ -6,7 +6,7 @@ import type { JsonValue } from './protocol/serde_json/JsonValue'
  * (`node_repl`) whose BROWSER_USE_AVAILABLE_BACKENDS lists the browsers it may drive (`chrome,iab,mcpapps`). Turning the
  * Chrome plugin or `features.browser_use_external` off for a thread leaves Chrome reachable; dropping `chrome` from
  * that list takes it away, and a thread's `config` merges over the server's other settings (both probed live with
- * codex 0.173.0-alpha.4.1, 2026-12-04, TOOL-77). The runtime is found by that variable, not by the server's name.
+ * codex 0.173.0-alpha.4.1, 2026-12-04). The runtime is found by that variable, not by the server's name.
  */
 const BACKENDS_VAR = 'BROWSER_USE_AVAILABLE_BACKENDS'
 const CHROME_BACKEND = 'chrome'

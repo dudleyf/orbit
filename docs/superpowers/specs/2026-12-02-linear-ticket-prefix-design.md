@@ -5,7 +5,7 @@ Chad, 2026-12-02. Status: agreed in conversation; this records it.
 ## Intent
 
 When a session creates a Linear ticket, Orbit knows, and every place that session's title shows leads with the
-ticket's identifier (`INT-2548`) in a color that says where the ticket stands, so finished tickets read at a glance.
+ticket's identifier (`SAMPLE-7548`) in a color that says where the ticket stands, so finished tickets read at a glance.
 Hover or click shows the ticket's state and description; click a ticket to open it in Linear.
 
 ## Decisions (Chad)
@@ -35,10 +35,10 @@ A multi-ticket chip is done-colored when all are done (or canceled), working-col
 otherwise.
 
 ```
-[INT-2548] Vale 3P: move migrations to Kysely            (single, in progress: blue)
-[⧉ 4/9]    Vale 3P plan and tickets                       (several, some started)
-  hover ->  INT-2548  In Progress  Atlas community edition cannot migrate views...
-            INT-2549  Done         Nine views in the vale schema...
+[SAMPLE-7548] Harbor: make imports resumable            (single, in progress: blue)
+[⧉ 4/9]    Harbor import plan                       (several, some started)
+  hover ->  SAMPLE-7548  In Progress  Save the last completed batch to resume an import...
+            SAMPLE-7549  Done         Reject invalid rows and report their numbers...
 ```
 
 ## How

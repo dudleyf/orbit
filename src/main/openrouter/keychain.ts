@@ -5,7 +5,7 @@ import { NOT_AN_OPENROUTER_KEY, OPENROUTER_KEY_PATTERN } from '../../shared/open
 import { defaultOrbitHome } from '../paths'
 
 /*
- * Orbit's OpenRouter key in the macOS Keychain, through Apple's `security` tool (TOOL-410). The key is written on
+ * Orbit's OpenRouter key in the macOS Keychain, through Apple's `security` tool. The key is written on
  * `security -i`'s stdin, never in an argument, so it never shows in a process list; it is checked against
  * OPENROUTER_KEY_PATTERN first, so it cannot break out of the quoted command line. An item `security` made reads back
  * silently through `security` (Codex's auth command reads it per request, route.ts).

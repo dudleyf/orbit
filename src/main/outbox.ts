@@ -223,6 +223,12 @@ export class Outbox {
     return false
   }
 
+  /** Direct sends, provider Stops and settings changes can run even when no message is queued. */
+  get hasPendingOperations(): boolean {
+    for (const line of this.lines.values()) if (line.sends.size > 0 || line.stop || line.changes) return true
+    return false
+  }
+
   /** The key's Stop under way, if any. */
   stopOf(key: string): Promise<void> | undefined {
     return this.lines.get(key)?.stop ?? undefined

@@ -23,7 +23,7 @@ const groupCard = (cards: BoardCard[]) => {
 }
 
 describe("the dot's card", () => {
-  const dot = (over: Partial<OutsideRow> = {}) => row('kora', { provider: 'dot', cardKey: 'dot:room', ...over })
+  const dot = (over: Partial<OutsideRow> = {}) => row('mira', { provider: 'dot', cardKey: 'dot:room', ...over })
   const stale = { lastActivityAt: at(5 * RECENT_MS), recordActivityAt: at(5 * RECENT_MS) }
   const keys = (cards: BoardCard[], column: string) => cards.filter((c) => c.column === column).map((c) => c.key)
 

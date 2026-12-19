@@ -9,7 +9,6 @@ import {
   claudeProjectsDir,
   findTranscript,
   INTERRUPTED_PREFIX,
-  isOrbitOrigin,
   isPromptEntry,
   machineWritten,
   NextStepQuestion,
@@ -17,6 +16,7 @@ import {
   orbitReplyParts,
   pdfDocumentName,
   peerMessages,
+  queuedPrompt,
   OrbitTurns,
   replyHash,
   textOf,
@@ -69,21 +69,6 @@ function claudeTaskUpdate(name: string, input: unknown): TaskUpdate | null {
   const start = Number.isInteger(args['start']) ? (args['start'] as number) : null
   const done = stepNumbers(args['done'])
   return done.length > 0 || start !== null ? { kind: 'mark', done, start } : null
-}
-
-/**
- * A message sent while a turn ran, which the CLI records only as a `queued_command` attachment, as a user line; null
- * for any other line. It reads as typed when its origin is human, or absent with plain text (machineWritten); Orbit's
- * is marked meta so only orbitReplies can accept it; any other sender is dropped. The line's own meta flag stands.
- */
-function queuedPrompt(e: Entry): Entry | null {
-  const a = e.type === 'attachment' && isRecord(e.attachment) ? e.attachment : null
-  if (a?.['type'] !== 'queued_command' || a['commandMode'] !== 'prompt') return null
-  const origin = a['origin']
-  const fromOrbit = isOrbitOrigin(origin)
-  const typed = origin === undefined ? !machineWritten(textOf(a['prompt'])) : isRecord(origin) && origin['kind'] === 'human'
-  if (!typed && !fromOrbit) return null
-  return { ...e, type: 'user', isMeta: Boolean(e.isMeta || a['isMeta']) || fromOrbit, origin, message: { content: a['prompt'] } }
 }
 
 /** A message in the CLI's queue, with its replyHash for matching the line that takes it. */
@@ -142,7 +127,12 @@ function recordedTexts(e: Entry, replies: string[]): Set<string> {
  * in the CLI's queue at the end (enqueued, and not yet folded into a turn or recorded as one's prompt) are `waiting`,
  * plain text only; a queue line names no sender, so the caller decides whose they are.
  */
-export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
+export const parseClaudeThread = (lines: RecordLine[]): ParsedThread => parseLines(lines, false)
+
+/** A subagent transcript holds sidechain lines, including a dispatch prompt that may be marked meta. */
+export const parseClaudeSubagentThread = (lines: RecordLine[]): ParsedThread => parseLines(lines, true)
+
+function parseLines(lines: RecordLine[], sidechain: boolean): ParsedThread {
   const items: ThreadItem[] = []
   const taskCalls: TaskCall[] = []
   const failedCalls: string[] = []
@@ -155,9 +145,11 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
   const renaming = new OrbitTurns(['rename'])
   /** The next-step question the latest turn ended on, still open (Thread.ask). */
   const nextStep = new NextStepQuestion()
+  // The dispatch prompt is only in the first chunk when a record is parsed in pieces.
+  let promptTaken = !sidechain || (lines[0]?.offset ?? 0) !== 0
   for (const line of lines) {
     const read = parseJsonObject<Entry>(line.text)
-    if (!read || read.isSidechain) continue
+    if (!read || Boolean(read.isSidechain) !== sidechain) continue
     if (read.type === 'queue-operation') {
       followQueue(queue, read, line)
       continue
@@ -188,7 +180,9 @@ export function parseClaudeThread(lines: RecordLine[]): ParsedThread {
         }
         continue
       }
-      if (!isPromptEntry(e)) continue
+      const prompt = !promptTaken && !toolResult
+      if (prompt) promptTaken = true
+      if (!prompt && !isPromptEntry(e)) continue
       // Files Orbit sent by path ride ahead of the words (typedParts); they show as files, not as text.
       const { text: raw, files: byPath } = typedParts(textOf(e.message?.content))
       if (raw.startsWith(INTERRUPTED_PREFIX)) continue

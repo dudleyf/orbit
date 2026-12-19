@@ -4,6 +4,7 @@ import { childPinKey } from '../../src/shared/board'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { OutsideRow, WorktreeCleanup } from '../../src/shared/types'
+import { findFamilyPanel, sessionRow } from './familyPanel'
 import { outsideRow } from './helpers'
 
 const top = outsideRow({ id: 't', firstMessage: 'Tree ask' })
@@ -39,15 +40,15 @@ describe('Mark done from a session thread', () => {
     expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it("from a side session's tab, marks only that side session done and stays on its thread", async () => {
+  it("from a side session, marks only that side session done and stays on its thread", async () => {
     const side = outsideRow({ id: 'c', firstMessage: 'Side ask', parentId: 't' })
     const { setDone } = await openOn('c', [top, side])
     fireEvent.click(screen.getByRole('button', { name: 'Mark done' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'true'))
     expect(setDone.mock.calls).toEqual([['c', true]])
     expect(onThread('Side ask')).toBeInTheDocument()
-    // The top session is untouched: its own tab's check is still clear.
-    fireEvent.click(screen.getByRole('tab', { name: /Tree ask/ }))
+    // The top session, pinned in the panel, is untouched: its own check is still clear.
+    fireEvent.click(sessionRow(await findFamilyPanel()))
     await screen.findByRole('heading', { name: 'Tree ask' })
     expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
   })
@@ -61,7 +62,7 @@ describe('Mark done from a session thread', () => {
     cleanup()
     await openOn('c', [{ ...top, lastActivityAt: active, recordActivityAt: active }, { ...side, ...marked }])
     expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(screen.getByRole('tab', { name: /Tree ask/ }))
+    fireEvent.click(sessionRow(await findFamilyPanel()))
     await screen.findByRole('heading', { name: 'Tree ask' })
     expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
   })
@@ -88,7 +89,7 @@ describe('Mark done from a session thread', () => {
   })
 
   describe('a session in a worktree', () => {
-    const tree = { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' }
+    const tree = { name: 'fix-login', path: '~/work/harbor/.claude/worktrees/fix-login' }
     const inTree = { ...top, folder: tree.path, worktree: tree }
     /** Holds the worktree cleanup until the test settles it. */
     const holdCleanup = (bridge: Awaited<ReturnType<typeof openOn>>['bridge']) => {

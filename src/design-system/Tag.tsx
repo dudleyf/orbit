@@ -21,7 +21,7 @@ export type TagProps = TagBaseProps &
     | {
         /** Makes the tag one Chad can take away: a remove button after its label, which calls this. */
         onRemove(): void
-        /** The remove button's accessible name, as "Remove folder vale". */
+        /** The remove button's accessible name, as "Remove folder harbor". */
         removeLabel: string
         removeDisabled?: boolean
       }

@@ -55,10 +55,11 @@ export const toollessAgentMarkdown = (name: string): string =>
   })
 
 /**
- * The commands agy offers a session run as a tool-less agent (checked live, agy 1.5.22). Any other means agy fell
+ * Tool-less sessions on agy 1.5.22 offer plan, grill-me and learn. On 1.6.0 they offer plan, learn and usage
+ * (token and quota display). Both sets were checked live. Any other command means agy fell
  * back to a wider agent, so the session fails closed; an agy update that changes this set fails loudly.
  */
-export const TOOLLESS_AGENT_COMMANDS: readonly string[] = ['plan', 'grill-me', 'learn']
+export const TOOLLESS_AGENT_COMMANDS: readonly string[] = ['plan', 'grill-me', 'learn', 'usage']
 
 /**
  * How long a new or resumed tool-less session may take to report its commands, the one place agy says which agent it

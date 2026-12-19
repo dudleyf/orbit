@@ -12,7 +12,7 @@ type Json = Record<string, unknown>
 
 const SERVERS: FakeMcpServer[] = [
   { name: 'codex_apps', pluginId: null },
-  { name: 'swarm', pluginId: null },
+  { name: 'beacon', pluginId: null },
   { name: 'node_repl', pluginId: null },
   { name: 'cua_repl', pluginId: 'unified-computer-use@openai-bundled' },
 ]
@@ -93,7 +93,7 @@ describe('CodexHousekeeper', () => {
       }
       expect(Object.keys(features).sort()).toEqual([...DISABLED_FEATURES].sort())
       expect(Object.values(features).every((v) => v === false)).toBe(true)
-      expect(config['mcp_servers'], task).toEqual({ swarm: { enabled: false }, node_repl: { enabled: false } })
+      expect(config['mcp_servers'], task).toEqual({ beacon: { enabled: false }, node_repl: { enabled: false } })
     }
   })
 
@@ -105,7 +105,7 @@ describe('CodexHousekeeper', () => {
     await hk.run('title', 'c')
     expect(spawned.map((s) => s.child.sent('mcpServerStatus/list').length)).toEqual([1, 1, 0])
     const config = params(spawned[2]!.child, 'thread/start')['config'] as Json
-    expect(config['mcp_servers']).toEqual({ swarm: { enabled: false }, node_repl: { enabled: false } })
+    expect(config['mcp_servers']).toEqual({ beacon: { enabled: false }, node_repl: { enabled: false } })
   })
 
   it('a server added to config.toml after the first call is disabled on the next call', async () => {
@@ -115,7 +115,7 @@ describe('CodexHousekeeper', () => {
     const { hk, spawned } = setup(() => new FakeCodexServer({ finalText: '{"title":"T"}', servers: lists[Math.min(n++, 1)] }), config)
     await hk.run('title', 'a')
     expect((params(spawned[0]!.child, 'thread/start')['config'] as Json)['mcp_servers']).toEqual({
-      swarm: { enabled: false },
+      beacon: { enabled: false },
       node_repl: { enabled: false },
     })
     // Unchanged file: the cached list is reused (no listing on the second app-server).
@@ -126,7 +126,7 @@ describe('CodexHousekeeper', () => {
     await hk.run('title', 'c')
     expect(spawned[2]!.child.sent('mcpServerStatus/list')).toHaveLength(1)
     expect((params(spawned[2]!.child, 'thread/start')['config'] as Json)['mcp_servers']).toEqual({
-      swarm: { enabled: false },
+      beacon: { enabled: false },
       node_repl: { enabled: false },
       added_later: { enabled: false },
     })
@@ -151,7 +151,7 @@ describe('CodexHousekeeper', () => {
   it('rejects the ticket refresh without spawning: Codex housekeeping has no connectors', async () => {
     const spawn = vi.fn()
     const hk = new CodexHousekeeper({ binPath: '/fake/codex', spawn })
-    await expect(hk.run('tickets', 'INT-1')).rejects.toThrow(/Codex backend has no connectors/)
+    await expect(hk.run('tickets', 'SAMPLE-5001')).rejects.toThrow(/Codex backend has no connectors/)
     expect(spawn).not.toHaveBeenCalled()
   })
 

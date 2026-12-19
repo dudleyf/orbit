@@ -8,7 +8,7 @@ import { errorMessage } from '../../shared/errors'
 import { isActive, runWorking } from '../../shared/status'
 import { isScratchName } from '../../shared/thread'
 import type { Run } from '../../shared/types'
-import { isInside, orbitHome, scratchRoot } from '../paths'
+import { directoryIdentity, isInside, orbitHome, scratchRoot } from '../paths'
 import { serialByKey } from '../serial'
 import { newScratchFolder } from '../sessions'
 import { stmt } from '../store/db'
@@ -36,9 +36,9 @@ function storage(name: string): string {
 }
 
 function identity(folder: string): string {
-  const info = lstatSync(folder, { bigint: true })
-  if (!info.isDirectory() || realpathSync(folder) !== folder) throw new Error('Scratch folder was replaced')
-  return `${info.dev}:${info.ino}:${info.birthtimeNs}`
+  const id = directoryIdentity(folder)
+  if (id === null || realpathSync(folder) !== folder) throw new Error('Scratch folder was replaced')
+  return id
 }
 
 export function verifyWorkspace(work: Workspace, run?: Run): void {

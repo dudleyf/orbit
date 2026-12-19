@@ -2,16 +2,23 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { setSetting } from '../../../src/main/store/settings'
+import { APPEARANCE_KEY, mobileColors, WINDOW_GROUND_KEY } from '../../../src/shared/themes'
+import { mobileAlerts } from '../../../src/main/mobile/alerts'
+import { boardRows } from '../../../src/main/outside/file'
 import { mobileHome } from '../../../src/main/mobile/home'
-import { makeGroup, setPinned } from '../../../src/main/store/board'
-import { getRun, listBoardRuns, setNativeRef } from '../../../src/main/store/runs'
+import { boardLayout, makeGroup, setPinned, ungroup } from '../../../src/main/store/board'
+import { getRun, listBoardRuns, setNativeRef, setRunDone } from '../../../src/main/store/runs'
 import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { choiceForModel, listedModels } from '../../../src/shared/models'
-import { childPinKey, groupCardKey, sessionRefKey } from '../../../src/shared/board'
+import { arrangeBoard, boardFamilies, childPinKey, groupCardKey, sessionRefKey } from '../../../src/shared/board'
+import { PREVIOUS_MS } from '../../../src/shared/outside'
+import { pinnedTabs } from '../../../src/renderer/tabs/pinnedTabs'
 import type { CliProvider } from '../../../src/shared/types'
 import { pilot } from './host'
 
 type Board = {
+  theme: { id: string }
   status: string
   models: { id: string; effort: string }[]
   projects: { id: string; label: string }[]
@@ -19,6 +26,7 @@ type Board = {
     session: string
     title: string
     pinned: boolean
+    pin?: { generation: string; pinned: boolean; group?: string }
     group?: string
     parent?: string
     parentTitle?: string
@@ -26,16 +34,21 @@ type Board = {
     differentFolder?: boolean
   }[]
   revision: string
+  boardDigest?: string
 }
 
 async function setup(provider: CliProvider = 'claude') {
   const h = await pilot()
   onTestFinished(h.dispose)
   let active = true
+  let interactive = false
+  let controlRevision = 0
+  const boardChanged = vi.fn()
   const hidden = new Set<string>()
   const model = listedModels(provider, {}).find(m => !m.route)!
   const deps = { ...h.deps, claude: { currentRequest: () => undefined }, providerShown: (p: string) => !hidden.has(p),
-    startingChoice: () => choiceForModel(model.id, false, undefined, provider) }
+    startingChoice: () => choiceForModel(model.id, false, undefined, provider),
+    interactive: () => interactive, controlRevision: () => controlRevision, boardChanged }
   const connect = () => mobileHome(deps, 'phone', () => active)
   const handle = connect()
   const send = (value: object) => handle('phone', value)
@@ -43,8 +56,37 @@ async function setup(provider: CliProvider = 'claude') {
   const page = await board()
   const start = { action: 'start', project: page.projects[0]!.id, text: 'Start a test', revision: page.revision,
     model: page.models[0]!.id, effort: page.models[0]!.effort, id: 'first' }
-  return { ...h, deps, start, hidden, connect, handle, send, board, page, revoke: () => { active = false } }
+  return { ...h, deps, start, hidden, connect, handle, send, board, page, revoke: () => { active = false },
+    controls: (enabled: boolean) => { interactive = enabled; controlRevision++ }, boardChanged }
 }
+
+it('follows only the Mac color choice on board, open conversation and reconnect reads', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const read = { action: 'read', session: h.page.cards[0]!.session }
+  expect(h.page).toMatchObject({ theme: { id: 'default' } })
+  setSetting(db, APPEARANCE_KEY, '{"color":"nord","text":"paper","icon":"seti"}')
+  expect((await h.board()).theme).toEqual({ id: 'nord' })
+  setSetting(db, APPEARANCE_KEY, '{"color":"light"}')
+  expect(await h.send(read)).toMatchObject({ theme: { id: 'light' } })
+  expect(await h.connect()('phone', { action: 'read' })).toMatchObject({ theme: { id: 'light' } })
+  for (const value of ['broken', '{"color":"bad id"}', '{}']) {
+    setSetting(db, APPEARANCE_KEY, value)
+    expect(await h.send(read)).toMatchObject({ status: 'ok', theme: { id: 'default' } })
+  }
+})
+
+it('sends only bounded resolved colors for the active file theme', async () => {
+  const h = await setup()
+  const colors = mobileColors(() => [255, 255, 255, 255])!
+  const customTheme = { id: 'custom', colors: { ...colors, extra: 'private' }, file: 'private.json' }
+  const { db } = h.deps
+  setSetting(db, WINDOW_GROUND_KEY, JSON.stringify({ kind: 'light', background: '#fff', customTheme }))
+  setSetting(db, APPEARANCE_KEY, '{"color":"custom"}')
+  expect((await h.board()).theme).toEqual({ id: 'custom', light: true, colors })
+  setSetting(db, APPEARANCE_KEY, '{"color":"slate"}')
+  expect((await h.board()).theme).toEqual({ id: 'slate' })
+})
 
 it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s card across reconnects', async provider => {
   const h = await setup(provider)
@@ -128,6 +170,201 @@ it('reflects desktop group pins and opens a new Scratch thread without exposing 
   expect(cards.every(c => c.group === 'One project' && c.pinned)).toBe(true)
   expect(cards).toMatchObject([{ section: 'Needs you', detail: 'Approval' }, { section: 'Working', detail: '' }])
   expect(projects).toHaveLength(2)
+})
+
+function pinRequest(card: Board['cards'][number], pinned = !card.pin!.pinned) {
+  return { action: 'pin', session: card.session, generation: card.pin!.generation, pinned }
+}
+
+it('writes canonical pins, broadcasts once, and rejects replay even after desktop returns to the original state', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const run = getRun(db, h.runId)!
+  const key = sessionRefKey(run.provider, run.nativeRef!)
+  h.controls(true)
+  const pin = pinRequest((await h.board()).cards[0]!)
+  expect(await h.send({ ...pin, pinned: false })).toEqual({ status: 'ok' })
+  expect(h.boardChanged).not.toHaveBeenCalled()
+  expect(await h.send(pin)).toEqual({ status: 'ok' })
+  expect(boardLayout(db).pinned).toEqual([key])
+  expect(await h.connect()('phone', pin)).toEqual({ status: 'stale' })
+  expect(h.boardChanged).toHaveBeenCalledTimes(1)
+  const unpin = pinRequest((await h.board()).cards[0]!)
+  expect(unpin.pinned).toBe(false)
+  setPinned(db, key, false)
+  expect((await h.board()).cards[0]).toMatchObject({ pinned: false, pin: { pinned: false } })
+  expect(await h.connect()('phone', pin)).toEqual({ status: 'stale' })
+  expect(boardLayout(db).pinned).toEqual([])
+  setPinned(db, key, true)
+  expect(await h.send(unpin)).toEqual({ status: 'stale' })
+  expect(await h.send(pinRequest((await h.board()).cards[0]!))).toEqual({ status: 'ok' })
+  expect(boardLayout(db).pinned).toEqual([])
+  expect(h.boardChanged).toHaveBeenCalledTimes(2)
+})
+
+it('scopes pin writes to the current Home grant and eligible card', async () => {
+  const h = await setup()
+  expect(h.page.cards[0]!.pin).toBeUndefined()
+  h.controls(true)
+  const pin = pinRequest((await h.board()).cards[0]!)
+  expect(await h.handle('other', pin)).toEqual({ status: 'denied' })
+  expect(await h.send({ ...pin, pinned: 'true' })).toEqual({ status: 'denied' })
+  expect(await h.send({ ...pin, cardKey: 'group:anywhere' })).toEqual({ status: 'denied' })
+  h.controls(false)
+  expect(await h.send(pin)).toEqual({ status: 'denied' })
+  h.controls(true)
+  expect(await h.send(pin)).toEqual({ status: 'stale' })
+  const current = pinRequest((await h.board()).cards[0]!)
+  h.hidden.add('claude')
+  expect(await h.send(current)).toEqual({ status: 'unavailable' })
+  h.hidden.clear()
+  setRunDone(h.deps.db, h.runId, true)
+  expect(await h.send(current)).toEqual({ status: 'unavailable' })
+  setRunDone(h.deps.db, h.runId, false)
+  setNativeRef(h.deps.db, h.runId, 'replacement')
+  expect(await h.send(current)).toEqual({ status: 'unavailable' })
+  h.revoke()
+  expect(await h.send(current)).toEqual({ status: 'denied' })
+  expect(boardLayout(h.deps.db).pinned).toEqual([])
+  expect(h.boardChanged).not.toHaveBeenCalled()
+})
+
+it('writes group and direct side-session pins independently and lists each matching session once', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const parent = getRun(db, h.runId)!
+  const parentKey = sessionRefKey(parent.provider, parent.nativeRef!)
+  const start = (text: string, parentRef?: string) => h.deps.supervisor.startRun('codex',
+    { text, images: [] }, { folder: h.root, parentRef })
+  const child = await start('Side session', parentKey)
+  const sibling = await start('Other side session', parentKey)
+  const other = await start('Other group member')
+  const group = makeGroup(db, [parentKey, sessionRefKey(other.provider, other.nativeRef!)], 'Review')
+  const childKey = childPinKey(sessionRefKey(child.provider, child.nativeRef!))
+  const groupKey = groupCardKey(group.id)
+  const find = async (id: string) => (await h.board()).cards.find(card => card.session.startsWith(id + ':'))!
+  h.controls(true)
+  const parentCard = await find(parent.id)
+  expect(parentCard.pin).toMatchObject({ group: 'Review', pinned: false })
+  expect(await h.send(pinRequest(parentCard))).toEqual({ status: 'ok' })
+  const side = await find(child.id)
+  expect(side).toMatchObject({ pinned: true, parent: parentCard.session, pin: { pinned: false } })
+  expect(await h.send(pinRequest(side))).toEqual({ status: 'ok' })
+  expect(boardLayout(db).pinned).toEqual([groupKey, childKey])
+
+  const filtered = await h.send({ action: 'read', pinnedOnly: true }) as Board
+  const ids = filtered.cards.map(card => card.session.split(':')[0])
+  expect(ids).toHaveLength(3)
+  expect(ids).toEqual(expect.arrayContaining([parent.id, other.id, child.id]))
+  expect(ids).not.toContain(sibling.id)
+  expect(await h.send(pinRequest(await find(child.id)))).toEqual({ status: 'ok' })
+  expect(boardLayout(db).pinned).toEqual([groupKey])
+
+  const staleGroup = pinRequest(await find(parent.id))
+  ungroup(db, group.id)
+  expect(await h.send(staleGroup)).toEqual({ status: 'stale' })
+  expect(boardLayout(db).pinned).toEqual([])
+})
+
+it('uses one pin across desktop and iPhone as a side session gains and loses its parent card', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const parent = getRun(db, h.runId)!
+  const parentKey = sessionRefKey(parent.provider, parent.nativeRef!)
+  const child = await h.deps.supervisor.startRun('codex', { text: 'Side session', images: [] }, { folder: h.root, parentRef: parentKey })
+  const key = sessionRefKey(child.provider, child.nativeRef!)
+  const direct = childPinKey(key)
+  const find = async () => (await h.board()).cards.find(card => card.session.startsWith(child.id + ':'))!
+  const desktop = () => {
+    const layout = boardLayout(db)
+    const families = boardFamilies(boardRows(db, [], { home: h.root }), layout, Date.now())
+    return { cards: arrangeBoard(families, layout), tabs: pinnedTabs(families, layout).map(tab => tab.card.key) }
+  }
+  const parentTime = (at: number) => db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at, parent.id)
+  h.controls(true)
+
+  h.hidden.add('claude')
+  const hiddenParent = await find()
+  expect(hiddenParent.parent).toBeUndefined()
+  expect(await h.send(pinRequest(hiddenParent))).toEqual({ status: 'ok' })
+  expect(desktop().tabs).toEqual([direct])
+
+  parentTime(Date.now() - PREVIOUS_MS - 1)
+  expect(desktop().cards).toMatchObject([{ key, pinned: true }])
+  setPinned(db, key, true)
+  expect(desktop().tabs).toEqual([direct])
+  setPinned(db, key, false)
+  expect(desktop().tabs).toEqual([])
+
+  expect(await h.send(pinRequest(await find()))).toEqual({ status: 'ok' })
+  expect(desktop().tabs).toEqual([direct])
+  parentTime(Date.now())
+  h.hidden.clear()
+  expect((await find()).parent).toBe(h.page.cards[0]!.session)
+  setPinned(db, direct, true)
+  expect(desktop().tabs).toEqual([direct])
+  expect(await h.send(pinRequest(await find()))).toEqual({ status: 'ok' })
+  expect(desktop().tabs).toEqual([])
+  expect((await find()).parent).toBe(h.page.cards[0]!.session)
+
+  db.prepare('INSERT INTO board_cards (card_key, pinned_at, pin_position) VALUES (?, 5, 1)').run(key)
+  expect(desktop().tabs).toEqual([direct])
+  expect((await find()).pin?.pinned).toBe(true)
+  expect(await h.send(pinRequest(await find()))).toEqual({ status: 'ok' })
+  expect(desktop().tabs).toEqual([])
+
+  parentTime(Date.now() - PREVIOUS_MS - 1)
+  setPinned(db, key, true)
+  const other = await h.deps.supervisor.startRun('codex', { text: 'Group member', images: [] }, { folder: h.root })
+  const group = makeGroup(db, [key, sessionRefKey(other.provider, other.nativeRef!)], 'Review')
+  expect(desktop().tabs).toEqual([groupCardKey(group.id)])
+  const grandchild = await h.deps.supervisor.startRun('codex', { text: 'Nested', images: [] }, { folder: h.root, parentRef: key })
+  parentTime(Date.now())
+  h.hidden.add('claude')
+  const nested = (await h.board()).cards.find(card => card.session.startsWith(grandchild.id + ':'))!
+  expect(nested.pinned).toBe(false)
+  expect(nested.group).not.toBe('Review')
+  setPinned(db, groupCardKey(group.id), false)
+  const beforeAging = await find()
+  expect(beforeAging.pin?.group).toBeUndefined()
+  parentTime(Date.now() - PREVIOUS_MS - 1)
+  expect(await h.send(pinRequest(beforeAging))).toEqual({ status: 'stale' })
+  const afterAging = await find()
+  expect(afterAging.pin?.group).toBe('Review')
+  expect(await h.send(pinRequest(afterAging))).toEqual({ status: 'ok' })
+  expect(desktop().tabs).toEqual([groupCardKey(group.id)])
+})
+
+it('reads a running child’s tall prompt and Markdown independently of its parent', async () => {
+  const h = await setup()
+  const parent = getRun(h.deps.db, h.runId)!
+  const prompt = 'Review the child checkout\n' + 'Check the next line\n'.repeat(160)
+  const child = await h.deps.supervisor.startRun('codex', { text: prompt, images: [] },
+    { folder: h.root, parentRef: sessionRefKey(parent.provider, parent.nativeRef!) })
+  const { cards } = await h.board()
+  const parentSession = h.page.cards[0]!.session
+  const card = cards.find(c => c.session.startsWith(child.id + ':'))!
+  expect(card.parent).toBe(parentSession)
+
+  const read = { action: 'read', session: card.session }
+  const initial = await h.send(read)
+  const waiting = 'Waiting for the Mac to finish.'
+  expect(initial).toMatchObject({ status: 'ok', session: card.session, folder: h.root,
+    blocked: waiting, messages: [prompt], roles: ['user'], lastMessage: expect.any(String) })
+  expect(await h.send({ action: 'reply', id: 'while-running', session: card.session, text: 'Wait' })).toEqual({ status: 'busy' })
+
+  const code = 'console.log("Child output")\n'.repeat(140)
+  const answer = '## Child result\n\n```ts\n' + code + '```'
+  h.codex.emit(child.id, { type: 'message', role: 'assistant', text: answer, final: true })
+  const updated = await h.send(read)
+  expect(updated).toMatchObject({ status: 'ok', session: card.session, messages: [prompt, answer],
+    roles: ['user', 'assistant'], details: [null, { markdown: [
+      expect.objectContaining({ t: 'h' }), expect.objectContaining({ t: 'code', lang: 'ts', v: code.trimEnd() }),
+    ] }], lastMessage: expect.any(String) })
+  if ('lastMessage' in initial && 'lastMessage' in updated) expect(updated.lastMessage).not.toBe(initial.lastMessage)
+  expect(await h.send({ ...read, session: parentSession })).toMatchObject({
+    session: parentSession, messages: ['Check the checkout totals', 'Two checks failed. Should I rerun them?'],
+  })
 })
 
 it('links pinned side sessions to their eligible family root across providers and named groups', async () => {
@@ -237,11 +474,13 @@ it('keeps Full sessions off Home and preserves card identities across pages', as
   const parent = getRun(h.deps.db, h.runId)!
   const child = await start('auto', sessionRefKey(parent.provider, parent.nativeRef!))
   for (let i = 1; i < 30; i++) await start('auto')
-  const first = await h.board()
+  const first = await h.send({ action: 'read', trackBoard: true }) as Board
   expect(first).toMatchObject({ more: true })
   expect(first.cards).toHaveLength(30)
-  const last = await h.send({ action: 'read', offset: 30 }) as Board
-  expect(last).toMatchObject({ more: false })
+  expect(first.boardDigest).toEqual(expect.any(String))
+  expect((await h.board()).boardDigest).toBeUndefined()
+  const last = await h.send({ action: 'read', offset: 30, trackBoard: true }) as Board
+  expect(last).toMatchObject({ more: false, boardDigest: first.boardDigest })
   expect(last.cards).toHaveLength(1)
   expect(new Set([...first.cards, ...last.cards].map(c => c.session)).size).toBe(31)
   expect(last.cards[0]!.session).toBe(h.page.cards[0]!.session)
@@ -249,4 +488,51 @@ it('keeps Full sessions off Home and preserves card identities across pages', as
   expect(side.session.split(':')[0]).toBe(child.id)
   expect(side).toMatchObject({ parentTitle: last.cards[0]!.title, sideSession: true })
   expect(await h.send({ action: 'read', session: side.session })).toMatchObject({ status: 'ok' })
+  renameInOrbit(h.deps.db, parent.provider, parent.nativeRef!, 'Renamed between reads')
+  const changed = await h.send({ action: 'read', offset: 30, trackBoard: true }) as Board
+  expect(changed.cards[0]!.title).toBe('Renamed between reads')
+  expect(changed.boardDigest).not.toBe(first.boardDigest)
+
+  // This idle card sits behind 30 working sessions even after desktop pins it.
+  setPinned(h.deps.db, sessionRefKey(parent.provider, parent.nativeRef!), true)
+  const all = await h.send({ action: 'read', trackBoard: true }) as Board
+  expect(all.cards.some(card => card.session === last.cards[0]!.session)).toBe(false)
+  const pinned = await h.send({ action: 'read', trackBoard: true, pinnedOnly: true }) as Board
+  expect(pinned).toMatchObject({ pinnedOnly: true, more: false, cards: [{ session: last.cards[0]!.session, pinned: true }] })
+  expect(pinned.cards).toHaveLength(1)
+
+  for (const { run } of listBoardRuns(h.deps.db)) {
+    const key = sessionRefKey(run.provider, run.nativeRef!)
+    setPinned(h.deps.db, run.id === child.id ? childPinKey(key) : key, true)
+  }
+  const pinnedFirst = await h.send({ action: 'read', trackBoard: true, pinnedOnly: true }) as Board
+  const pinnedLast = await h.send({ action: 'read', trackBoard: true, pinnedOnly: true, offset: 30 }) as Board
+  expect(pinnedFirst).toMatchObject({ more: true })
+  expect(pinnedLast).toMatchObject({ more: false, boardDigest: pinnedFirst.boardDigest })
+  expect(new Set([...pinnedFirst.cards, ...pinnedLast.cards].map(card => card.session)).size).toBe(31)
+})
+
+it('resolves and marks viewing only for a card still eligible for Home', async () => {
+  const h = await setup()
+  const id = h.page.cards[0]!.session
+  const alerts = mobileAlerts(h.deps, 'phone')
+  const key = JSON.parse(alerts.summary().explore).items[0].key
+  const request = { session: key, id }
+  expect(alerts.foreground(request).session).toBe(id)
+  expect(JSON.parse(alerts.foreground(request).explore).viewing).toBe(key)
+
+  const expectUnavailable = () => {
+    const result = alerts.foreground(request)
+    expect(result.session).toBeUndefined()
+    expect(JSON.parse(result.explore).viewing).toBeUndefined()
+    expect(JSON.parse(result.explore).items).not.toContainEqual(expect.objectContaining({ key }))
+  }
+  h.hidden.add('claude')
+  expectUnavailable()
+  h.hidden.delete('claude')
+  setRunDone(h.deps.db, h.runId, true)
+  expectUnavailable()
+  setRunDone(h.deps.db, h.runId, false)
+  setNativeRef(h.deps.db, h.runId, 'replacement')
+  expectUnavailable()
 })

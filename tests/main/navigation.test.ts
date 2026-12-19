@@ -51,7 +51,7 @@ describe('navigation guards', () => {
     const contents = { on: (event: string, cb: typeof listener) => event === 'did-start-navigation' && (listener = cb) }
     const reload = vi.fn()
     onAppReload(contents as never, app, reload)
-    listener!({ url: 'file:///Users/chad/Desktop/notes.txt', isMainFrame: true, isSameDocument: false })
+    listener!({ url: 'file:///Users/example/Desktop/notes.txt', isMainFrame: true, isSameDocument: false })
     listener!({ url: 'https://example.com/', isMainFrame: true, isSameDocument: false })
     listener!({ url: `${app}#tasks`, isMainFrame: true, isSameDocument: true })
     listener!({ url: app, isMainFrame: false, isSameDocument: false })

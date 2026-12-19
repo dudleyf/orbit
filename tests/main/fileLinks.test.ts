@@ -2,22 +2,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import { openLink, resolveFileHref, revealLink } from '../../src/main/fileLinks'
 
-const HOME = '/Users/chad'
+const HOME = '/Users/example'
 
 describe('resolveFileHref', () => {
   it('reads absolute, home, file: and folder-relative links, dropping the line an agent points at', () => {
-    expect(resolveFileHref('/Users/chad/drafts/front-door.md', null, HOME)).toBe('/Users/chad/drafts/front-door.md')
-    expect(resolveFileHref('~/notes/a.md', null, HOME)).toBe('/Users/chad/notes/a.md')
-    expect(resolveFileHref('file:///Users/chad/My%20Notes/a.md#top', null, HOME)).toBe('/Users/chad/My Notes/a.md')
-    expect(resolveFileHref('src/a.ts#L12', '~/work/vale', HOME)).toBe('/Users/chad/work/vale/src/a.ts')
+    expect(resolveFileHref('/Users/example/drafts/front-door.md', null, HOME)).toBe('/Users/example/drafts/front-door.md')
+    expect(resolveFileHref('~/notes/a.md', null, HOME)).toBe('/Users/example/notes/a.md')
+    expect(resolveFileHref('file:///Users/example/My%20Notes/a.md#top', null, HOME)).toBe('/Users/example/My Notes/a.md')
+    expect(resolveFileHref('src/a.ts#L12', '~/work/harbor', HOME)).toBe('/Users/example/work/harbor/src/a.ts')
     expect(resolveFileHref('src/a.ts#L12-L20', '/repo', HOME)).toBe('/repo/src/a.ts')
     expect(resolveFileHref('src/a.ts:42:7', '/repo', HOME)).toBe('/repo/src/a.ts')
     expect(resolveFileHref('README.md:12', '/repo', HOME)).toBe('/repo/README.md')
     expect(resolveFileHref('src/a.ts:12-20', '/repo', HOME)).toBe('/repo/src/a.ts')
     expect(resolveFileHref('a.ts:L12', '/repo', HOME)).toBe('/repo/a.ts')
     expect(resolveFileHref('docs/a.md?plain=1', '/repo', HOME)).toBe('/repo/docs/a.md')
-    expect(resolveFileHref('file:///Users/chad/a.ts:12', null, HOME)).toBe('/Users/chad/a.ts')
-    expect(resolveFileHref('file://localhost/Users/chad/a.ts#L12', null, HOME)).toBe('/Users/chad/a.ts')
+    expect(resolveFileHref('file:///Users/example/a.ts:12', null, HOME)).toBe('/Users/example/a.ts')
+    expect(resolveFileHref('file://localhost/Users/example/a.ts#L12', null, HOME)).toBe('/Users/example/a.ts')
     expect(resolveFileHref('../b/My%20File.md', '/repo/app', HOME)).toBe('/repo/b/My File.md')
     expect(resolveFileHref('100%done.md', '/repo', HOME)).toBe('/repo/100%done.md')
   })
@@ -60,7 +60,7 @@ describe('openLink', () => {
 
   it("shows a session's orbit:// link in Orbit and touches no file or browser", async () => {
     const d = deps({})
-    const url = 'orbit://session/claude/861b72b9-647e-4c1d-9902-2dae233feda9'
+    const url = 'orbit://session/claude/00000002-0000-4000-8000-000000000001'
     await openLink(url, '~/work', d)
     expect(d.openSession).toHaveBeenCalledWith(url)
     expect(d.openWeb).not.toHaveBeenCalled()
@@ -74,19 +74,19 @@ describe('openLink', () => {
 
   it('opens a document or source file in its default app', async () => {
     const d = deps({})
-    await openLink('/Users/chad/drafts/front-door.md', null, d)
-    expect(d.openPath).toHaveBeenCalledWith('/Users/chad/drafts/front-door.md')
+    await openLink('/Users/example/drafts/front-door.md', null, d)
+    expect(d.openPath).toHaveBeenCalledWith('/Users/example/drafts/front-door.md')
     expect(d.reveal).not.toHaveBeenCalled()
     await openLink('src/App.TSX', '~/work', d)
-    expect(d.openPath).toHaveBeenLastCalledWith('/Users/chad/work/src/App.TSX')
+    expect(d.openPath).toHaveBeenLastCalledWith('/Users/example/work/src/App.TSX')
   })
 
   it('opens a plain folder in Finder, and a document saved as a package in its app', async () => {
     const d = deps({ dir: true })
-    await openLink('~/work/vale', null, d)
-    expect(d.openPath).toHaveBeenCalledWith('/Users/chad/work/vale')
+    await openLink('~/work/harbor', null, d)
+    expect(d.openPath).toHaveBeenCalledWith('/Users/example/work/harbor')
     await openLink('~/Documents/deck.key', null, d)
-    expect(d.openPath).toHaveBeenLastCalledWith('/Users/chad/Documents/deck.key')
+    expect(d.openPath).toHaveBeenLastCalledWith('/Users/example/Documents/deck.key')
     expect(d.reveal).not.toHaveBeenCalled()
   })
 
@@ -117,9 +117,9 @@ describe('openLink', () => {
     await openLink('/tmp/notes.md', null, toScript)
     expect(toScript.openPath).not.toHaveBeenCalled()
     expect(toScript.reveal).toHaveBeenCalledWith('/tmp/run.command')
-    const toDoc = deps({}, '', { '/Users/chad/latest.md': '/Users/chad/drafts/v3.md' })
-    await openLink('/Users/chad/latest.md', null, toDoc)
-    expect(toDoc.openPath).toHaveBeenCalledWith('/Users/chad/drafts/v3.md')
+    const toDoc = deps({}, '', { '/Users/example/latest.md': '/Users/example/drafts/v3.md' })
+    await openLink('/Users/example/latest.md', null, toDoc)
+    expect(toDoc.openPath).toHaveBeenCalledWith('/Users/example/drafts/v3.md')
   })
 
   it("says why when the file is missing, the link names no file, or the app would not open it", async () => {
@@ -146,15 +146,15 @@ describe('revealLink', () => {
   it('reveals the file a link names in Finder, whatever its type, resolved as a click resolves it', async () => {
     const d = deps(true)
     await revealLink('out/chart.png#L1', '~/work', d)
-    expect(d.reveal).toHaveBeenCalledWith('/Users/chad/work/out/chart.png')
-    await revealLink('/Users/chad/drafts/front-door.md', null, d)
-    expect(d.reveal).toHaveBeenLastCalledWith('/Users/chad/drafts/front-door.md')
+    expect(d.reveal).toHaveBeenCalledWith('/Users/example/work/out/chart.png')
+    await revealLink('/Users/example/drafts/front-door.md', null, d)
+    expect(d.reveal).toHaveBeenLastCalledWith('/Users/example/drafts/front-door.md')
   })
 
   it('reveals the real file behind a symlink', async () => {
-    const d = deps(true, { '/Users/chad/latest.png': '/Users/chad/renders/v3.png' })
+    const d = deps(true, { '/Users/example/latest.png': '/Users/example/renders/v3.png' })
     await revealLink('~/latest.png', null, d)
-    expect(d.reveal).toHaveBeenCalledWith('/Users/chad/renders/v3.png')
+    expect(d.reveal).toHaveBeenCalledWith('/Users/example/renders/v3.png')
   })
 
   it('says why when nothing is there or the link names no file, revealing nothing', async () => {

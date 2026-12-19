@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../../src/renderer/fixtures/orbit.fixture'
+import { sideRow } from '../familyPanel'
 import { outsideRow, todo } from '../helpers'
 
 vi.mock('@xterm/xterm', () => ({ Terminal: class {} }))
@@ -35,7 +36,7 @@ async function setup() {
   linear.issues.push({ ...remote, id: crypto.randomUUID(), key: 'OPS-1', title: 'Launch', parent: null }, remote)
   const link = { ...scope, issueId, startedAt: now - 600_000 }
   const worker = outsideRow({
-    id: 'worker', title: 'Migrate handlers', provider: 'codex', linear: link, folder: '~/work/section',
+    id: 'worker', title: 'Migrate handlers', provider: 'codex', linear: link, folder: '~/work/harbor',
     git: { branch: 'eng-10-handlers', head: '1234567', base: 'main', changed: 2, ahead: 0, state: 'uncommitted', gone: false },
     lastTurn: 'in_progress', processRunning: true,
     step: { text: 'Running integration tests', tool: null, startedAt: ago(252) },
@@ -120,8 +121,9 @@ describe('Monitor Linear sessions', () => {
     const visit = async (control: HTMLElement, name: string) => {
       fireEvent.scroll(scroller(), { target: { scrollTop: 65 } })
       await act(async () => { fireEvent.click(control) })
-      expect(screen.getByRole('tab', { name: /Approve migration/ })).toHaveAttribute('aria-selected', 'true')
-      expect(screen.getByRole('tab', { name: /Verify output/ })).toBeVisible()
+      const panel = screen.getByRole('complementary', { name: /^Side sessions/ })
+      expect(sideRow(panel, 'Approve migration')).toHaveAttribute('aria-current', 'true')
+      expect(sideRow(panel, 'Verify output')).toBeVisible()
       await act(async () => { click('Linear') })
       expect(region(name)).toBeVisible()
       expect(scroller().scrollTop).toBe(65)
@@ -213,9 +215,10 @@ describe('Monitor Linear sessions', () => {
       expect(reference).toHaveTextContent(/Migrate handlers.*ENG-10.*Needs you/)
       fireEvent.scroll(scroller(), { target: { scrollTop: 65 } })
       await act(async () => { fireEvent.click(reference) })
-      expect(screen.getByRole('tab', { name: /Approve migration/ })).toHaveAttribute('aria-selected', 'true')
-      expect(screen.getByRole('tab', { name: /Verify output/ })).toBeVisible()
-      expect(screen.getByRole('tab', { name: /Migrate handlers/ })).toBeVisible()
+      const panel = screen.getByRole('complementary', { name: /^Side sessions/ })
+      expect(sideRow(panel, 'Approve migration')).toHaveAttribute('aria-current', 'true')
+      expect(sideRow(panel, 'Verify output')).toBeVisible()
+      expect(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', { name: 'Migrate handlers' })).toBeVisible()
       await act(async () => { click('Linear') })
       expect(region(name)).toBeVisible()
       expect(scroller().scrollTop).toBe(65)
@@ -326,7 +329,7 @@ describe('Monitor Linear sessions', () => {
     expect(within(card).getByText('Codex')).toBeVisible()
     expect(within(card).getByText('Running integration tests')).toBeVisible()
     expect(card).toHaveTextContent('Working 4m 12s')
-    expect(within(card).getByText('section')).toBeVisible()
+    expect(within(card).getByText('harbor')).toBeVisible()
     expect(within(card).getByText('eng-10-handlers')).toBeVisible()
     expect(within(card).getByText('2 uncommitted')).toBeVisible()
     expect(within(card).getByRole('button', { name: '1 check' })).toBeVisible()
@@ -414,7 +417,7 @@ describe('Monitor Linear sessions', () => {
     const { bridge, link } = await setup()
     const old = ago(31 * 86_400)
     await act(async () => bridge.addOutside(outsideRow({
-      id: 'old', title: 'Old report', provider: 'codex', opensIn: 'codex', folder: '~/work/section',
+      id: 'old', title: 'Old report', provider: 'codex', opensIn: 'codex', folder: '~/work/harbor',
       linear: { ...link, startedAt: Date.parse(old) }, lastActivityAt: old,
     })))
     click('Expand ENG-8')

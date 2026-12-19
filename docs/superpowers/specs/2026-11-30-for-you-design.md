@@ -5,7 +5,7 @@ Builds on `docs/superpowers/specs/2026-11-25-orbit-design.md` and everything mer
 
 ## 1. Intent
 
-Work Chad means to come back to has nowhere to live. A session ends with "worth a separate PR" or "still needs a check on iOS", or he thinks "I need to follow up with Elvex", and nothing reminds him later. ChatGPT's dots show the shape he likes: something that keeps track of what needs attention without being asked.
+Work Chad means to come back to has nowhere to live. A session ends with "worth a separate PR" or "still needs a check on iOS", or he thinks "I need to follow up with Northwind", and nothing reminds him later. ChatGPT's dots show the shape he likes: something that keeps track of what needs attention without being asked.
 
 For You is a new navigation tab that holds **follow-ups**: things Chad will likely come back to. Items arrive from two places: his Claude and Codex sessions, read by a dedicated For You agent session, and his own quick adds through a single **+** next to search. The For You session keeps the list clean (adds what turns imply, merges duplicates, closes what later turns show done) until Orbit has notifications.
 
@@ -22,7 +22,7 @@ Goals:
 - Manual todos with optional due date and optional goal.
 - A persistent For You agent session fed batches of finished turns; it replies with list edits Orbit validates and applies. Its provider and model are preferences: Claude (default model Haiku 5.5) or ChatGPT Codex (default model GPT-6.1 Terra), so someone who works mostly in ChatGPT runs it there.
 - A preference for how much it may do: **Edits the list** (default) or **Suggests only**.
-- Chad can tell For You things in plain language from the tab ("remind me about Elvex Thursday").
+- The user can tell For You things in plain language from the tab ("remind me about Northwind Thursday").
 
 Non-goals:
 - Notifications, badges outside the app, scheduled pings. For You is the stopgap until those exist.
@@ -93,7 +93,7 @@ interface SessionSource {
 
 ### Data (SQLite, `schema.sql`; pre-launch, so tables are added in place)
 
-- `todos`: `id`, `text`, `due_on` (date, nullable), `goal_id` (nullable), `origin` (`manual` | `session`), `source_provider`, `source_ref` (native ref, nullable), `source_turn` (turn key, nullable), `state` (`open` | `done` | `dismissed`), `created_by` (`chad` | `for_you`), `created_at`, `closed_at`, `closed_by` (`chad` | `for_you`, nullable), `deleted_at` (soft delete).
+- `todos`: `id`, `text`, `due_on` (date, nullable), `goal_id` (nullable), `origin` (`manual` | `session`), `source_provider`, `source_ref` (native ref, nullable), `source_turn` (turn key, nullable), `state` (`open` | `done` | `dismissed`), `created_by` (`user` | `for_you`), `created_at`, `closed_at`, `closed_by` (`user` | `for_you`, nullable), `deleted_at` (soft delete).
 - `todo_suggestions`: see section 7, Modes.
 - `todo_events`: append-only history of every change (`todo_id`, `kind`: added | edited | closed | reopened | merged | dismissed, `by`, `before` JSON, `after` JSON, `batch_id`, `at`). Undo replays the inverse of one event.
 - IPC and bridge in the existing pattern: `todos.list`, `todos.create`, `todos.update`, `todos.close`, `todos.reopen`, `todos.undo(eventId)`; change events broadcast as `{ kind: 'todos' }`.
@@ -109,8 +109,8 @@ Rough shape (final look settled in the build against the board's existing cards,
 
 ```
 For You                                                     [Edits the list v]
- Due   o Follow up with Elvex                       Thu
-       o Check the Vale dashboard on iOS           today  [A] Vale development
+ Due   o Follow up with Northwind                       Thu
+       o Check the Harbor dashboard on iOS           today  [A] Harbor development
  Open  o Separate PR for the retry logic                  [O] Orbit pricing   by For You  (undo)
        o ...
  Suggested (Suggests only mode)  o Close "Draft RFP": done in Codex  [Accept] [Dismiss]

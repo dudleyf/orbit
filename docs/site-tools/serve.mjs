@@ -14,7 +14,8 @@ const server = await createServer({
   plugins: [react()],
   define: { 'import.meta.env.VITE_ORBIT_FIXTURES': '"1"' },
   resolve: { alias: [{ find: /^@orbit\/design-system/, replacement: resolve(wt, 'src/design-system') }], dedupe: ['react', 'react-dom'] },
-  server: { port, strictPort: true, fs: { allow: [wt] } },
+  // A worktree edit during a take must not reload the page in the middle of a recording.
+  server: { host: '127.0.0.1', port, strictPort: true, hmr: false, fs: { allow: [wt] } },
   logLevel: 'warn',
 })
 await server.listen()

@@ -5,19 +5,19 @@ import { TICKET_DESCRIPTION_MAX } from '../../../src/shared/tickets'
 
 const NOW = Date.parse('2026-12-02T12:00:00.000Z')
 const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString()
-const UUID_SERVER = 'mcp__17421fa5-451f-41a1-b0ce-efcf4b8267ce'
+const UUID_SERVER = 'mcp__00000002-0000-4000-8000-000000000201'
 
 const issue = (over: Record<string, unknown> = {}) => ({
-  id: 'INT-2548',
+  id: 'SAMPLE-7548',
   uuid: '63ed0000-0000-0000-0000-000000000000',
-  title: 'Vale 3P 1/9: move migrations',
-  description: 'Atlas community edition cannot migrate views.',
-  url: 'https://linear.app/sectionai/issue/INT-2548/vale-3p-19-move',
-  createdAt: '2026-11-12T16:28:48.598Z',
-  updatedAt: '2026-11-12T16:28:48.598Z',
+  title: 'Harbor: make imports resumable',
+  description: 'Save the last completed batch to resume an import.',
+  url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor-make-imports-resumable',
+  createdAt: '2026-11-10T10:00:00.000Z',
+  updatedAt: '2026-11-10T10:00:00.000Z',
   status: 'Backlog',
   statusType: 'backlog',
-  team: 'Intelligence',
+  team: 'Example Team',
   ...over,
 })
 
@@ -62,19 +62,19 @@ describe('ToolCallLineReader', () => {
   it('claude save_issue without id is created', () => {
     const reader = claudeReader()
     const end = feedAll(reader, [
-      claudeCall('toolu_x', 'mcp__linear__save_issue', { team: 'Intelligence', title: 'Vale 3P 1/9: move migrations' }),
+      claudeCall('toolu_x', 'mcp__linear__save_issue', { team: 'Example Team', title: 'Harbor: make imports resumable' }),
       claudeResult('toolu_x', textBlocks(issue())),
     ])
     expect(ticketsOf(reader)).toEqual({
       created: [
         {
-          id: 'INT-2548',
-          title: 'Vale 3P 1/9: move migrations',
-          description: 'Atlas community edition cannot migrate views.',
-          url: 'https://linear.app/sectionai/issue/INT-2548/vale-3p-19-move',
+          id: 'SAMPLE-7548',
+          title: 'Harbor: make imports resumable',
+          description: 'Save the last completed batch to resume an import.',
+          url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor-make-imports-resumable',
           status: 'Backlog',
           statusType: 'backlog',
-          updatedAt: '2026-11-12T16:28:48.598Z',
+          updatedAt: '2026-11-10T10:00:00.000Z',
         },
       ],
       seen: [],
@@ -85,10 +85,10 @@ describe('ToolCallLineReader', () => {
   it('server name may be a UUID', () => {
     const reader = claudeReader()
     feedAll(reader, [
-      claudeCall('toolu_x', `${UUID_SERVER}__save_issue`, { team: 'Intelligence', title: 'x' }),
+      claudeCall('toolu_x', `${UUID_SERVER}__save_issue`, { team: 'Example Team', title: 'x' }),
       claudeResult('toolu_x', textBlocks(issue())),
     ])
-    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2548'])
+    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7548'])
   })
 
   it('a plain string tool_result is read too', () => {
@@ -97,26 +97,26 @@ describe('ToolCallLineReader', () => {
       claudeCall('toolu_x', 'mcp__linear__create_issue', { title: 'x' }),
       claudeResult('toolu_x', JSON.stringify(issue())),
     ])
-    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2548'])
+    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7548'])
   })
 
   it('save_issue with id only updates', () => {
     const reader = claudeReader()
     feedAll(reader, [
-      claudeCall('toolu_y', `${UUID_SERVER}__save_issue`, { id: 'INT-2548', state: 'In Progress' }),
+      claudeCall('toolu_y', `${UUID_SERVER}__save_issue`, { id: 'SAMPLE-7548', state: 'In Progress' }),
       claudeResult('toolu_y', textBlocks(issue({ status: 'In Progress', statusType: 'started' }))),
     ])
     const { created, seen } = ticketsOf(reader)
     expect(created).toEqual([])
-    expect(seen.map((t) => [t.id, t.status, t.statusType])).toEqual([['INT-2548', 'In Progress', 'started']])
+    expect(seen.map((t) => [t.id, t.status, t.statusType])).toEqual([['SAMPLE-7548', 'In Progress', 'started']])
   })
 
   it('get_issue and update_issue results are seen, not created', () => {
     const reader = claudeReader()
     feedAll(reader, [
-      claudeCall('toolu_a', 'mcp__linear__get_issue', { id: 'INT-2548' }),
+      claudeCall('toolu_a', 'mcp__linear__get_issue', { id: 'SAMPLE-7548' }),
       claudeResult('toolu_a', textBlocks(issue())),
-      claudeCall('toolu_b', 'mcp__linear__update_issue', { id: 'INT-2548', stateId: 's' }),
+      claudeCall('toolu_b', 'mcp__linear__update_issue', { id: 'SAMPLE-7548', stateId: 's' }),
       claudeResult('toolu_b', textBlocks(issue({ status: 'Done', statusType: 'completed' }))),
     ])
     expect(ticketsOf(reader).created).toEqual([])
@@ -125,16 +125,16 @@ describe('ToolCallLineReader', () => {
 
   it('list_issues result updates every issue', () => {
     const reader = claudeReader()
-    const b = issue({ id: 'INT-2549', url: 'https://linear.app/sectionai/issue/INT-2549/views', status: 'Done', statusType: 'completed' })
+    const b = issue({ id: 'SAMPLE-7549', url: 'https://linear.app/example-workspace/issue/SAMPLE-7549/views', status: 'Done', statusType: 'completed' })
     feedAll(reader, [
-      claudeCall('toolu_l', 'mcp__linear__list_issues', { team: 'Intelligence' }),
+      claudeCall('toolu_l', 'mcp__linear__list_issues', { team: 'Example Team' }),
       claudeResult('toolu_l', textBlocks({ issues: [issue(), b], hasNextPage: false })),
     ])
     const { created, seen } = ticketsOf(reader)
     expect(created).toEqual([])
     expect(seen.map((t) => [t.id, t.statusType])).toEqual([
-      ['INT-2548', 'backlog'],
-      ['INT-2549', 'completed'],
+      ['SAMPLE-7548', 'backlog'],
+      ['SAMPLE-7549', 'completed'],
     ])
   })
 
@@ -147,10 +147,10 @@ describe('ToolCallLineReader', () => {
   it('codex function_call pairs with its output by call_id', () => {
     const reader = codexReader()
     const end = feedAll(reader, [
-      codexCall('call_abc', 'create_issue', { title: 'Vale 3P 1/9: move migrations' }, 'mcp__linear'),
+      codexCall('call_abc', 'create_issue', { title: 'Harbor: make imports resumable' }, 'mcp__linear'),
       codexOutput('call_abc', [{ type: 'input_text', text: JSON.stringify(issue()) }]),
     ])
-    expect(ticketsOf(reader).created.map((t) => [t.id, t.statusType])).toEqual([['INT-2548', 'backlog']])
+    expect(ticketsOf(reader).created.map((t) => [t.id, t.statusType])).toEqual([['SAMPLE-7548', 'backlog']])
     expect(reader.resumeAt(end)).toBe(end)
   })
 
@@ -159,11 +159,11 @@ describe('ToolCallLineReader', () => {
     feedAll(reader, [
       codexCall('call_1', 'mcp__linear__save_issue', { title: 'x' }),
       codexOutput('call_1', JSON.stringify(issue())),
-      codexCall('call_2', 'mcp__linear__save_issue', { id: 'INT-2548', state: 'Done' }),
+      codexCall('call_2', 'mcp__linear__save_issue', { id: 'SAMPLE-7548', state: 'Done' }),
       codexOutput('call_2', JSON.stringify(issue({ status: 'Done', statusType: 'completed' }))),
     ])
     const { created, seen } = ticketsOf(reader)
-    expect(created.map((t) => t.id)).toEqual(['INT-2548'])
+    expect(created.map((t) => t.id)).toEqual(['SAMPLE-7548'])
     expect(seen.map((t) => t.statusType)).toEqual(['completed'])
   })
 
@@ -183,9 +183,9 @@ describe('ToolCallLineReader', () => {
     const reader = claudeReader()
     feedAll(reader, [
       claudeCall('toolu_u', 'mcp__linear__save_issue', { title: 'x' }),
-      claudeResult('toolu_u', textBlocks(issue({ url: 'https://example.com/issue/INT-2548' }))),
+      claudeResult('toolu_u', textBlocks(issue({ url: 'https://example.com/issue/SAMPLE-7548' }))),
       claudeCall('toolu_v', 'mcp__linear__save_issue', { title: 'y' }),
-      claudeResult('toolu_v', textBlocks(issue({ url: 'https://linear.app/sectionai/issue/INT-25484/other' }))),
+      claudeResult('toolu_v', textBlocks(issue({ url: 'https://linear.app/example-workspace/issue/SAMPLE-75484/other' }))),
       claudeCall('toolu_w', 'mcp__linear__save_issue', { title: 'z' }),
       claudeResult('toolu_w', textBlocks(issue({ url: undefined }))),
     ])
@@ -214,7 +214,7 @@ describe('ToolCallLineReader', () => {
 
   it('pairs several calls and results on one line', () => {
     const reader = claudeReader()
-    const b = issue({ id: 'INT-2549', url: 'https://linear.app/sectionai/issue/INT-2549/views' })
+    const b = issue({ id: 'SAMPLE-7549', url: 'https://linear.app/example-workspace/issue/SAMPLE-7549/views' })
     feedAll(reader, [
       JSON.stringify({
         type: 'assistant',
@@ -237,7 +237,7 @@ describe('ToolCallLineReader', () => {
         },
       }),
     ])
-    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2548', 'INT-2549'])
+    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7548', 'SAMPLE-7549'])
   })
 
   it('malformed JSON lines never throw', () => {
@@ -298,9 +298,9 @@ const mcpResult = (...values: unknown[]) => ({
 /** An issue Linear created moments before the output line, as save_issue returns it. */
 const fresh = (over: Record<string, unknown> = {}) =>
   issue({
-    id: 'INT-2426',
-    title: 'Roadmap: preserve division names when inheriting parent company context',
-    url: 'https://linear.app/sectionai/issue/INT-2426/roadmap-preserve-division-names',
+    id: 'SAMPLE-7426',
+    title: 'Harbor: keep category names when importing nested records',
+    url: 'https://linear.app/example-workspace/issue/SAMPLE-7426/harbor-keep-category-names',
     createdAt: iso(1_000),
     updatedAt: iso(1_000),
     status: 'In Progress',
@@ -309,7 +309,7 @@ const fresh = (over: Record<string, unknown> = {}) =>
   })
 
 const SAVE_SCRIPT =
-  'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"Roadmap: preserve division names",state:"In Progress",priority:2}));\n' +
+  'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"Harbor: keep category names",state:"In Progress",priority:2}));\n' +
   'text(await tools.exec_command({cmd:"cat packages/design-system/src/Field/Field.tsx | head -150"}));'
 
 describe('ToolCallLineReader: Codex exec scripts', () => {
@@ -318,7 +318,7 @@ describe('ToolCallLineReader: Codex exec scripts', () => {
     const end = feedAll(reader, [execCall('call_RGbc', SAVE_SCRIPT), execOutput('call_RGbc', [mcpResult(fresh())])])
     const { created, seen } = ticketsOf(reader)
     expect(created.map((t) => [t.id, t.url, t.status, t.statusType])).toEqual([
-      ['INT-2426', 'https://linear.app/sectionai/issue/INT-2426/roadmap-preserve-division-names', 'In Progress', 'started'],
+      ['SAMPLE-7426', 'https://linear.app/example-workspace/issue/SAMPLE-7426/harbor-keep-category-names', 'In Progress', 'started'],
     ])
     expect(seen).toEqual([])
     expect(reader.resumeAt(end)).toBe(end)
@@ -334,45 +334,45 @@ describe('ToolCallLineReader: Codex exec scripts', () => {
 
   it('a save_issue script that names the issue id is an update: seen', () => {
     const reader = codexReader()
-    const script = 'text(await tools.mcp__codex_apps__linear_save_issue({id:"INT-2426",state:"Done"}));'
+    const script = 'text(await tools.mcp__codex_apps__linear_save_issue({id:"SAMPLE-7426",state:"Done"}));'
     feedAll(reader, [execCall('call_u', script), execOutput('call_u', [mcpResult(fresh({ status: 'Done', statusType: 'completed' }))])])
     const { created, seen } = ticketsOf(reader)
     expect(created).toEqual([])
-    expect(seen.map((t) => [t.id, t.statusType])).toEqual([['INT-2426', 'completed']])
+    expect(seen.map((t) => [t.id, t.statusType])).toEqual([['SAMPLE-7426', 'completed']])
   })
 
   it('a script naming a longer id that shares the prefix does not name the issue', () => {
     const reader = codexReader()
-    const script = 'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"Follow-up to INT-24260"}));'
+    const script = 'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"Follow-up to SAMPLE-74260"}));'
     feedAll(reader, [execCall('call_p', script), execOutput('call_p', [mcpResult(fresh())])])
-    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2426'])
+    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7426'])
   })
 
   it('an issue Linear created long before the output is seen, even from a save_issue script', () => {
     const reader = codexReader()
     feedAll(reader, [
       execCall('call_o', SAVE_SCRIPT),
-      execOutput('call_o', [mcpResult(fresh({ createdAt: iso(16 * 60_000) }), fresh({ id: 'INT-2427', url: 'https://linear.app/sectionai/issue/INT-2427/x', createdAt: iso(-2 * 60_000) }))]),
+      execOutput('call_o', [mcpResult(fresh({ createdAt: iso(16 * 60_000) }), fresh({ id: 'SAMPLE-7427', url: 'https://linear.app/example-workspace/issue/SAMPLE-7427/x', createdAt: iso(-2 * 60_000) }))]),
     ])
     const { created, seen } = ticketsOf(reader)
     expect(created).toEqual([])
-    expect(seen.map((t) => t.id)).toEqual(['INT-2426', 'INT-2427'])
+    expect(seen.map((t) => t.id)).toEqual(['SAMPLE-7426', 'SAMPLE-7427'])
   })
 
   it('an issue created inside the window (up to a minute after the output, for skew) is created', () => {
     const reader = codexReader()
     feedAll(reader, [
       execCall('call_w', SAVE_SCRIPT),
-      execOutput('call_w', [mcpResult(fresh({ createdAt: iso(14 * 60_000) }), fresh({ id: 'INT-2427', url: 'https://linear.app/sectionai/issue/INT-2427/x', createdAt: iso(-30_000) }))]),
+      execOutput('call_w', [mcpResult(fresh({ createdAt: iso(14 * 60_000) }), fresh({ id: 'SAMPLE-7427', url: 'https://linear.app/example-workspace/issue/SAMPLE-7427/x', createdAt: iso(-30_000) }))]),
     ])
-    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2426', 'INT-2427'])
+    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7426', 'SAMPLE-7427'])
   })
 
   it('a list_issues script reads every issue (no url) as seen, through an allSettled wrapper', () => {
     const reader = codexReader()
-    const script = 'const results=await Promise.allSettled([\ntools.mcp__codex_apps__linear_list_issues({team:"INT"})]);\ntext(results[0]);'
-    const { url: _a, ...a } = issue({ id: 'INT-690', title: 'Setup wizard richness', status: 'Todo', statusType: 'unstarted' })
-    const { url: _b, ...b } = issue({ id: 'INT-691', title: 'Division names', status: 'Done', statusType: 'completed' })
+    const script = 'const results=await Promise.allSettled([\ntools.mcp__codex_apps__linear_list_issues({team:"SAMPLE"})]);\ntext(results[0]);'
+    const { url: _a, ...a } = issue({ id: 'SAMPLE-5690', title: 'Setup wizard richness', status: 'Todo', statusType: 'unstarted' })
+    const { url: _b, ...b } = issue({ id: 'SAMPLE-5691', title: 'Import categories', status: 'Done', statusType: 'completed' })
     feedAll(reader, [
       execCall('call_WWrt', script),
       execOutput('call_WWrt', [{ status: 'fulfilled', value: mcpResult({ issues: [a, b], hasNextPage: false }) }]),
@@ -380,19 +380,19 @@ describe('ToolCallLineReader: Codex exec scripts', () => {
     const { created, seen } = ticketsOf(reader)
     expect(created).toEqual([])
     expect(seen.map((t) => [t.id, t.url, t.status, t.statusType])).toEqual([
-      ['INT-690', null, 'Todo', 'unstarted'],
-      ['INT-691', null, 'Done', 'completed'],
+      ['SAMPLE-5690', null, 'Todo', 'unstarted'],
+      ['SAMPLE-5691', null, 'Done', 'completed'],
     ])
   })
 
   it('several content items in one MCP result are all read', () => {
     const reader = codexReader()
-    const script = 'text(await tools.mcp__codex_apps__linear_get_issue({id:"INT-2426"}));'
+    const script = 'text(await tools.mcp__codex_apps__linear_get_issue({id:"SAMPLE-7426"}));'
     feedAll(reader, [
       execCall('call_g', script),
-      execOutput('call_g', [mcpResult('a note, not an issue', fresh(), fresh({ id: 'INT-2427', url: 'https://linear.app/sectionai/issue/INT-2427/x' }))]),
+      execOutput('call_g', [mcpResult('a note, not an issue', fresh(), fresh({ id: 'SAMPLE-7427', url: 'https://linear.app/example-workspace/issue/SAMPLE-7427/x' }))]),
     ])
-    expect(ticketsOf(reader).seen.map((t) => t.id)).toEqual(['INT-2426', 'INT-2427'])
+    expect(ticketsOf(reader).seen.map((t) => t.id)).toEqual(['SAMPLE-7426', 'SAMPLE-7427'])
     expect(ticketsOf(reader).created).toEqual([])
   })
 
@@ -402,7 +402,7 @@ describe('ToolCallLineReader: Codex exec scripts', () => {
     expect(issuesFromResult(JSON.stringify(deep))).toEqual([])
     let shallow: unknown = fresh()
     for (let i = 0; i < 3; i++) shallow = mcpResult(shallow)
-    expect(issuesFromResult(JSON.stringify(shallow)).map((t) => t.id)).toEqual(['INT-2426'])
+    expect(issuesFromResult(JSON.stringify(shallow)).map((t) => t.id)).toEqual(['SAMPLE-7426'])
   })
 
   it('a script naming no Linear tool of interest, or a custom tool other than exec, is ignored', () => {
@@ -423,10 +423,10 @@ describe('ToolCallLineReader: Codex exec scripts', () => {
   it('a codex function_call naming the linear_-prefixed tool is read too', () => {
     const reader = codexReader()
     feedAll(reader, [
-      codexCall('call_f', 'mcp__codex_apps__linear_save_issue', { team: 'INT', title: 'x' }),
+      codexCall('call_f', 'mcp__codex_apps__linear_save_issue', { team: 'SAMPLE', title: 'x' }),
       codexOutput('call_f', JSON.stringify(fresh())),
     ])
-    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2426'])
+    expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7426'])
   })
 })
 
@@ -434,18 +434,18 @@ describe('ToolCallLineReader: results without a url', () => {
   it('a get_issue result without a url is seen with url null', () => {
     const reader = claudeReader()
     const { url: _u, ...noUrl } = issue({ status: 'In Progress', statusType: 'started' })
-    feedAll(reader, [claudeCall('toolu_g', 'mcp__linear__get_issue', { id: 'INT-2548' }), claudeResult('toolu_g', textBlocks(noUrl))])
+    feedAll(reader, [claudeCall('toolu_g', 'mcp__linear__get_issue', { id: 'SAMPLE-7548' }), claudeResult('toolu_g', textBlocks(noUrl))])
     expect(ticketsOf(reader)).toEqual({
       created: [],
       seen: [
         {
-          id: 'INT-2548',
-          title: 'Vale 3P 1/9: move migrations',
-          description: 'Atlas community edition cannot migrate views.',
+          id: 'SAMPLE-7548',
+          title: 'Harbor: make imports resumable',
+          description: 'Save the last completed batch to resume an import.',
           url: null,
           status: 'In Progress',
           statusType: 'started',
-          updatedAt: '2026-11-12T16:28:48.598Z',
+          updatedAt: '2026-11-10T10:00:00.000Z',
         },
       ],
     })
@@ -455,10 +455,10 @@ describe('ToolCallLineReader: results without a url', () => {
     const reader = claudeReader()
     const { url: _u, ...noUrl } = issue()
     feedAll(reader, [
-      claudeCall('toolu_c', 'mcp__linear__save_issue', { team: 'Intelligence', title: 'x' }),
+      claudeCall('toolu_c', 'mcp__linear__save_issue', { team: 'Example Team', title: 'x' }),
       claudeResult('toolu_c', textBlocks(noUrl)),
       claudeCall('toolu_l', 'mcp__linear__list_issues', {}),
-      claudeResult('toolu_l', textBlocks({ issues: [issue({ url: 'https://evil.example/sectionai/issue/INT-2548' })] })),
+      claudeResult('toolu_l', textBlocks({ issues: [issue({ url: 'https://evil.example/example-workspace/issue/SAMPLE-7548' })] })),
     ])
     expect(ticketsOf(reader)).toEqual({ created: [], seen: [] })
   })
@@ -471,7 +471,7 @@ describe('ToolCallLineReader: lines from another session', () => {
 
   it("a fork's inherited parent lines yield seen, its own lines created", () => {
     const reader = new ToolCallLineReader('claude', () => NOW, FORK)
-    const b = issue({ id: 'INT-2549', url: 'https://linear.app/sectionai/issue/INT-2549/views' })
+    const b = issue({ id: 'SAMPLE-7549', url: 'https://linear.app/example-workspace/issue/SAMPLE-7549/views' })
     feedAll(reader, [
       withSession(claudeCall('toolu_p', 'mcp__linear__save_issue', { title: 'parent' }), PARENT),
       withSession(claudeResult('toolu_p', textBlocks(issue())), PARENT),
@@ -479,8 +479,8 @@ describe('ToolCallLineReader: lines from another session', () => {
       withSession(claudeResult('toolu_f', textBlocks(b)), FORK),
     ])
     const { created, seen } = ticketsOf(reader)
-    expect(created.map((t) => t.id)).toEqual(['INT-2549'])
-    expect(seen.map((t) => [t.id, t.url])).toEqual([['INT-2548', 'https://linear.app/sectionai/issue/INT-2548/vale-3p-19-move']])
+    expect(created.map((t) => t.id)).toEqual(['SAMPLE-7549'])
+    expect(seen.map((t) => [t.id, t.url])).toEqual([['SAMPLE-7548', 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor-make-imports-resumable']])
   })
 
   it('pairing goes by the result line: a result under another sessionId is seen', () => {
@@ -490,7 +490,7 @@ describe('ToolCallLineReader: lines from another session', () => {
       withSession(claudeResult('toolu_x', textBlocks(issue())), PARENT),
     ])
     expect(ticketsOf(reader).created).toEqual([])
-    expect(ticketsOf(reader).seen.map((t) => t.id)).toEqual(['INT-2548'])
+    expect(ticketsOf(reader).seen.map((t) => t.id)).toEqual(['SAMPLE-7548'])
   })
 
   it('without a nativeRef, or on a line with no sessionId, creations count as before', () => {
@@ -499,11 +499,11 @@ describe('ToolCallLineReader: lines from another session', () => {
       withSession(claudeCall('toolu_x', 'mcp__linear__save_issue', { title: 'x' }), PARENT),
       withSession(claudeResult('toolu_x', textBlocks(issue())), PARENT),
     ])
-    expect(ticketsOf(plain).created.map((t) => t.id)).toEqual(['INT-2548'])
+    expect(ticketsOf(plain).created.map((t) => t.id)).toEqual(['SAMPLE-7548'])
 
     const scoped = new ToolCallLineReader('claude', () => NOW, FORK)
     feedAll(scoped, [claudeCall('toolu_y', 'mcp__linear__save_issue', { title: 'y' }), claudeResult('toolu_y', textBlocks(issue()))])
-    expect(ticketsOf(scoped).created.map((t) => t.id)).toEqual(['INT-2548'])
+    expect(ticketsOf(scoped).created.map((t) => t.id)).toEqual(['SAMPLE-7548'])
   })
 })
 
@@ -536,41 +536,41 @@ describe('issuesFromResult', () => {
 
   it('keeps only https pages on linear.app itself, since a click opens the url', () => {
     const hostile = [
-      'https://evil.example/linear.app/sectionai/issue/INT-2548/x',
-      'https://linear.app.evil.example/sectionai/issue/INT-2548/x',
-      'https://evil.example/?u=linear.app/sectionai/issue/INT-2548',
-      'http://linear.app/sectionai/issue/INT-2548/x',
-      'https://user@linear.app/sectionai/issue/INT-2548/x',
-      'javascript:alert(1)//linear.app/sectionai/issue/INT-2548',
+      'https://evil.example/linear.app/example-workspace/issue/SAMPLE-7548/x',
+      'https://linear.app.evil.example/example-workspace/issue/SAMPLE-7548/x',
+      'https://evil.example/?u=linear.app/example-workspace/issue/SAMPLE-7548',
+      'http://linear.app/example-workspace/issue/SAMPLE-7548/x',
+      'https://user@linear.app/example-workspace/issue/SAMPLE-7548/x',
+      'javascript:alert(1)//linear.app/example-workspace/issue/SAMPLE-7548',
       'not a url',
     ]
     for (const url of hostile) expect(issuesFromResult(JSON.stringify(issue({ url })))).toEqual([])
-    expect(issuesFromResult(JSON.stringify(issue({ url: 'https://linear.app/sectionai/issue/INT-2548/vale?x=1' })))).toHaveLength(1)
+    expect(issuesFromResult(JSON.stringify(issue({ url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor?x=1' })))).toHaveLength(1)
   })
 
   it('reads a single issue, {issues}, {nodes}, and an array', () => {
-    const b = issue({ id: 'INT-2549', url: 'https://linear.app/sectionai/issue/INT-2549/views' })
-    expect(issuesFromResult(JSON.stringify(issue())).map((t) => t.id)).toEqual(['INT-2548'])
-    expect(issuesFromResult(JSON.stringify({ issues: [issue(), b] })).map((t) => t.id)).toEqual(['INT-2548', 'INT-2549'])
-    expect(issuesFromResult(JSON.stringify({ nodes: [b] })).map((t) => t.id)).toEqual(['INT-2549'])
-    expect(issuesFromResult(JSON.stringify([issue(), b])).map((t) => t.id)).toEqual(['INT-2548', 'INT-2549'])
+    const b = issue({ id: 'SAMPLE-7549', url: 'https://linear.app/example-workspace/issue/SAMPLE-7549/views' })
+    expect(issuesFromResult(JSON.stringify(issue())).map((t) => t.id)).toEqual(['SAMPLE-7548'])
+    expect(issuesFromResult(JSON.stringify({ issues: [issue(), b] })).map((t) => t.id)).toEqual(['SAMPLE-7548', 'SAMPLE-7549'])
+    expect(issuesFromResult(JSON.stringify({ nodes: [b] })).map((t) => t.id)).toEqual(['SAMPLE-7549'])
+    expect(issuesFromResult(JSON.stringify([issue(), b])).map((t) => t.id)).toEqual(['SAMPLE-7548', 'SAMPLE-7549'])
   })
 
   it('prefers identifier over id and reads a state object', () => {
     const [t] = issuesFromResult(
       JSON.stringify({
         id: '63ed0000-0000-0000-0000-000000000000',
-        identifier: 'INT-2548',
-        title: 'Vale',
-        url: 'https://linear.app/sectionai/issue/INT-2548/vale',
+        identifier: 'SAMPLE-7548',
+        title: 'Harbor',
+        url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor',
         state: { name: 'In Progress', type: 'started' },
       }),
     )
     expect(t).toEqual({
-      id: 'INT-2548',
-      title: 'Vale',
+      id: 'SAMPLE-7548',
+      title: 'Harbor',
       description: null,
-      url: 'https://linear.app/sectionai/issue/INT-2548/vale',
+      url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/harbor',
       status: 'In Progress',
       statusType: 'started',
       updatedAt: null,
@@ -602,23 +602,23 @@ describe('ToolCallLineReader: round-2 exec rules', () => {
     const script = `text(await tools.mcp__codex_apps__linear_save_issue({id:"${UUID}",state:"Done"}));`
     feedAll(reader, [execCall('call_uuid', script), execOutput('call_uuid', [mcpResult(fresh({ uuid: UUID, status: 'Done', statusType: 'completed' }))])])
     expect(ticketsOf(reader).created).toEqual([])
-    expect(ticketsOf(reader).seen.map((t) => [t.id, t.statusType])).toEqual([['INT-2426', 'completed']])
+    expect(ticketsOf(reader).seen.map((t) => [t.id, t.statusType])).toEqual([['SAMPLE-7426', 'completed']])
   })
 
   it('the API shape, uuid in `id` beside the identifier, is recognized too', () => {
     const reader = codexReader()
     const script = `text(await tools.mcp__codex_apps__linear_save_issue({id:"${UUID}",state:"Done"}));`
     const { uuid: _u, ...rest } = fresh()
-    feedAll(reader, [execCall('call_api', script), execOutput('call_api', [mcpResult({ ...rest, id: UUID, identifier: 'INT-2426' })])])
-    expect(ticketsOf(reader)).toMatchObject({ created: [], seen: [{ id: 'INT-2426' }] })
+    feedAll(reader, [execCall('call_api', script), execOutput('call_api', [mcpResult({ ...rest, id: UUID, identifier: 'SAMPLE-7426' })])])
+    expect(ticketsOf(reader)).toMatchObject({ created: [], seen: [{ id: 'SAMPLE-7426' }] })
   })
 
   it('a batch printed whole from Promise.allSettled is read element by element, each a creation', () => {
     const reader = codexReader()
     const script =
-      'const r=await Promise.allSettled([tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"a"}),' +
-      'tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"b"})]);\ntext(r);'
-    const second = fresh({ id: 'INT-2427', uuid: 'u-2427', url: 'https://linear.app/sectionai/issue/INT-2427/x' })
+      'const r=await Promise.allSettled([tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"a"}),' +
+      'tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"b"})]);\ntext(r);'
+    const second = fresh({ id: 'SAMPLE-7427', uuid: 'u-2427', url: 'https://linear.app/example-workspace/issue/SAMPLE-7427/x' })
     feedAll(reader, [
       execCall('call_b', script),
       execOutput('call_b', [
@@ -629,31 +629,31 @@ describe('ToolCallLineReader: round-2 exec rules', () => {
         ],
       ]),
     ])
-    expect(ticketsOf(reader)).toMatchObject({ created: [{ id: 'INT-2426' }, { id: 'INT-2427' }], seen: [] })
+    expect(ticketsOf(reader)).toMatchObject({ created: [{ id: 'SAMPLE-7426' }, { id: 'SAMPLE-7427' }], seen: [] })
   })
 
   it('a batch printed whole from Promise.all (an array of MCP results) is read element by element', () => {
     const reader = codexReader()
     const script =
-      'text(await Promise.all([tools.mcp__codex_apps__linear_get_issue({id:"INT-2426"}),tools.mcp__codex_apps__linear_get_issue({id:"INT-2427"})]));'
-    const second = fresh({ id: 'INT-2427', uuid: 'u-2427', url: 'https://linear.app/sectionai/issue/INT-2427/x', status: 'Done', statusType: 'completed' })
+      'text(await Promise.all([tools.mcp__codex_apps__linear_get_issue({id:"SAMPLE-7426"}),tools.mcp__codex_apps__linear_get_issue({id:"SAMPLE-7427"})]));'
+    const second = fresh({ id: 'SAMPLE-7427', uuid: 'u-2427', url: 'https://linear.app/example-workspace/issue/SAMPLE-7427/x', status: 'Done', statusType: 'completed' })
     feedAll(reader, [execCall('call_all', script), execOutput('call_all', [[mcpResult(fresh()), mcpResult(second)]])])
     expect(ticketsOf(reader).created).toEqual([])
     expect(ticketsOf(reader).seen.map((t) => [t.id, t.statusType])).toEqual([
-      ['INT-2426', 'started'],
-      ['INT-2427', 'completed'],
+      ['SAMPLE-7426', 'started'],
+      ['SAMPLE-7427', 'completed'],
     ])
   })
 
   it('a create tool named only in a regex or filter is no create call: a fresh issue a list returns is seen', () => {
     const shapes = [
-      'const names=ALL_TOOLS.filter(x=>/linear_(list_issues|save_issue)/.test(x));\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"INT"}));',
-      'const pick=Object.keys(tools).filter(k=>/linear.*(get_issue|save_issue)/.test(k));\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"INT"}));',
+      'const names=ALL_TOOLS.filter(x=>/linear_(list_issues|save_issue)/.test(x));\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"SAMPLE"}));',
+      'const pick=Object.keys(tools).filter(k=>/linear.*(get_issue|save_issue)/.test(k));\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"SAMPLE"}));',
     ]
     for (const [i, script] of shapes.entries()) {
       const reader = codexReader()
       feedAll(reader, [execCall(`call_m${i}`, script), execOutput(`call_m${i}`, [mcpResult({ issues: [fresh({ createdAt: iso(5 * 60_000) })] })])])
-      expect(ticketsOf(reader)).toMatchObject({ created: [], seen: [{ id: 'INT-2426' }] })
+      expect(ticketsOf(reader)).toMatchObject({ created: [], seen: [{ id: 'SAMPLE-7426' }] })
     }
   })
 
@@ -673,27 +673,27 @@ describe('ToolCallLineReader: round-2 exec rules', () => {
 
   it('an id nested in the argument, or inside a string, does not make a creation an update; create_issue always creates', () => {
     const scripts = [
-      'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"Fix the id: field, {id:1}",labels:[{id:"l1"}],project:{id:"p1"}}));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"Fix the id: field, {id:1}",labels:[{id:"l1"}],project:{id:"p1"}}));',
       'text(await tools.mcp__codex_apps__linear_create_issue(args));',
     ]
     for (const [i, script] of scripts.entries()) {
       const reader = codexReader()
       feedAll(reader, [execCall(`call_c${i}`, script), execOutput(`call_c${i}`, [mcpResult(fresh())])])
-      expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['INT-2426'])
+      expect(ticketsOf(reader).created.map((t) => t.id)).toEqual(['SAMPLE-7426'])
     }
   })
 
   it('a value named id is no id key: save_issue({parentId: id, title}) is a create', () => {
     const scripts = [
       'const id=parent.id;text(await tools.mcp__codex_apps__linear_save_issue({parentId: id, title: t}));',
-      'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",parentId:id}));',
-      'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",field:"id"}));',
-      'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",parentId:flag ? id : null}));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",parentId:id}));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",field:"id"}));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",parentId:flag ? id : null}));',
     ]
     for (const [i, script] of scripts.entries()) {
       const reader = codexReader()
       feedAll(reader, [execCall(`call_v${i}`, script), execOutput(`call_v${i}`, [mcpResult(fresh())])])
-      expect(ticketsOf(reader).created.map((t) => t.id), script).toEqual(['INT-2426'])
+      expect(ticketsOf(reader).created.map((t) => t.id), script).toEqual(['SAMPLE-7426'])
     }
     // An id key in a key's place still makes it an update, after other keys and with spacing too.
     for (const [i, script] of [
@@ -710,15 +710,15 @@ describe('ToolCallLineReader: round-2 exec rules', () => {
   it('comments are skipped: an apostrophe in one opens no string, and a call commented out is no call', () => {
     const creates = [
       // An apostrophe in a comment inside the literal would swallow the rest of it as a string.
-      'text(await tools.mcp__codex_apps__linear_save_issue({\n  team: "INT", // Chad\'s team\n  title: "Roadmap"\n}));',
-      'text(await tools.mcp__codex_apps__linear_save_issue({ /* Chad\'s team */ team: "INT", title: "Roadmap" }));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({\n  team: "SAMPLE", // Chad\'s team\n  title: "Roadmap"\n}));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({ /* Chad\'s team */ team: "SAMPLE", title: "Roadmap" }));',
       // `//` inside a string is no comment.
-      'text(await tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"See https://linear.app/x"}));',
+      'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"See https://linear.app/x"}));',
     ]
     for (const [i, script] of creates.entries()) {
       const reader = codexReader()
       feedAll(reader, [execCall(`call_cc${i}`, script), execOutput(`call_cc${i}`, [mcpResult(fresh())])])
-      expect(ticketsOf(reader).created.map((t) => t.id), script).toEqual(['INT-2426'])
+      expect(ticketsOf(reader).created.map((t) => t.id), script).toEqual(['SAMPLE-7426'])
     }
     const notCreates = [
       // The apostrophe would otherwise hide the id key that follows it.
@@ -726,32 +726,32 @@ describe('ToolCallLineReader: round-2 exec rules', () => {
       // A string's `//` must not hide the id key after it.
       'text(await tools.mcp__codex_apps__linear_save_issue({title:"https://x.y//z",id:issueId}));',
       // Calls commented out, beside a real read.
-      '// tools.mcp__codex_apps__linear_create_issue(args)\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"INT"}));',
-      '/* await tools.mcp__codex_apps__linear_save_issue({team:"INT",title:"x"}) */\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"INT"}));',
+      '// tools.mcp__codex_apps__linear_create_issue(args)\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"SAMPLE"}));',
+      '/* await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"x"}) */\ntext(await tools.mcp__codex_apps__linear_list_issues({team:"SAMPLE"}));',
     ]
     for (const [i, script] of notCreates.entries()) {
       const reader = codexReader()
       feedAll(reader, [execCall(`call_cn${i}`, script), execOutput(`call_cn${i}`, [mcpResult({ issues: [fresh()] })])])
-      expect(ticketsOf(reader), script).toMatchObject({ created: [], seen: [{ id: 'INT-2426' }] })
+      expect(ticketsOf(reader), script).toMatchObject({ created: [], seen: [{ id: 'SAMPLE-7426' }] })
     }
   })
 
   it('each find carries its result line time and when Linear created it (else the line time)', () => {
     const reader = claudeReader()
-    const { createdAt: _c, ...undated } = issue({ id: 'INT-2549', url: 'https://linear.app/sectionai/issue/INT-2549/x' })
+    const { createdAt: _c, ...undated } = issue({ id: 'SAMPLE-7549', url: 'https://linear.app/example-workspace/issue/SAMPLE-7549/x' })
     feedAll(reader, [
-      claudeCall('toolu_c', 'mcp__linear__save_issue', { team: 'Intelligence', title: 'x' }, iso(10_000)),
+      claudeCall('toolu_c', 'mcp__linear__save_issue', { team: 'Example Team', title: 'x' }, iso(10_000)),
       claudeResult('toolu_c', textBlocks(issue()), iso(9_000)),
-      claudeCall('toolu_g', 'mcp__linear__get_issue', { id: 'INT-2549' }, iso(5_000)),
+      claudeCall('toolu_g', 'mcp__linear__get_issue', { id: 'SAMPLE-7549' }, iso(5_000)),
       claudeResult('toolu_g', textBlocks(undated), iso(4_000)),
-      claudeCall('toolu_n', 'mcp__linear__get_issue', { id: 'INT-2549' }),
+      claudeCall('toolu_n', 'mcp__linear__get_issue', { id: 'SAMPLE-7549' }),
       JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_n', content: textBlocks(undated) }] } }),
     ])
     const { created, seen } = reader.finds()
-    expect(created.map((f) => [f.ticket.id, f.at, f.createdAt])).toEqual([['INT-2548', NOW - 9_000, Date.parse('2026-11-12T16:28:48.598Z')]])
+    expect(created.map((f) => [f.ticket.id, f.at, f.createdAt])).toEqual([['SAMPLE-7548', NOW - 9_000, Date.parse('2026-11-10T10:00:00.000Z')]])
     expect(seen.map((f) => [f.ticket.id, f.at, f.createdAt])).toEqual([
-      ['INT-2549', NOW - 4_000, NOW - 4_000],
-      ['INT-2549', null, null],
+      ['SAMPLE-7549', NOW - 4_000, NOW - 4_000],
+      ['SAMPLE-7549', null, null],
     ])
   })
 })

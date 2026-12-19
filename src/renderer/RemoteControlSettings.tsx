@@ -73,7 +73,6 @@ export function RemoteControlLine({ provider, settings, phone }: { provider: Rem
             options={ON_OFF_OPTIONS}
             value={value}
             onValueChange={(next) => write(next, [[key, next]])}
-            size="xs"
             hierarchy="secondary"
           />
         )}
@@ -132,7 +131,7 @@ function CodexPairing({ phone }: { phone: Phone }) {
       {pairing ? (
         <PairingCode pairing={pairing} onExpired={expired} />
       ) : (
-        <Button hierarchy="secondary" size="xs" disabled={asking} onClick={pair}>
+        <Button hierarchy="secondary" disabled={asking} onClick={pair}>
           Pair a phone
         </Button>
       )}

@@ -10,7 +10,7 @@ const bridge = (home: string | null, recent: string[]): Pick<OrbitBridge, 'sessi
 
 describe('defaultShiftFolder', () => {
   it('is Home’s remembered folder while it is a recent one', async () => {
-    expect(await defaultShiftFolder(bridge('/Users/me/billing', ['/Users/me/vale', '/Users/me/billing']))).toBe('/Users/me/billing')
+    expect(await defaultShiftFolder(bridge('/Users/me/billing', ['/Users/me/harbor', '/Users/me/billing']))).toBe('/Users/me/billing')
   })
 
   it.each([
@@ -18,7 +18,7 @@ describe('defaultShiftFolder', () => {
     ['Scratch', 'scratch'],
     ['never picked', null],
   ])('is the newest recent folder when Home’s is %s', async (_, home) => {
-    expect(await defaultShiftFolder(bridge(home, ['/Users/me/vale', '/Users/me/billing']))).toBe('/Users/me/vale')
+    expect(await defaultShiftFolder(bridge(home, ['/Users/me/harbor', '/Users/me/billing']))).toBe('/Users/me/harbor')
   })
 
   it('is none before any folder was worked in', async () => {

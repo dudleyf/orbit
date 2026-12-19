@@ -291,23 +291,23 @@ describe('adoptTerminalEnv', () => {
     const log = vi.fn()
     await adoptTerminalEnv(
       async () => ({
-        PATH: '/Users/chad/.local/bin:/opt/homebrew/bin:/usr/bin:/bin',
-        HOME: '/Users/chad',
-        CLAUDE_CONFIG_DIR: '/Users/chad/.claude-work',
-        CODEX_HOME: '/Users/chad/.codex-work',
+        PATH: '/Users/example/.local/bin:/opt/homebrew/bin:/usr/bin:/bin',
+        HOME: '/Users/example',
+        CLAUDE_CONFIG_DIR: '/Users/example/.claude-work',
+        CODEX_HOME: '/Users/example/.codex-work',
         ANTHROPIC_API_KEY: 'placeholder-key',
-        NVM_DIR: '/Users/chad/.nvm',
+        NVM_DIR: '/Users/example/.nvm',
         LANG: 'en_US.UTF-8',
         TMPDIR: '/var/folders/placeholder/T/',
       }),
       log,
     )
     expect(process.env).toMatchObject({
-      PATH: '/Users/chad/.local/bin:/opt/homebrew/bin:/usr/bin:/bin',
-      CLAUDE_CONFIG_DIR: '/Users/chad/.claude-work',
-      CODEX_HOME: '/Users/chad/.codex-work',
+      PATH: '/Users/example/.local/bin:/opt/homebrew/bin:/usr/bin:/bin',
+      CLAUDE_CONFIG_DIR: '/Users/example/.claude-work',
+      CODEX_HOME: '/Users/example/.codex-work',
       ANTHROPIC_API_KEY: 'placeholder-key',
-      NVM_DIR: '/Users/chad/.nvm',
+      NVM_DIR: '/Users/example/.nvm',
       LANG: 'en_US.UTF-8',
       TMPDIR: '/var/folders/placeholder/T/',
     })
@@ -373,7 +373,7 @@ describe('adoptTerminalEnv', () => {
   it('keeps the launch environment, saying why, when the shell cannot be read or sets no PATH', async () => {
     const log = vi.fn()
     await adoptTerminalEnv(() => Promise.reject(new Error("Orbit could not read your shell's environment: it printed none")), log)
-    await adoptTerminalEnv(async () => ({ HOME: '/Users/chad', LANG: 'en_US.UTF-8' }), log)
+    await adoptTerminalEnv(async () => ({ HOME: '/Users/example', LANG: 'en_US.UTF-8' }), log)
     expect(process.env['PATH']).toBe('/usr/bin:/bin:/usr/sbin:/sbin')
     expect(process.env['LANG']).toBe('C')
     expect(log.mock.calls).toEqual([

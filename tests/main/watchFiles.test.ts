@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { observeFixture } from '../folderWatchFixture'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,12 +57,10 @@ describe('watchFiles', () => {
     const onChange = vi.fn()
     const stop = watchFiles([db, `${db}-wal`, join(dir, 'missing', 'codex.db')], onChange)
     try {
-      // macOS starts a folder's watch on another thread after watch() returns, so a write made at once can land before
-      // the watch does and never be told: the write is made again on each check until one is.
-      await waitUntil(() => {
-        writeFileSync(`${db}-wal`, 'frame')
-        expect(onChange).toHaveBeenCalled()
-      })
+      observeFixture(dir, 'codex.db-wal')
+      writeFileSync(`${db}-next`, 'frame\n', { flush: true })
+      renameSync(`${db}-next`, `${db}-wal`)
+      await waitUntil(() => expect(onChange).toHaveBeenCalled())
     } finally {
       stop()
     }

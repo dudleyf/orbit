@@ -78,9 +78,9 @@ describe('appSpeechBinary', () => {
   })
 
   it('is the one under the app root under `electron .`', () => {
-    const app = { isPackaged: false, getAppPath: () => '/Users/chad/orbit' }
-    expect(appSpeechBinary(app, '/Users/chad/orbit/node_modules/electron/dist/Electron.app/Contents/Resources')).toBe(
-      '/Users/chad/orbit/resources/bin/orbit-speech',
+    const app = { isPackaged: false, getAppPath: () => '/Users/example/orbit' }
+    expect(appSpeechBinary(app, '/Users/example/orbit/node_modules/electron/dist/Electron.app/Contents/Resources')).toBe(
+      '/Users/example/orbit/resources/bin/orbit-speech',
     )
   })
 })

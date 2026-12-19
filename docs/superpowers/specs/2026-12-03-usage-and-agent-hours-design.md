@@ -1,4 +1,4 @@
-# Provider usage, work schedule and agent-to-human hours (TOOL-28)
+# Provider usage, work schedule and agent-to-human hours
 
 ## Intent
 
@@ -26,7 +26,7 @@ Orbit shows.
 - Non-goals: trends, history, charts, holidays/time off, per-day schedules, cost estimates, custom binary paths in the
   UI (env overrides stay as they are).
 - Anti-goals: a connector or OAuth integration (usage comes from each CLI itself); a probe that pollutes the board or
-  the user's Codex app with throwaway sessions; a silent blank when a provider cannot report (say why).
+  The user's Codex app with throwaway sessions; a silent blank when a provider cannot report (say why).
 
 ## Data sources (probed against real accounts 2026-12-03)
 

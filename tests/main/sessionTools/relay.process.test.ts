@@ -103,15 +103,22 @@ describe('the relay envelope', () => {
   })
 })
 
-describe('the orbit relay a launch names (TOOL-296)', () => {
+describe('the orbit relay a launch names', () => {
   it('only recommends native Chrome for enabled Codex launches with tools', async () => {
     const enabled = await relayInstructions('run-7', 'codex', true)
-    expect(enabled).toContain(INSTRUCTIONS)
     expect(enabled).toContain('The browser access host is unavailable')
     expect(enabled).toContain('cua.getApp("Google Chrome")')
     expect(enabled).toContain('Never switch after a denial')
-    expect(await relayInstructions('run-7', 'codex', false)).toBe(INSTRUCTIONS)
-    expect(await relayInstructions('run-7', 'codex')).toBe(INSTRUCTIONS)
+    const disabled = await relayInstructions('run-7', 'codex', false)
+    expect(disabled).not.toContain('cua.getApp')
+    expect(disabled).not.toContain('The browser access host is unavailable')
+    expect(await relayInstructions('run-7', 'codex')).toBe(disabled)
+    for (const instructions of [enabled, disabled]) {
+      expect(instructions).toContain(INSTRUCTIONS)
+      expect(instructions).toContain('Chrome (even headless) and Electron')
+      expect(instructions).toContain('request GUI launch permission before the first attempt')
+      expect(instructions).toContain('Respect any denial')
+    }
     expect(await relayInstructions('run-7', 'claude', true)).toBe(INSTRUCTIONS)
     expect(sessionToolsFor({ runId: 'run-7', sessionTools: true, tools: 'none', chrome: true }, 'codex')).toBeNull()
   })

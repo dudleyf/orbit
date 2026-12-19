@@ -89,7 +89,7 @@ describe('efforts', () => {
     expect(choiceForModel('claude-haiku-4-5-20251001', false, { effort: 'high' }).effort).toBeNull()
   })
 
-  it('changes mid-session only on an Orbit run on a catalog model', () => {
+  it('changes mid-session only on a catalog model Orbit drives', () => {
     expect(effortChangeable({ origin: 'orbit', model: 'gemini-4-hydrogen' })).toBe(true)
     expect(effortChangeable({ origin: 'external', model: 'claude-opus-5-5' })).toBe(false)
     expect(effortChangeable({ origin: 'orbit', model: 'unknown' })).toBe(false)
@@ -104,8 +104,16 @@ describe('efforts', () => {
     expect(switchableModels({ origin: 'external', outside: null, model: 'claude-opus-5-5' })).toEqual([])
     // Continued in another app: taking it back reads the model from that app's record, so no switch is offered.
     const elsewhere = { startedIn: 'cli', driven: false, lastTurn: null } as unknown as RunOutside
-    expect(switchableModels({ ...orbit, outside: elsewhere, model: 'claude-opus-5-5' })).toEqual([])
-    expect(switchableModels({ ...orbit, outside: { ...elsewhere, driven: true }, model: 'claude-opus-5-5' })).toHaveLength(4)
+    for (const origin of ['orbit', 'external'] as const) {
+      const observed = { origin, outside: elsewhere, model: 'claude-opus-5-5' }
+      expect(switchableModels(observed)).toEqual([])
+      expect(effortChangeable(observed)).toBe(false)
+      expect(speedChangeable({ ...observed, fast: true }, false)).toBe(false)
+      const driven = { ...observed, outside: { ...elsewhere, driven: true } }
+      expect(switchableModels(driven)).toHaveLength(4)
+      expect(effortChangeable(driven)).toBe(true)
+      expect(speedChangeable(driven, true)).toBe(true)
+    }
   })
 })
 

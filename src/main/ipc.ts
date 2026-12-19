@@ -1,3 +1,4 @@
+import { ManagedRuns, projectFolder } from './managedRuns'
 import { captureTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { PortableAgents, readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
@@ -71,11 +72,12 @@ import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseNewSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseNewSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
+import { ManagedAgentConversation } from './sessionTools/managedAgents'
 import type { SessionToolsServer } from './sessionTools/server'
-import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
+import { type OrbitUpdateTools, type ReadUsage, orbitUpdateHandler, sessionToolHandlers } from './sessionTools/tools'
 import type { TurnWaits } from './sessionTools/waits'
 import type { ShowNotice } from './notices'
 import { warmTerminalEnv, type ShellRuns } from './shell'
@@ -92,10 +94,11 @@ import { dropWorkFoldersIn, setWorkFolder, workFolderOf } from './store/workFold
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, setSessionDone, todoSource, undoEvent, updateTodo } from './store/todos'
 import { type ForYouRunner } from './foryou/runner'
+import { SUGGESTED_REPLIES_KEY, housekeepingSetting } from '../shared/housekeeping'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupExtraFolders, setTaskGroupFolder, TASKS_EXTRA_FOLDERS_KEY, taskExtraFolderDefaults, undoBatch } from './store/taskGroups'
-import { isFolder, type RunSupervisor } from './supervisor'
+import { isFolder, QUITTING, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
@@ -315,7 +318,7 @@ export interface RemoteControlService {
 
 export interface IpcOptions {
   /** Agent detection: the launch one, and Check again. */
-  agents: Pick<Agents, 'detect'>
+  agents: Pick<Agents, 'detect'> & Partial<Pick<Agents, 'current'>>
   /** The terminal's environment is in (PATH included): agent detection waits for this alone, not for `ready`. */
   env?: Promise<unknown>
   /** The launch's start (see registerIpc). Without one nothing waits, and no window is told anything at its end. */
@@ -332,6 +335,8 @@ export interface IpcOptions {
   /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
   hookPaths?: () => ApprovalHookPaths | null
   held?: HeldReplies
+  /** Whether a new Managed turn may start as the app closes. */
+  quitting?: () => boolean
   /** Whether a provider can take a held reply now (SessionsDeps.providerShown). */
   providerShown?: (provider: Provider) => boolean
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting'> | null
@@ -339,7 +344,7 @@ export interface IpcOptions {
    * The `orbit` MCP server's socket end, whose tools are bound here once the sessions are, and the side session waits
    * they block in, told of run changes by the supervisor's owner.
    */
-  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits }
+  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits; updates?: OrbitUpdateTools }
   /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
   showNotice?: ShowNotice
   pushRename?: PushRename
@@ -423,7 +428,7 @@ export function forgetThreadUpdates(contents: Electron.WebContents) {
 export function registerIpc(
   db: DatabaseSync,
   supervisor: RunSupervisor,
-  jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited'>,
+  jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited'> & Partial<Pick<HousekeeperJobs, 'replies'>>,
   {
     agents,
     env = Promise.resolve(),
@@ -438,6 +443,7 @@ export function registerIpc(
     hookPaths = () => null,
     held,
     providerShown,
+    quitting = () => false,
     approvals = null,
     sessionTools,
     showNotice,
@@ -465,7 +471,7 @@ export function registerIpc(
       throw new Error('Orbit cannot open sessions from links here')
     },
   }: IpcOptions,
-): void {
+): ManagedRuns {
   // A session with a tool approval open in Orbit shows Needs you on the board.
   const approvalFor = approvals ? (provider: Provider, ref: string) => approvals.forSession(provider, ref)[0] : undefined
   // Every board read: open approvals, the dot's tasks while it is connected, and every task id it named this launch, the
@@ -533,7 +539,7 @@ export function registerIpc(
   const typed: TypedMessage = async (target, message, picked) => {
     const command = commands ? await commands.call(target, message.text) : null
     if (picked !== undefined && command?.name !== picked) throw new Error(`The command /${picked} is no longer available here`)
-    return mentioned(command ? { ...message, command } : message)
+    return mentioned(command ? { ...message, command } : { ...message, composerRequest: message.text })
   }
 
   // The supervisor claims the request atomically, so the CLI gets one answer however many arrive.
@@ -581,6 +587,7 @@ export function registerIpc(
   // paint, and neither depends on runs.
   early('orbit:settings:get', (_e, key: string) => getSetting(db, key))
   handle('orbit:settings:set', (_e, key: string, value: string) => {
+    if (housekeepingSetting(key) && getSetting(db, key) !== value) jobs.replies?.clear(key !== SUGGESTED_REPLIES_KEY)
     setSetting(db, key, value)
     broadcast({ kind: 'settings', key })
     onSetting?.(key)
@@ -611,6 +618,7 @@ export function registerIpc(
   // runs joins it, rather than two writing the same files at once.
   const cliKey = (provider: CliProvider) => `cli:${provider}`
   handle('orbit:agents:install', (_e, p: unknown) => {
+    if (quitting()) throw new Error(QUITTING)
     const provider = providerArg(p)
     return agentRuns.run(cliKey(provider), async (stop) => {
       const result = await install(provider, async () => (await detectFresh()).detected, stop)
@@ -621,6 +629,7 @@ export function registerIpc(
   // Updating an installed agent CLI (Settings > Providers' Update), in the same run as an install, with the same Stop. One
   // that worked reads that CLI's models again. Codex has none: the ChatGPT app keeps its bundled CLI current.
   handle('orbit:agents:update', (_e, p: unknown) => {
+    if (quitting()) throw new Error(QUITTING)
     const provider = providerArg(p)
     if (!isUpdatable(provider)) throw new Error(`${PROVIDER_NAME[provider]} updates with its own app`)
     return agentRuns.run(cliKey(provider), async (stop) => {
@@ -630,7 +639,10 @@ export function registerIpc(
     })
   })
   handle('orbit:agents:claudeAuth', () => claudeAuth.status())
-  handle('orbit:agents:claudeSignIn', () => agentRuns.run('signIn:claude', (stop) => claudeAuth.signIn(stop)))
+  handle('orbit:agents:claudeSignIn', () => {
+    if (quitting()) throw new Error(QUITTING)
+    return agentRuns.run('signIn:claude', (stop) => claudeAuth.signIn(stop))
+  })
   handle('orbit:agents:stop', (_e, p: unknown) => {
     const provider = providerArg(p)
     agentRuns.stop(cliKey(provider))
@@ -667,8 +679,9 @@ export function registerIpc(
   handle('orbit:mobile:status', (e): MobileStatus => mobileController(e)?.status() ?? { state: 'unavailable', revision: 0 })
   handle('orbit:mobile:act', (e, action: unknown, revision: unknown) => {
     const controller = mobileController(e)
-    if (!controller) throw new Error('Orbit Mobile is unavailable in this build.')
-    if ((action !== 'pair' && action !== 'reconnect' && action !== 'cancel' && action !== 'revoke') ||
+    if (!controller) throw new Error('iPhone pairing is unavailable in this build.')
+    if ((action !== 'pair' && action !== 'reconnect' && action !== 'cancel' && action !== 'revoke' &&
+         action !== 'enableControls' && action !== 'disableControls') ||
         typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw new Error('Invalid mobile action')
     return controller.act(action, revision)
   })
@@ -947,6 +960,7 @@ export function registerIpc(
     db,
     supervisor,
     sources: outside.sources,
+    contextualReplies: jobs.replies,
     home: homedir(),
     folderChecks,
     grantFolder,
@@ -967,8 +981,39 @@ export function registerIpc(
     ...outside.replies,
   }
   const portable = new PortableAgents(orbitHome)
-  const saveAgent = (raw: unknown, previous?: Revision) => {
-    const draft = portable.save(raw, previous)
+  const managed = new ManagedRuns(
+    portable,
+    { ...sessions, providerShown: (provider) => isCliProvider(provider) && !!agents.current?.() && providerShown?.(provider) === true },
+    broadcast,
+    quitting,
+  )
+  const managedConversation = new ManagedAgentConversation(db, portable, managed, sessions.home, (runId) => broadcast({ kind: 'managed-request', runId }))
+  handle('orbit:managed:conversation', (_e, runId: string) => managedConversation.conversation(runId))
+  handle('orbit:managed:answer', (_e, runId: string, requestId: string, accept: unknown) => {
+    if (typeof accept !== 'boolean') throw new Error('Choose whether to apply this request.')
+    return managedConversation.answer(runId, requestId, accept)
+  })
+  handle('orbit:managed:state', (_e, ref: Revision, runId?: string) =>
+    runId === undefined ? managed.state(ref) : managedConversation.conversationState(runId, ref))
+  handle('orbit:managed:folder', (e) => chooseFolder(e, { title: 'Choose a project folder', properties: ['openDirectory'] }))
+  handle('orbit:managed:reviewFolder', (_e, folder: unknown) => {
+    if (typeof folder !== 'string' || !isAbsolute(folder) || folder.includes('\0'))
+      throw new Error('Choose an accessible project folder.')
+    return projectFolder(folder)
+  })
+  handle('orbit:managed:configure', (_e, ref: Revision, token: unknown, config: unknown, project: unknown) => {
+    if (project === undefined) return managed.configure(ref, token, config)
+    if (!isRecord(project) || typeof project.folder !== 'string' || !isAbsolute(project.folder) ||
+        typeof project.folderId !== 'string' || !project.folderId)
+      throw new Error('Review the project folder again.')
+    return managed.configure(ref, token, config, { folder: project.folder, folderId: project.folderId })
+  })
+  handle('orbit:managed:schedule', (_e, ref: Revision, token: unknown, enabled: unknown) => managed.schedule(ref, token, enabled))
+  handle('orbit:managed:run', (_e, ref: Revision, token: unknown) => managed.runNow(ref, token))
+  handle('orbit:managed:reset', (_e, ref: Revision, token: unknown) => managed.resetSession(ref, token))
+  const saveAgent = (raw: unknown, previous?: Revision, imported = false, sourceRunId?: string) => {
+    const draft = portable.save(raw, previous, imported, sourceRunId)
+    if (previous) managed.draftSaved(draft.id)
     broadcast({ kind: 'portable' })
     return draft
   }
@@ -982,13 +1027,13 @@ export function registerIpc(
       if (!hk || !model || hk.modelFor?.(task) !== model) throw new Error('Preview model changed or unavailable. Reopen Agents.')
       return fn(hk)
     })
-  handle('orbit:portable:list', () => ({ ...portable.list(), model: previewModel(jobs.housekeeper()) }))
-  handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision) => saveAgent(raw, previous))
-  handle('orbit:portable:history', (_e, id: string) => portable.history(id))
-  handle('orbit:portable:remove', (_e, previous: Revision) => {
-    portable.remove(previous)
-    broadcast({ kind: 'portable' })
+  handle('orbit:portable:list', () => {
+    const list = portable.list()
+    return { ...list, model: previewModel(jobs.housekeeper()), localSchedules: managed.localSchedules(list.drafts) }
   })
+  handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown) => saveAgent(raw, previous, imported === true))
+  handle('orbit:portable:history', (_e, id: string) => portable.history(id))
+  handle('orbit:portable:archive', (_e, previous: Revision) => managedConversation.archive(previous))
   handle('orbit:portable:generate', (_e, request: unknown, model: unknown) =>
     withModel('draft_reviewer', model, (hk) => generateReviewer(hk, request)),
   )
@@ -1017,6 +1062,7 @@ export function registerIpc(
   // wait after it is not part of it.
   if (sessionTools) {
     const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits, showNotice)
+    const update = sessionTools.updates && orbitUpdateHandler(db, sessionTools.updates)
     sessionTools.server.bind({
       start: (runId, args, signal) => ready.then(() => tools.start(runId, args, signal)),
       send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
@@ -1027,10 +1073,19 @@ export function registerIpc(
       draft: (runId, args, kind) =>
         ready.then(() => {
           if (!getRun(db, runId)) throw new Error('Unknown session.')
-          const draft = saveAgent(kind === 'plan' ? { ...args, schemaVersion: 2 } : reviewer(args))
-          return 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL + '. No deployment or subscription was created.'
+          const draft = kind === 'plan'
+            ? saveAgent({ ...args, schemaVersion: 2 }, undefined, false, runId)
+            : saveAgent(reviewer(args))
+          const saved = 'Saved local draft “' + draft.definition.name + '” in Agents → ' + MANAGED_AGENTS_LABEL +
+            '. No deployment or subscription was created.'
+          return kind === 'plan'
+            ? saved + ' Draft ID ' + draft.id + ', revision ' + draft.revision +
+              '. Open Orbit Managed beside the composer to review its instructions and set up a run or schedule.'
+            : saved
         }),
+      managed: (runId, tool, args, signal) => ready.then(() => managedConversation.call(runId, tool, args, signal)),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
+      update: update && ((runId, tool, args, signal) => ready.then(() => update(runId, tool, args, signal))),
     })
   }
   early('orbit:sessions:list', (_e, ids?: unknown) => boardRows(db, outside.sources, {
@@ -1049,6 +1104,11 @@ export function registerIpc(
       threadUpdates.set(event.sender, reader)
     }
     return reader.read(ref, typeof base === 'number' ? base : null, load)
+  })
+  handle('orbit:sessions:subagents', (_e, ref: unknown) => sessionSubagents(sessions, parseSessionRef(ref)))
+  handle('orbit:sessions:subagentPage', (_e, ref: unknown, id: unknown, cursor: unknown) => {
+    if (typeof id !== 'string' || (cursor !== null && typeof cursor !== 'string')) throw new Error('Invalid subagent page request')
+    return sessionSubagentPage(sessions, parseSessionRef(ref), id, cursor)
   })
   handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
   handle('orbit:sessions:setExtraFolders', (_e, ref: unknown, folders: unknown) => setSessionExtraFolders(sessions, parseSessionRef(ref), folders))
@@ -1136,6 +1196,7 @@ export function registerIpc(
     if (typeof id === 'string') shells?.dismiss(shellKey(sessions, parseSessionRef(ref)), id)
   })
   handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown, watched: unknown) => {
+    if (quitting()) throw new Error(QUITTING)
     if (!shells) throw new Error('Shell commands are not available')
     if (typeof command !== 'string' || !command.trim()) throw new Error(EMPTY_COMMAND)
     const from = parseSessionRef(ref)
@@ -1555,6 +1616,7 @@ export function registerIpc(
     onClaudeVersion?.(version)
     return version
   })
+  return managed
 }
 
 /**

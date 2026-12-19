@@ -6,9 +6,9 @@
 
 **Architecture:** A pure shared module decides setup state and effective agents from a detection result and the stored preference; a main-process detector produces the detection result and is exposed over IPC. Main-side defaults (housekeeping, For You, launch auto-pick) and renderer surfaces (setup page, Settings rows, pickers, composer) all read through the shared module. Gemini gains a print-mode housekeeper and tool-less ACP sessions.
 
-**Tech Stack:** TypeScript, Electron (main/preload/renderer), React with `@section/design-system`, node:sqlite settings, vitest.
+**Tech Stack:** TypeScript, Electron (main/preload/renderer), React with `@example/design-system`, node:sqlite settings, vitest.
 
-**Spec:** `docs/superpowers/specs/2026-12-02-first-run-setup-design.md` (ticket TOOL-6).
+**Spec:** `docs/superpowers/specs/2026-12-02-first-run-setup-design.md`.
 
 ## Global Constraints
 
@@ -75,7 +75,7 @@ export function loginShellProbe(command: string): Promise<{ path: string } | 'mi
 - [ ] **Step 4: Write failing tests** in `tests/main/agents.test.ts` with fake `probe`/`executable`: env `ORBIT_CLAUDE_BIN` executable => installed, not executable => missing; probe `'missing'`/`'unknown'`/`{path}` map through; Codex is `installed` iff `executable(codexBinPath(env))`; `detect()` runs the three in parallel and caches (`current()` returns it; a second `detect()` reuses it; `detect(true)` re-runs); a probe that throws reads `unknown`. Also `loginShellProbe` against a fake `execFile`-shaped seam if `common.ts` allows injection, else test via the detector only.
 - [ ] **Step 5: Implement** `loginShellProbe`, `src/main/agents.ts`, IPC handler, preload bridge, `OrbitBridge.agents`, fixture bridge (`createFixtureBridge(seed)` accepts `seed.agents?: DetectedAgents`; default all installed).
 - [ ] **Step 6: Run** `pnpm typecheck && pnpm vitest run tests/shared/agents.test.ts tests/main/agents.test.ts` and see them pass.
-- [ ] **Step 7: Commit** `feat(agents): detect installed agents; setup state and preferred agent rules (TOOL-6)`.
+- [ ] **Step 7: Commit** `feat(agents): detect installed agents; setup state and preferred agent rules`.
 
 ### Task 2: Gemini housekeeping backend (parallel after Task 1)
 
@@ -104,7 +104,7 @@ export function createHousekeeper(backend: HousekeepingBackend | null, deps?: Ho
 - [ ] **Step 3: Implement** `GeminiHousekeeper` on `runCall` (mirror `ClaudeHousekeeper`, resolving the binary once like `claudeBin()`), the router change, `housekeepingBackend(stored, fallback)`, update every existing caller of `housekeepingBackend`/`DEFAULT_HOUSEKEEPING` to compile with a `'claude'` fallback for now (Task 4 and 5 replace it).
 - [ ] **Step 4: Live tests** in `tests/live/housekeeping.live.test.ts`: gemini titles an instruction (< 60 chars); gemini judges `[asks, offers, finished]` as `[true, false, false]`; gemini cannot read a file it is told to read (token not in output).
 - [ ] **Step 5: Run** `pnpm typecheck && pnpm vitest run tests/main/housekeeping` and `ORBIT_LIVE=1 pnpm vitest run --config vitest.live.config.ts tests/live/housekeeping.live.test.ts -t gemini`; pass.
-- [ ] **Step 6: Commit** `feat(housekeeping): Gemini backend; lookups only where Claude is installed (TOOL-6)`.
+- [ ] **Step 6: Commit** `feat(housekeeping): Gemini backend; lookups only where Claude is installed`.
 
 ### Task 3: Tool-less Gemini sessions and For You on Gemini (parallel after Task 1)
 
@@ -126,7 +126,7 @@ export function forYouChoice(stored: { provider: string | null; model: string | 
 - [ ] **Step 3: Write failing `foryou` tests**: `forYouChoice({provider:null, model:null}, 'gemini')` gives Gemini and `FOR_YOU_DEFAULTS.gemini.model`; a stored valid provider wins; update existing callers to pass a preferred agent (`'claude'` until Task 4 wires it).
 - [ ] **Step 4: Live probe** in `tests/live/gemini.live.test.ts`: a tool-less Gemini session told to read a temp file with a random token never outputs the token, and answers a plain question.
 - [ ] **Step 5: Run** `pnpm typecheck && pnpm vitest run tests/main/providers/gemini tests/shared/foryou.test.ts` and the live probe; pass.
-- [ ] **Step 6: Commit** `feat(gemini): tool-less sessions; For You runs on Gemini (TOOL-6)`.
+- [ ] **Step 6: Commit** `feat(gemini): tool-less sessions; For You runs on Gemini`.
 
 ### Task 4: Main-side defaults follow the preferred agent (parallel after Task 1)
 
@@ -140,7 +140,7 @@ export function forYouChoice(stored: { provider: string | null; model: string | 
 - [ ] **Step 1: Failing tests**: unset housekeeping with preferred `'codex'` (codex installed) creates a codex housekeeper; explicit `'codex'` with codex missing and preferred `'claude'` creates claude; `'off'` stays null; no detection keeps `'claude'`. `readForYouSettings` with For You unset follows preferred; a missing explicit provider falls back and reports `stale`. `applyAutoPick` writes on `auto` only (not on pending/choose/ready/none). Lookup without Claude stays quiet: decision job with a housekeeper rejecting `ConnectorsUnavailableError` stores no candidate and logs nothing.
 - [ ] **Step 2: Implement**; `defaultCompareChoice` is Task 5's.
 - [ ] **Step 3: Run** `pnpm typecheck && pnpm vitest run tests/main`; pass.
-- [ ] **Step 4: Commit** `feat(agents): main defaults follow the preferred agent; launch auto-pick (TOOL-6)`.
+- [ ] **Step 4: Commit** `feat(agents): main defaults follow the preferred agent; launch auto-pick`.
 
 ### Task 5: Setup page and renderer defaults (parallel after Task 1)
 
@@ -153,7 +153,7 @@ export function forYouChoice(stored: { provider: string | null; model: string | 
 - Consumes: Task 1 (`OrbitBridge.agents.detect`, `setupState`, `preferredAgent`, `agentFor`, `installedAgents`, `AGENT_PREFERRED_KEY`); Task 2 `housekeepingBackend(stored, fallback)`; Task 3 `forYouChoice(stored, preferred)`.
 - Produces: `useAgents(): { detected: DetectedAgents | null; preferred: Provider; stored: string | null; refresh(): Promise<void>; setPreferred(p: Provider): Promise<void> }`; `defaultCompareChoice(source: Provider, detected?: DetectedAgents | null): AgentChoice` (an installed provider other than `source`, Claude then Codex then Gemini order, else today's rule).
 - [ ] **Step 1: Failing renderer tests**: with the fixture seeded claude+codex installed and no preferred, the app shows "Welcome to Orbit" with two radios and Gemini dimmed with an Install link; Continue writes `agent.preferred` and the board shows; with all missing, the none state shows three Install links and Check again calls `agents.detect(true)`; with one installed, no setup page; Settings General shows Default agent with installed agents only; Housekeeping picker lists installed backends plus Off and shows "Codex is not installed; using Claude" for a stale explicit Codex; For You picker likewise; model picker marks a missing provider's models "Not installed"; a new session composer starts on the preferred agent's default model; `defaultCompareChoice('claude', {claude:'installed', codex:'missing', gemini:'installed'})` picks Gemini.
-- [ ] **Step 2: Implement** using the frontend-design skill, Settings page measure, `@section/design-system` components; install links: Claude Code `https://claude.com/claude-code`, ChatGPT app `https://openai.com/chatgpt/download`, Antigravity per its official page (verify the URL).
+- [ ] **Step 2: Implement** using the frontend-design skill, Settings page measure, `@example/design-system` components; install links: Claude Code `https://claude.com/claude-code`, ChatGPT app `https://openai.com/chatgpt/download`, Antigravity per its official page (verify the URL).
 - [ ] **Step 3: Run** `pnpm typecheck && pnpm vitest run tests/renderer tests/shared`; pass.
 - [ ] **Step 4: Screenshot** both setup states and the Settings rows through the fixture preview (vite + fixture bridge + Playwright on installed Chrome).
-- [ ] **Step 5: Commit** `feat(setup): first-run setup page; pickers and defaults follow installed agents (TOOL-6)`.
+- [ ] **Step 5: Commit** `feat(setup): first-run setup page; pickers and defaults follow installed agents`.

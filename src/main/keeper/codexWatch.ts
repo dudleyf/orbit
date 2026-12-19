@@ -22,7 +22,9 @@ import { pidAlive } from '../outside/liveness'
 import { orbitHome } from '../paths'
 import { coalesced } from '../serial'
 import { retryWhile } from '../timeout'
-import { ASK_METHODS, requestKey } from '../providers/codex/requests'
+import { ASK_METHODS, MCP_ELICITATION_METHOD, requestKey } from '../providers/codex/requests'
+import { connectorApproval } from '../providers/codex/approvals'
+import type { McpServerElicitationRequestParams } from '../providers/codex/protocol/v2/McpServerElicitationRequestParams'
 import {
   CODEX_INITIALIZE,
   codexServerSocket,
@@ -248,7 +250,7 @@ class CodexWatch {
       rpc.close(new Error('codex watcher closed'))
       lines.close()
     }
-    rpc.onServerRequest = (id, method, params) => this.onRequest(String(id), method, params)
+    rpc.onServerRequest = (id, method, params) => this.onRequest(id, method, params)
     rpc.onNotification = (method, params) => {
       const p = (params ?? {}) as Record<string, unknown>
       if (method === 'serverRequest/resolved') this.open.delete(String(p['requestId']))
@@ -270,10 +272,12 @@ class CodexWatch {
   }
 
   /** A request that needs Chad: notified once Orbit is gone, never answered here. */
-  private onRequest(id: string, method: string, params: unknown): void {
+  private onRequest(id: string | number, method: string, params: unknown): void {
     if (!ASK_METHODS.has(method)) return
+    if (method === MCP_ELICITATION_METHOD &&
+        (!params || !connectorApproval({ id, method, params: params as McpServerElicitationRequestParams }))) return
     const p = (params ?? {}) as Record<string, unknown>
-    this.open.set(id, { threadId: String(p['threadId']), key: requestKey(p), method })
+    this.open.set(String(id), { threadId: String(p['threadId']), key: requestKey(p, method, id), method })
     void this.notifyDue()
   }
 

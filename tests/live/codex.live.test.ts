@@ -97,7 +97,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('codex adapter (live)', () =>
     expect(finals).toEqual(['ORBIT-LOW', 'ORBIT-MEDIUM'])
   })
 
-  // summary: 'auto' on turn/start (TOOL-395): Codex returns reasoning summaries, which the run reports as headlines.
+  // summary: 'auto' on turn/start: Codex returns reasoning summaries, which the run reports as headlines.
   it('reports what it is reasoning about as a thought headline', async () => {
     const folder = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-live-codex-')))
     const events: NormalizedEvent[] = []

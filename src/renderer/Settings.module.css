@@ -28,10 +28,8 @@
   border-right: var(--border-width-thin) solid var(--border-primary);
 }
 
-/* The ghost button's own inset, pulled back so its arrow lines up with the title and the section labels. */
 .back {
   align-self: flex-start;
-  margin-left: calc(var(--padding-md) - var(--padding-sm));
 }
 
 .page :is(h1, h2) {
@@ -310,7 +308,7 @@
   min-height: var(--size-height-standard-xs);
 }
 
-/* The boxes keep the lines' rhythm: rows as tall as the controls above them, the same gap between. */
+/* Compact checkboxes with the same row gap as the controls above them. */
 .models {
   grid-column: 2 / -1;
   display: grid;
@@ -341,7 +339,6 @@
 
 .lines .keyField[data-size] {
   width: 14rem;
-  height: var(--size-height-standard-xs);
 }
 
 /* A link out (Get a key, Routing) keeps its own width in its column. */
@@ -369,6 +366,11 @@
   display: flex;
   align-items: center;
   gap: var(--gap-sm);
+}
+
+.days button[data-size] {
+  width: 44px;
+  padding-inline: 0;
 }
 
 .times {

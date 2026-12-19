@@ -296,7 +296,7 @@ describe('screenGroup', () => {
     const cleared = task('Check the flaky watcher test', { title: 'Watcher', folder: null, turn: '' })
     const screened = task('Already judged')
     const earlier = recordScreen(db, screened, { text: 'Already judged', verdict: 'human_only', reason: 'A call', rewrite: null, backend: 'claude', model: 'haiku' })
-    const manual = task('Ask Jack about the queue', { manual: true })
+    const manual = task('Ask Morgan about the queue', { manual: true })
     const sent = task('Sent earlier')
     const elsewhere = task('In another group')
     grouped('Other', elsewhere)
@@ -506,7 +506,7 @@ describe('sendGroup', () => {
   it('starts one session per ticked task, records sent and held, and gathers the sessions in one Home group', async () => {
     const a = task('Separate PR for the retry logic', { title: 'Retry work', turn: 'Pushed the retry branch.' })
     const b = task('Release the retry fix')
-    const m = task('Ask Jack about the queue', { manual: true })
+    const m = task('Ask Morgan about the queue', { manual: true })
     const h = task('Check the flaky watcher test')
     const g = grouped('Retry and release', a, b, m, h)
     setTaskGroupFolder(db, g, work)
@@ -529,7 +529,7 @@ describe('sendGroup', () => {
       expect(s.cfg).toMatchObject({ folder: work, model: 'claude-opus-5-5', effort: 'high', permissionProfile: 'auto' })
     }
     expect(starts.find((s) => s.cfg.runId === out.started[2]!.runId)!.firstMessage).toBe(
-      'Ask Jack about the queue\n\nWhen done, say so plainly in your final message.',
+      'Ask Morgan about the queue\n\nWhen done, say so plainly in your final message.',
     )
     expect(sends()).toEqual(
       expect.arrayContaining([

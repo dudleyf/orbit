@@ -1,0 +1,26 @@
+.history {
+  display: grid;
+  gap: var(--gap-sm);
+  border-top: 1px solid var(--border-divider);
+  padding-top: var(--padding-md);
+}
+
+.list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  padding-block: var(--gap-sm);
+}
+
+.row + .row {
+  border-top: 1px solid var(--border-divider);
+}

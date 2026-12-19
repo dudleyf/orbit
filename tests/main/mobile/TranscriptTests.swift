@@ -1,0 +1,91 @@
+import CoreGraphics
+import Foundation
+
+@main struct TranscriptTests {
+    private typealias Layout = TranscriptLayout<String>
+
+    static func main() {
+        let empty = layout(count: 0, height: 600)
+        precondition(!empty.showsLatest && empty.destination(from: nil) == nil)
+
+        let first = layout(count: 1, height: 2400)
+        precondition(first.showsLatest && first.destination(from: empty) == nil,
+                     "The first tall message should open at its beginning")
+        precondition(first.destination(from: nil) == nil, "Opening another session should use fresh scroll state")
+
+        let several = layout(count: 3, height: 4200)
+        precondition(several.destination(from: nil) == .bottom, "Open existing history at the measured bottom")
+        precondition(several.destination(from: empty) == .bottom)
+        precondition(several.destination(from: first) == nil, "An update must leave a reader at the first message")
+
+        let bottom = layout(count: 3, height: 4200, offset: 3600)
+        precondition(!bottom.showsLatest && bottom.destination(from: several) == nil)
+        let newMessage = layout(count: 4, height: 4800, offset: 3600)
+        precondition(newMessage.destination(from: bottom) == .bottom)
+        precondition(newMessage.destination(from: several) == nil)
+        let updatedMarkdown = layout(count: 3, height: 4600, offset: 3600, revision: "new-sequence")
+        precondition(updatedMarkdown.destination(from: bottom) == .bottom)
+        let expandedDetails = layout(count: 3, height: 4600, offset: 3600)
+        precondition(expandedDetails.destination(from: bottom) == nil, "Opening a detail should leave it visible")
+        let keyboard = layout(count: 3, height: 4200, offset: 3600, viewport: 270)
+        precondition(keyboard.destination(from: bottom) == .bottom)
+        let scrolledBack = layout(count: 3, height: 4200, offset: 3100)
+        precondition(scrolledBack.showsLatest && scrolledBack.destination(from: bottom) == nil)
+        let nearBottom = layout(count: 3, height: 4200, offset: 3570)
+        precondition(!nearBottom.showsLatest && newMessage.destination(from: nearBottom) == nil,
+                     "A reader who scrolled up should keep their position")
+
+        let cleared = layout(count: 0, height: 600)
+        precondition(!cleared.showsLatest && cleared.destination(from: bottom) == nil)
+        precondition(first.destination(from: cleared) == nil)
+        let approval = layout(count: 3, height: 4600, offset: 3600, approval: "generation-1")
+        precondition(!approval.showsLatest && approval.destination(from: bottom) == .top)
+        precondition(approval.destination(from: approval) == nil)
+        let replacement = layout(count: 3, height: 4600, offset: 3600, approval: "generation-2")
+        precondition(replacement.destination(from: approval) == .top)
+        precondition(several.destination(from: approval) == .bottom)
+        precondition(first.destination(from: approval) == .top)
+        checkHistoryRollover()
+        print("Mobile transcript layout and rollover checks passed")
+    }
+
+    private static func checkHistoryRollover() {
+        let tall = String(repeating: "Tall leading message\n", count: 200)
+        let first = history([tall] + (1...11).map(String.init), revision: "101")
+        let rollsOver = history((1...12).map(String.init), revision: "103")
+        let latest = history((3...14).map(String.init), revision: "107")
+        let reading = layout(count: 12, height: 3600, offset: 2980)
+        let held = rollsOver.visible(keeping: first, whileReading: !reading.atBottom)
+        precondition(held == first, "Dropping the tall leading row must leave the reader’s window intact")
+        precondition(latest.visible(keeping: held, whileReading: true) == first,
+                     "Polling during rollover should retain just the original window")
+        precondition(latest.visible(keeping: held, whileReading: false) == latest,
+                     "Approval or returning to the bottom must immediately use current history")
+        precondition(latest.visible(keeping: nil, whileReading: true) == latest,
+                     "A new session must start with its own history")
+        let empty = history([], revision: nil)
+        precondition(empty.visible(keeping: held, whileReading: true) == empty)
+
+        let appended = history(first.rows + ["follow-up"], revision: "103")
+        precondition(appended.visible(keeping: first, whileReading: true) == appended,
+                     "Appending without eviction must keep the transcript live")
+        let heldLayout = layout(count: 12, height: 3600, offset: 2980, hasDeferredHistory: true)
+        precondition(heldLayout.showsLatest, "Latest is useful when newer rows are held even near the old bottom")
+        precondition(heldLayout.destination(from: reading) == nil)
+        let heldBottom = layout(count: 12, height: 3600, offset: 3000, hasDeferredHistory: true)
+        precondition(heldBottom.atBottom && heldBottom.destination(from: heldLayout) == nil)
+        let newLayout = layout(count: 12, height: 4100, offset: 3000)
+        precondition(newLayout.destination(from: heldBottom) == .bottom,
+                     "After reaching the held end, jump to the measured end of the live window")
+    }
+
+    private static func history(_ rows: [String], revision: String?) -> TranscriptHistory<String> {
+        TranscriptHistory(rows: rows, revision: revision.map { Data($0.utf8) })
+    }
+
+    private static func layout(count: Int, height: CGFloat, offset: CGFloat = 0, viewport: CGFloat = 600,
+                               approval: String? = nil, revision: String? = nil, hasDeferredHistory: Bool = false) -> Layout {
+        Layout(messageCount: count, revision: revision.map { Data($0.utf8) }, approval: approval, viewportHeight: viewport,
+               content: CGRect(x: 0, y: -offset, width: 390, height: height), hasDeferredHistory: hasDeferredHistory)
+    }
+}

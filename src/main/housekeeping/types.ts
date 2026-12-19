@@ -36,7 +36,8 @@ export interface HousekeepingResult<T> {
 export interface Housekeeper {
   /** The model a proposed task would use, so Orbit can disclose it before sending any text. */
   modelFor?(task: HousekeepingTask): string
-  run<T>(task: HousekeepingTask, input: string): Promise<HousekeepingResult<T>>
+  /** Recheck a conditional input after setup, immediately before writing to the provider. */
+  run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>>
   /**
    * Stops every call in flight (its child and temp folder) and refuses later calls. For quit. A backend with cleanup
    * left after its calls (Gemini's saved conversations) resolves once it is done.
@@ -74,6 +75,8 @@ export interface TitleOutput {
 }
 export interface WaitingOutput {
   waiting: boolean
+  /** Older responses may omit the hint. It is validated separately from waiting. */
+  reply?: unknown
 }
 /** Current Linear workflow states of the tickets asked about; a ticket the lookup could not find is left out. */
 export interface TicketsOutput {

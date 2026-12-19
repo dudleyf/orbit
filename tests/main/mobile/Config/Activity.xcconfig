@@ -1,0 +1,5 @@
+PRODUCT_NAME = OrbitActivity
+PRODUCT_BUNDLE_IDENTIFIER = com.jinkxed.orbit.mobile.pilot.activity
+SKIP_INSTALL = YES
+APPLICATION_EXTENSION_API_ONLY = YES
+INFOPLIST_FILE = Widget-Info.plist

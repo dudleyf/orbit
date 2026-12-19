@@ -81,12 +81,11 @@ export function ForYouSettings({ settings, onSaving }: {
           options={MODES}
           value={mode}
           onValueChange={(v) => write({ ...stored, mode: v }, [[FOR_YOU_MODE_KEY, v]])}
-          size="xs"
           hierarchy="secondary"
         />
       </SettingRow>
       <SettingRow label="Provider" hint="Switching providers resets the task model to that provider’s default.">
-        <DropdownSelect name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} size="xs" hierarchy="secondary" />
+        <DropdownSelect name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} hierarchy="secondary" />
       </SettingRow>
       {stale && <StaleNote stale={stale} using={preferred} />}
       <SettingRow label="Model" hint="Only the Tasks session uses this choice.">
@@ -98,7 +97,6 @@ export function ForYouSettings({ settings, onSaving }: {
             const model = modelKey(v, shown.provider)
             write({ ...stored, model }, [[FOR_YOU_MODEL_KEY, model]])
           }}
-          size="xs"
           hierarchy="secondary"
         />
       </SettingRow>

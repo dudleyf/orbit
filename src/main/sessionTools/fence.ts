@@ -11,8 +11,8 @@ import type { Provider } from '../../shared/types'
  * not here.
  */
 export const FOLDER_FENCE: Partial<Record<Provider, string>> = {
-  codex: `${SOURCE_LABEL.codex}'s sandbox writes anywhere in its folder unchecked, so it never reaches past its parent's`,
-  gemini: `${SOURCE_LABEL.gemini} edits anywhere in its folder unchecked, so it never reaches past its parent's`,
+  codex: `${SOURCE_LABEL.codex}'s sandbox writes anywhere in its folder unchecked`,
+  gemini: `${SOURCE_LABEL.gemini} edits anywhere in its folder unchecked`,
 }
 
 /** The providers whose `auto` sessions are fenced to their folder, by name ("Codex or Antigravity"). */

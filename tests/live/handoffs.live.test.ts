@@ -1,5 +1,5 @@
 /**
- * Live (TOOL-376): each real CLI, as the parent, blocks in Orbit's tools while its side session works, through the real
+ * Live: each real CLI, as the parent, blocks in Orbit's tools while its side session works, through the real
  * relay, socket, supervisor and wait, and reads the side session's reply back. The side session is a stand-in
  * (FakeAdapter) the test ends when it chooses, so the wait is the parent CLI's real one:
  * - Claude: start_side_session with wait, then send_to_session with wait into the same side session (the loop).
@@ -57,8 +57,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     const db = openDb(dbPath())
     const fakes = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
     const adapters = { ...fakes, [parentProvider]: real } as Record<Provider, ProviderAdapter>
-    const waits = new TurnWaits(db, (runId) => supervisor.heldFor(runId).length > 0)
-    const supervisor = new RunSupervisor(db, adapters, () => waits.changed(), { onTurnEnded: (run) => waits.turnEnded(run) }, { sessionTools: () => true })
+    const waits = TurnWaits.forSupervisor(db, () => supervisor)
+    const supervisor = new RunSupervisor(db, adapters, () => waits.changed(), { onTurnEnded: (run) => waits.turnEnded(run) }, { sessionTools: () => true, heldChanged: () => waits.changed() })
     const deps: SessionsDeps = { db, supervisor, sources: [], home: tmpdir(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
     server.bind(sessionToolHandlers(deps, async () => {}, waits))
     const seen = record(real)
@@ -162,6 +162,35 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       expect(o.seen.unexpected).toEqual([])
     } finally {
       for (const id of runs) await claude.stop(id).catch(() => {})
+      await claude.dispose()
+      o.close()
+    }
+  })
+
+  it('claude yields a delegation wait to a queued composer reply while the worker runs', async () => {
+    const claude = new ClaudeAdapter({ injectSkills: noSkills })
+    const o = orbit('claude', claude)
+    let lead: string | undefined
+    try {
+      const parent = await startSession(o.deps, {
+        provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false, folder: project(), permissionProfile: 'auto', images: [],
+        delegation: 'balanced',
+        text: 'Use orbit start_side_session with provider codex, model gpt-6.2-sol, role execute, wait false and prompt "Review guide.txt". Then call wait_for_session for its result. No other work.',
+      })
+      lead = parent.id
+      await o.blocked(parent.id)
+      const child = o.child(parent.id)!
+      const text = 'Change of plan. Leave the worker running. Reply with just UPDATED-641 and do nothing else.'
+      await o.deps.supervisor.continueRun(parent.id, { text, composerRequest: text, images: [] })
+      expect(o.waits.size).toBe(0)
+      await vi.waitFor(() => expect(o.seen.turnsEnded(parent.id)).toBe(2), { timeout: 90_000, interval: 250 })
+      expect(o.seen.finals(parent.id).at(-1)).toContain('UPDATED-641')
+      expect(o.seen.failures(parent.id)).toEqual([])
+      expect(o.seen.unexpected).toEqual([])
+      expect(getRun(o.db, child.id)?.status).toBe('running')
+      o.finish('codex', child.id, 'Done')
+    } finally {
+      if (lead) await claude.stop(lead).catch(() => {})
       await claude.dispose()
       o.close()
     }

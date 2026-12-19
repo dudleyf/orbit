@@ -8,7 +8,7 @@ interface ModelFamily {
 }
 
 /** A Claude Code model id's release date suffix ("-20251001"), which is not part of its version. */
-const CLAUDE_DATE = /-\d{8}$/
+export const CLAUDE_DATE = /-\d{8}$/
 
 /**
  * Each provider's model id pattern, capturing the family and the version: Claude `claude-<family>-<n>[-<n>...]`,

@@ -97,7 +97,7 @@ export function OutsideApprovalCard({ approval, onAnswer, loadFull }: OutsideApp
           </Text>
         )}
         {approval.always && (
-          // Outside the button: the design-system Button title-cases its label, and a grant must read exactly.
+          // Keep the exact scope of the grant visible separately from the action.
           <Text variant="body-sm" tone="secondary" className={pending.verbatim} data-testid="always-scope">
             Always allow: {approval.always}
           </Text>

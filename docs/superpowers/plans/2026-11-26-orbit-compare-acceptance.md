@@ -19,7 +19,7 @@ Created goal "Compare" and started a Codex Terra run: create `answer.md` with th
 - Run log, "Second Opinion": the preview opened with the default agent Opus 5.5 (the other provider), GPT-6.1 Terra picked, "Get Second Opinion" sent. The send path's `crypto.subtle` and `crypto.randomUUID` worked in the live renderer; no fix was needed.
 - The opinion folder at start was `/` and `/sources` only (sources empty: the one file was written by the answered run, so it is withheld).
 - Run log, "Review": same picker, "Request Review" sent.
-- Both comparison rows exist (`second_opinion`, `review`, target `answer`), each in `<ORBIT_HOME>/comparisons/<runId>`. Both runs settled `idle` on `codex` / `gpt-6.1-terra` (threads `01a218e4-32fa-...`, `01a218e4-3452-...`).
+- Both comparison rows exist (`second_opinion`, `review`, target `answer`), each in `<ORBIT_HOME>/comparisons/<runId>`. Both runs settled `idle` on `codex` / `gpt-6.1-terra` (threads `<thread-1>`, `<thread-2>`).
 
 ![opinion sent](acceptance-shots/plan3-09-opinion-sent.png)
 
@@ -61,8 +61,8 @@ The screenshot shows the review block; the second opinion block sits below it in
 
 All Codex threads this acceptance created were archived (`thread/archive` on the bundled codex app-server):
 
-- Passing run (`orbit-accept-uKj0Dc`): `01a218e4-0eae-7f71-a42c-1ee4c921c50b`, `01a218e4-32fa-75f0-9715-ab1b121da122`, `01a218e4-3452-7db0-a71d-9a34710c8ad6`, `01a218e4-88c7-7e63-a67c-25134006580b`, `01a218e4-af88-7460-926f-a3caba8b8245`.
-- Earlier Codex-source run (`orbit-accept-u43P0W`, step 10 and 11 checks since corrected): `01a218e2-7fb8-78b2-bde7-0afad2a816c3`, `01a218e2-c776-7ff0-94d6-4109f114fa34`, `01a218e2-c885-7511-983b-32eca7f3f15b`, `01a218e3-2023-7f81-b6a3-9fc5bede7672`, `01a218e3-43ff-7c42-a1a9-3a9fcf7225de`.
+- Passing run (`orbit-accept-uKj0Dc`): `00000002-0000-7000-8000-000000000137`, `00000002-0000-7000-8000-000000000138`, `00000002-0000-7000-8000-000000000139`, `00000002-0000-7000-8000-00000000013a`, `00000002-0000-7000-8000-00000000013b`.
+- Earlier Codex-source run (`orbit-accept-u43P0W`, step 10 and 11 checks since corrected): `00000002-0000-7000-8000-000000000132`, `00000002-0000-7000-8000-000000000133`, `00000002-0000-7000-8000-000000000134`, `00000002-0000-7000-8000-000000000135`, `00000002-0000-7000-8000-000000000136`.
 - First attempt (`orbit-accept-1U6nji`, Claude source): the Claude run failed at sign-in; no Codex threads were created.
 
 ## Claude rerun (2026-11-30)

@@ -27,15 +27,28 @@ export function safeBlock(text: string, max: number): string {
   return cap(neutralize(lines).trim(), max)
 }
 
-/** A housekeeping prompt sees at most this much of an agent's message: its end, where conclusions and questions sit. */
+/** The maximum number of code points in a housekeeping agent message excerpt. */
 export const AGENT_MESSAGE_CHARS = 4000
 
 /** The last `max` characters of `text`, cut by code points so the end never starts inside a surrogate pair. */
 export const endOf = (text: string, max: number): string => Array.from(text).slice(-max).join('')
 
-/** The end of an agent's message (AGENT_MESSAGE_CHARS at most) fenced in <agent_message> as data, through safeBlock. */
+const AGENT_MESSAGE_START_CHARS = 1000
+const AGENT_MESSAGE_OMISSION = '\n\n[Middle of message omitted]\n\n'
+
+/** Keep opening findings and leave most of the excerpt for conclusions and trailing questions. */
 export function agentMessageBlock(text: string): string {
-  return `<agent_message>\n${safeBlock(endOf(text, AGENT_MESSAGE_CHARS), AGENT_MESSAGE_CHARS)}\n</agent_message>`
+  const chars = Array.from(text)
+  let excerpt = text
+  if (chars.length > AGENT_MESSAGE_CHARS) {
+    const endChars = AGENT_MESSAGE_CHARS - AGENT_MESSAGE_START_CHARS - AGENT_MESSAGE_OMISSION.length
+    // Preserve the full tail when taking the opening would cut out a question it previously included.
+    const displaced = chars.slice(Math.max(AGENT_MESSAGE_START_CHARS, chars.length - AGENT_MESSAGE_CHARS), -endChars).join('')
+    excerpt = /[?？؟]/.test(displaced)
+      ? chars.slice(-AGENT_MESSAGE_CHARS).join('')
+      : chars.slice(0, AGENT_MESSAGE_START_CHARS).join('') + AGENT_MESSAGE_OMISSION + chars.slice(-endChars).join('')
+  }
+  return `<agent_message>\n${safeBlock(excerpt, AGENT_MESSAGE_CHARS)}\n</agent_message>`
 }
 
 const neutralize = (text: string): string => text.replace(/</g, '\u2039').replace(/>/g, '\u203a')

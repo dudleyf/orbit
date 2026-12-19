@@ -1,5 +1,5 @@
 // @vitest-environment node
-// Agent-to-agent handoffs (TOOL-376): start_side_session and send_to_session with wait, wait_for_session and
+// Agent-to-agent handoffs: start_side_session and send_to_session with wait, wait_for_session and
 // read_session, through the real supervisor on fake adapters. A wait ends on the run (its turn ending, it needing the
 // user, the caller's own turn ending), never on a clock.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -11,7 +11,7 @@ import { macOSBlocks } from '../../../src/main/folderGrant'
 import { retireScratch } from '../../../src/main/sessionTools/scratch'
 import { dbPath, scratchRoot } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
-import { type SessionsDeps, sessionThread, startSession } from '../../../src/main/sessions'
+import { RECENT_FOLDERS, recentFolders, type SessionsDeps, sessionThread, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, outcomeText, sessionToolHandlers } from '../../../src/main/sessionTools/tools'
 import { waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { TRANSCRIPT_CHARS, transcriptPage } from '../../../src/main/sessionTools/read'
@@ -21,15 +21,16 @@ import { openDb } from '../../../src/main/store/db'
 import { markContinuedElsewhere, setTrackedRecord, upsertExternalSession } from '../../../src/main/store/external'
 import { appendEvent, deliverySince, finalAnswerSince, getRun, lastMessageSeq, openDelivery } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
-import { WriterHeldError } from '../../../src/main/providers/types'
+import { StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
 import { delegationRunKey, DELEGATION_KEY, parseDelegation } from '../../../src/shared/delegation'
 import { withoutDelegation } from '../../../src/shared/orbitContext'
 import { setSetting } from '../../../src/main/store/settings'
-import { DEFAULT_MODEL } from '../../../src/shared/models'
+import { DEFAULT_MODEL, setDiscovered } from '../../../src/shared/models'
 import { runTurnLive } from '../../../src/shared/runs'
 import { sessionLink } from '../../../src/shared/orbitLinks'
 import type { ThreadItem } from '../../../src/shared/thread'
 import type { Provider, Run } from '../../../src/shared/types'
+import { deferred } from '../../deferred'
 import { fakeSource } from '../outside/fakeSources'
 
 let root: string
@@ -49,7 +50,7 @@ const probed: string[] = []
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-handoffs-'))
-  process.env['ORBIT_HOME'] = root
+  process.env['ORBIT_HOME'] = join(root, 'orbit-data')
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
@@ -57,9 +58,9 @@ beforeEach(() => {
   blockedIn.clear()
   probed.length = 0
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
-  waits = new TurnWaits(db, (runId) => sup.heldFor(runId).length > 0)
+  waits = TurnWaits.forSupervisor(db, () => sup)
   // As app.ts wires it: every run change checks the waits, and a turn's end ends its own.
-  sup = new RunSupervisor(db, adapters, () => waits.changed(), { onTurnEnded: (run) => waits.turnEnded(run) })
+  sup = new RunSupervisor(db, adapters, () => waits.changed(), { onTurnEnded: (run) => waits.turnEnded(run) }, { heldChanged: () => waits.changed() })
   const source = (provider: 'claude' | 'codex' | 'gemini') =>
     fakeSource(provider, {
       recordPath: async (ref) => (records.has(ref) ? `/records/${ref}` : null),
@@ -112,6 +113,7 @@ describe('start_side_session with wait', () => {
     await blocked()
     const child = newestRun()
     expect(child.provider).toBe('codex')
+    expect(db.prepare('SELECT agent_started FROM runs WHERE id = ?').get(child.id)).toEqual({ agent_started: 1 })
     const reply = `Proposal\n\n${'x'.repeat(5000)}`
     finish(child, reply)
     const text = await call
@@ -741,6 +743,321 @@ describe('transcriptPage', () => {
   })
 })
 
+describe('user-directed cross-provider projects', () => {
+  const task = { provider: 'codex', model: 'astra', folder: 'Field Notes', prompt: 'Review the export tests.' }
+  const request = 'Have an Astra child review the export tests in the Field Notes repo.'
+  const newerAstra = () => setDiscovered({ codex: [
+    { id: 'gpt-6.3-astra', provider: 'codex', label: 'GPT-6.3 Astra' },
+    { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', current: false },
+    { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol' },
+  ] })
+
+  /** A Claude parent whose live turn its first composer message began. */
+  async function composerSession(text = request, over: Record<string, unknown> = {}) {
+    const parent = await startSession(deps, {
+      provider: 'claude', model: 'claude-opus-5-5', fast: false, folder, permissionProfile: 'auto', text, ...over,
+    }, async (_target, message) => ({ ...message, composerRequest: message.text }))
+    adapterOf(parent).emit(parent.id, { type: 'turn.started' })
+    return parent
+  }
+
+  /** Ends the parent's turn, then the user's next composer message begins its next one. */
+  async function say(parent: Run, text: string) {
+    finish(parent, 'Turn over')
+    await sup.continueRun(parent.id, { text, images: [], composerRequest: text })
+    adapterOf(parent).emit(parent.id, { type: 'turn.started' })
+  }
+
+  async function recentProject(path = join(root, 'field-notes')) {
+    mkdirSync(path, { recursive: true })
+    await session({ folder: path })
+    return realpathSync(path)
+  }
+
+  it('starts the newest model of a family the user named, from the family name or from the provider alone', async () => {
+    newerAstra()
+    const project = await recentProject()
+    const parent = await composerSession('Send the export review to astra in Field Notes.')
+    await expect(tools.start(parent.id, task)).resolves.toContain('Started side session')
+    expect(newestRun()).toMatchObject({ provider: 'codex', model: 'gpt-6.3-astra', folder: project, permissionProfile: 'auto', extraFolders: [] })
+    await say(parent, 'Start another one there.')
+    await expect(tools.start(parent.id, { ...task, model: undefined })).resolves.toContain('gpt-6.3-astra')
+    // The older Astra is not what "astra" approved.
+    await say(parent, 'And one more.')
+    await expect(tools.start(parent.id, { ...task, model: 'gpt-6.2-astra' })).rejects.toThrow('only if the user named that model in their request: ask the user which model to use')
+    expect(adapters.codex.callsOf('start').map(({ cfg }) => cfg.model)).toEqual(['gpt-6.3-astra', 'gpt-6.3-astra'])
+  })
+
+  it('starts exactly the model a versioned name names', async () => {
+    newerAstra()
+    await recentProject()
+    const parent = await composerSession('Start a GPT-6.2 Astra child in Field Notes.')
+    await expect(tools.start(parent.id, task)).rejects.toThrow('named that model')
+    await expect(tools.start(parent.id, { ...task, model: 'GPT-6.2 Astra' })).resolves.toContain('gpt-6.2-astra')
+  })
+
+  it('takes a project the user named earlier in the conversation, and "try now" reaffirms a refused start', async () => {
+    const project = await recentProject()
+    const parent = await composerSession('The Field Notes export tests are flaky.')
+    await say(parent, 'Send this to astra.')
+    await expect(tools.start(parent.id, task)).resolves.toContain(project)
+    const other = await recentProject(join(root, 'exports'))
+    const next = await composerSession('Have astra look at the exports project.')
+    // A start the agent got wrong (a model the user never named) is refused; the user's retry is enough for the right one.
+    await expect(tools.start(next.id, { ...task, model: 'gpt-6.2-sol', folder: 'exports' })).rejects.toThrow('named that model')
+    await say(next, 'try now')
+    await expect(tools.start(next.id, { ...task, folder: 'exports' })).resolves.toContain(other)
+    expect(adapters.codex.sessionsCreated).toBe(2)
+  })
+
+  it('asks one short question when the user’s words cannot settle the model', async () => {
+    newerAstra()
+    await recentProject()
+    const parent = await composerSession('Start a Codex child on astra 6.4 in Field Notes.')
+    await expect(tools.start(parent.id, { ...task, model: undefined })).rejects.toThrow('Orbit lists no Astra 6.4: ask the user whether GPT-6.3 Astra, the newest Astra, will do.')
+    await say(parent, 'Either sol or astra in Field Notes, you pick.')
+    await expect(tools.start(parent.id, { ...task, model: undefined })).rejects.toThrow('The user named GPT-6.2 Sol and GPT-6.3 Astra: ask which one to use')
+    expect(adapters.codex.sessionsCreated).toBe(0)
+  })
+
+  it('opens the child in the user-named sibling and sends later turns to that exact child', async () => {
+    const project = await recentProject()
+    setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced', crossProvider: false }))
+    const parent = await composerSession()
+    await expect(tools.start(parent.id, task)).resolves.toContain('Started side session')
+    const child = newestRun()
+    expect(child).toMatchObject({ provider: 'codex', model: 'gpt-6.2-astra', folder: project })
+    expect(db.prepare('SELECT run_id FROM delegation_workers').all()).toEqual([])
+    await expect(tools.start(parent.id, { ...task, folder: project })).rejects.toThrow('already started a child')
+    finish(child, 'The export tests need a missing-data case.')
+    expect(await tools.wait(parent.id, { session: linkOf(child) })).toContain('missing-data case')
+    await expect(tools.list(parent.id)).resolves.toContain(linkOf(child))
+    for (const prompt of ['Add that case.', 'Run the export tests.']) {
+      await expect(tools.send(parent.id, { session: linkOf(child), prompt })).resolves.toContain('Sent to')
+      expect(adapters.codex.callsOf('send').at(-1)).toMatchObject({ runId: child.id, text: prompt })
+      finish(child, 'Done')
+    }
+    await expect(tools.send(child.id, { session: linkOf(parent), prompt: 'Try a new approach.' })).rejects.toThrow('further than this session may reach')
+  })
+
+  it('starts a user-named model whatever role the agent passes, outside automatic delegation’s policy', async () => {
+    const project = await recentProject(join(folder, 'field-notes'))
+    setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced', crossProvider: false }))
+    const parent = await composerSession(request, { delegation: 'balanced' })
+    await expect(tools.start(parent.id, { ...task, role: 'execute' })).resolves.toContain(project)
+    await expect(tools.start(parent.id, { ...task, model: 'gpt-6.2-sol', role: 'execute', folder })).rejects.toThrow('not enabled')
+    expect(db.prepare('SELECT run_id FROM delegation_workers').all()).toEqual([])
+    const child = newestRun()
+    finish(child, 'First draft')
+    await expect(tools.send(parent.id, { session: linkOf(child), prompt: 'Revise it' })).resolves.toContain('Sent to')
+  })
+
+  it('checks a human-supplied path even when the project has no session history', async () => {
+    const path = join(root, 'new-project')
+    mkdirSync(path)
+    const parent = await composerSession('Start an Astra child in ~/new-project to review the export tests.')
+    await expect(tools.start(parent.id, { ...task, folder: '~/new-project' })).resolves.toContain(realpathSync(path))
+  })
+
+  it('takes a folder name only for a project in session history; any other folder needs its path', async () => {
+    const unknown = join(root, 'this')
+    mkdirSync(unknown)
+    const parent = await composerSession('Send this to astra.')
+    await expect(tools.start(parent.id, { ...task, folder: unknown })).rejects.toThrow('only once the user names that project')
+    await say(parent, `Use astra in ${unknown} then.`)
+    await expect(tools.start(parent.id, { ...task, folder: unknown })).resolves.toContain(realpathSync(unknown))
+  })
+
+  it('approves a model only from the message that began the turn, or the one a short "try now" reaffirms', async () => {
+    await recentProject()
+    setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced', crossProvider: false }))
+    const parent = await composerSession('Astra wrote the Field Notes export last week.', { delegation: 'balanced' })
+    await say(parent, 'Now refactor the export parser and keep its tests passing.')
+    // The older mention neither lifts delegation's policy nor approves the start.
+    await expect(tools.start(parent.id, task)).rejects.toThrow('not enabled')
+    await expect(tools.start(parent.id, { ...task, folder, role: 'execute' })).rejects.toThrow('not enabled')
+    await say(parent, 'Give it to astra.')
+    await say(parent, 'yes, do it')
+    await expect(tools.start(parent.id, { ...task, role: 'execute' })).resolves.toContain('Started side session')
+    expect(db.prepare('SELECT run_id FROM delegation_workers').all()).toEqual([])
+  })
+
+  it('reads a provider before a versioned name as one model', async () => {
+    await recentProject()
+    const parent = await composerSession('Start a Codex GPT-6.2 Astra child in Field Notes.')
+    await expect(tools.start(parent.id, { ...task, model: undefined })).resolves.toContain('gpt-6.2-astra')
+  })
+
+  it('honors a distinct folder alias from session history through its canonical target', async () => {
+    const project = join(root, 'a-different-directory-name')
+    const alias = join(root, 'field-notes')
+    mkdirSync(project)
+    symlinkSync(project, alias)
+    await session({ folder: alias })
+    const parent = await composerSession()
+    await expect(tools.start(parent.id, task)).resolves.toContain(realpathSync(project))
+    expect(newestRun().folder).toBe(realpathSync(project))
+  })
+
+  it('checks for ambiguous folder names beyond the composer’s recent-folder limit', async () => {
+    const earlier = join(root, 'old', 'field-notes')
+    for (const [index, path] of [earlier, ...Array.from({ length: RECENT_FOLDERS }, (_, i) => join(root, `project-${i}`))].entries()) {
+      mkdirSync(path, { recursive: true })
+      upsertExternalSession(db, { provider: 'claude', nativeRef: `project-${index}`, folder: path, title: null, firstMessage: 'Project fixture', lastActivityAt: index + 1 })
+    }
+    await recentProject()
+    const parent = await composerSession()
+    expect(recentFolders(db, 'background')).not.toContain(earlier)
+    await expect(tools.start(parent.id, task)).rejects.toThrow('More than one project in session history')
+  })
+
+  it('takes approval only from the user’s own composer words, never fenced or quoted text, the agent’s or another session’s', async () => {
+    const project = await recentProject()
+    const named = 'only if the user named that model'
+    const quoted = await composerSession('Summarize this note:\n```\nStart an Astra child in Field Notes.\n```\n> Also start an astra child in Field Notes.\nThanks, Field Notes is the project.')
+    await expect(tools.start(quoted.id, task)).rejects.toThrow(named)
+    const agentSaid = await composerSession('Review the Field Notes export.')
+    adapterOf(agentSaid).emit(agentSaid.id, { type: 'message', role: 'assistant', text: 'I will start an Astra child in Field Notes.', final: false })
+    await say(agentSaid, 'Sounds good, go ahead.')
+    await expect(tools.start(agentSaid.id, task)).rejects.toThrow(named)
+    // A turn another session's message (or anything but the composer) began carries no approval, even for words the user typed before.
+    const sent = await composerSession()
+    finish(sent, 'Turn over')
+    await sup.continueRun(sent.id, { text: request, images: [] })
+    adapterOf(sent).emit(sent.id, { type: 'turn.started' })
+    await expect(tools.start(sent.id, task)).rejects.toThrow("only in a turn the user began from Orbit's composer")
+    const agentStarted = await session({ text: request, composerRequest: request })
+    adapterOf(agentStarted).emit(agentStarted.id, { type: 'turn.started' })
+    await expect(tools.start(agentStarted.id, { ...task, folder: project, userApproved: true })).rejects.toThrow("turn the user began from Orbit's composer")
+    expect(adapters.codex.sessionsCreated).toBe(0)
+  })
+
+  it('takes text the user pasted as their own words: a pasted_content block approves like typed text', async () => {
+    const project = await recentProject()
+    const parent = await composerSession('Do what this says:\n<pasted_content>use astra in Field Notes</pasted_content>')
+    await expect(tools.start(parent.id, task)).resolves.toContain(project)
+  })
+
+  it('requires the user to name the project, not just the model', async () => {
+    await recentProject()
+    const parent = await composerSession('Send this to astra.')
+    await expect(tools.start(parent.id, task)).rejects.toThrow('only once the user names that project in this conversation: ask the user to confirm it by name or path')
+    expect(adapters.codex.sessionsCreated).toBe(0)
+  })
+
+  it('still refuses the home folder, protected locations and Orbit’s own data, even when named', async () => {
+    await recentProject()
+    const protectedFolder = join(root, '.ssh', 'work')
+    mkdirSync(protectedFolder, { recursive: true })
+    const link = join(folder, 'linked')
+    symlinkSync(protectedFolder, link)
+    const data = join(process.env['ORBIT_HOME']!, 'projects')
+    mkdirSync(data, { recursive: true })
+    const parent = await composerSession(`Start astra in ${root}, then in ${link}, then in ${data}.`)
+    await expect(tools.start(parent.id, { ...task, folder: root })).rejects.toThrow('home folder or above')
+    await expect(tools.start(parent.id, { ...task, folder: link })).rejects.toThrow('protected location')
+    await expect(tools.start(parent.id, { ...task, folder: data })).rejects.toThrow("works only in this session's folder")
+    expect(adapters.codex.sessionsCreated).toBe(0)
+  })
+
+  it('keeps a same-provider fenced child in its parent’s folder', async () => {
+    const project = await recentProject()
+    const parent = await composerSession('Start a sol child in Field Notes.', { provider: 'codex', model: 'gpt-6.2-astra' })
+    await expect(tools.start(parent.id, { ...task, model: 'sol', folder: project })).rejects.toThrow("works only in this session's folder")
+  })
+
+  it('rechecks both the turn and the project at dispatch', async () => {
+    const project = await recentProject()
+    const parent = await composerSession()
+    adapters.codex.checkModel = async () => {
+      finish(parent, 'Turn ended before creation')
+    }
+    await expect(tools.start(parent.id, task)).rejects.toThrow('request changed')
+    const next = await composerSession()
+    adapters.codex.checkModel = async () => {
+      renameSync(project, project + '-original')
+      mkdirSync(project)
+    }
+    await expect(tools.start(next.id, task)).rejects.toThrow('project folder changed')
+    expect(adapters.codex.sessionsCreated).toBe(0)
+  })
+
+  it('releases a pre-create failure for retry and blocks the old creation callback if it arrives late', async () => {
+    await recentProject()
+    const parent = await composerSession()
+    const preparing = deferred()
+    const stopped = deferred()
+    let lateCreate: (() => void) | undefined
+    vi.spyOn(adapters.codex, 'start').mockImplementationOnce(async (_cfg, first) => {
+      lateCreate = first.beforeCreate
+      preparing.resolve()
+      await stopped.promise
+      throw new StoppedBeforeSendError()
+    })
+    const attempt = expect(tools.start(parent.id, task)).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await preparing.promise
+    try {
+      await expect(tools.start(parent.id, task)).rejects.toThrow('already started a child')
+    } finally {
+      stopped.resolve()
+      await attempt
+    }
+    const failed = newestRun()
+    expect(failed.nativeRef).toBeNull()
+    expect(openDelivery(db, failed.id)?.event.resend).toBe('none')
+    await expect(tools.start(parent.id, task)).resolves.toContain('Started side session')
+    expect(lateCreate).toBeTypeOf('function')
+    expect(lateCreate).toThrow('earlier side session launch ended')
+    await expect(tools.start(parent.id, task)).rejects.toThrow('already started a child')
+    expect(adapters.codex.sessionsCreated).toBe(1)
+  })
+
+  it('retains a reservation when the provider may have created a child without returning a native ref', async () => {
+    await recentProject()
+    const parent = await composerSession()
+    const start = vi.spyOn(adapters.codex, 'start').mockImplementationOnce(async (_cfg, first) => {
+      first.beforeCreate?.()
+      throw new Error('Creation response lost')
+    })
+    await expect(tools.start(parent.id, task)).rejects.toThrow('Creation response lost')
+    const failed = newestRun()
+    expect(failed.nativeRef).toBeNull()
+    expect(openDelivery(db, failed.id)?.event.resend).toBe('none')
+    await expect(tools.start(parent.id, task)).rejects.toThrow('already started a child')
+    expect(start).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Shift workers in their workspace, even with a marked composer request', async () => {
+    const project = await recentProject()
+    const parent = await composerSession('Start a Sol child in Field Notes.', { delegation: 'balanced' })
+    db.prepare('INSERT INTO shift_items(id, task, folder, position, run_id) VALUES (?, ?, ?, ?, ?)')
+      .run('fixture-shift-item', 'Check the export', folder, 0, parent.id)
+    const args = { ...task, model: 'gpt-6.2-sol' }
+    await expect(tools.start(parent.id, { ...args, folder: project })).rejects.toThrow('Shift workers must use the shift workspace')
+    await expect(tools.start(parent.id, { ...args, folder: undefined, workspace: 'scratch' })).rejects.toThrow('Shift workers must use the shift workspace')
+  })
+
+  it('does not confer access to another child or a replacement directory', async () => {
+    const project = await recentProject()
+    const parent = await composerSession()
+    const manual = await session({
+      provider: 'codex', model: 'gpt-6.2-astra', folder: project, parent: { ref: { type: 'run', id: parent.id }, fork: false },
+    })
+    finish(manual, 'First draft')
+    await expect(tools.send(parent.id, { session: linkOf(manual), prompt: 'Revise it' })).rejects.toThrow("works only in this session's folder")
+    await tools.start(parent.id, task)
+    const child = newestRun()
+    finish(child, 'First draft')
+    db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?').run(JSON.stringify([folder]), child.id)
+    await expect(tools.send(parent.id, { session: linkOf(child), prompt: 'Revise it' })).rejects.toThrow('access changed')
+    db.prepare("UPDATE runs SET extra_folders = '[]' WHERE id = ?").run(child.id)
+    renameSync(project, project + '-original')
+    symlinkSync(project + '-original', project)
+    await expect(tools.send(parent.id, { session: linkOf(child), prompt: 'Revise it' })).rejects.toThrow('project folder changed')
+    expect(adapters.codex.callsOf('send')).toHaveLength(0)
+  })
+})
+
 describe('automatic model delegation', () => {
   const sol = { model: 'gpt-6.2-sol', provider: 'codex', role: 'execute', prompt: 'Check this change' }
   const configure = (over: object = {}) => setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced', ...over }))
@@ -769,18 +1086,35 @@ describe('automatic model delegation', () => {
     await expect(tools.send(lead.id, repair)).rejects.toThrow('from this request')
   })
 
-  it('gives the Balanced lead implementation and review instructions without expanding a read-only assignment', async () => {
+  it('keeps Balanced work with the lead and allows parallel help without a mandatory review session', async () => {
     configure({ roles: { 'gpt-6.2-astra': ['lead'], [sol.model]: ['execute', 'review'] } })
     const lead = await session({ provider: 'codex', model: 'gpt-6.2-astra' })
     const plan = adapters.codex.callsOf('start')[0]!.firstMessage
-    expect(plan).toContain('first assignment implementation, tests and fixes')
-    expect(plan).toContain('separate eligible reviewer')
-    expect(plan).toContain('Batch failed checks and confirmed findings into one send_to_session')
-    expect(plan).toContain('Avoid repeating the investigation')
-    await tools.start(lead.id, { ...sol, prompt: 'Read only. Identify the cause.' })
+    expect(plan).toContain('Own the main work')
+    expect(plan).toContain('When the user names a model, family or provider for a side session, pass that name as model')
+    expect(plan).toContain('substantial, independent tasks')
+    expect(plan).toContain('wait=false and continue independent work')
+    expect(plan).toContain('wait_for_session when you need a result')
+    expect(plan).toContain('Avoid duplicate investigation')
+    expect(plan).toContain('Use an eligible independent reviewer when it adds value')
+    expect(plan).toContain('Always follow project review requirements')
+    expect(plan).not.toMatch(/first assignment implementation|wait=true|For delegated work use an eligible review worker/)
+    await tools.start(lead.id, { ...sol, prompt: 'Read only. Identify the cause.', wait: false })
     const assignment = adapters.codex.callsOf('start').at(-1)!.firstMessage
     expect(withoutDelegation(assignment)).toBe('Read only. Identify the cause.')
-    expect(assignment).not.toContain('first assignment implementation')
+    expect(assignment).not.toContain('Own the main work')
+    expect(waits.size).toBe(0)
+    const child = newestRun()
+    finish(child, 'Found the cause')
+    expect(await tools.wait(lead.id, { session: linkOf(child) })).toContain('Found the cause')
+  })
+
+  it('keeps the full execution loop and review requirement for Economy when the lead cannot review', async () => {
+    configure({ strategy: 'economy', roles: { 'gpt-6.2-astra': ['lead'], [sol.model]: ['execute', 'review'] } })
+    await session({ provider: 'codex', model: 'gpt-6.2-astra' })
+    const plan = adapters.codex.callsOf('start')[0]!.firstMessage
+    expect(plan).toContain('full execution loop')
+    expect(plan).toContain('use an eligible review worker')
   })
 
   it('checks eligibility again at start and follow-up, including route and role', async () => {
@@ -824,6 +1158,35 @@ describe('automatic model delegation', () => {
     await sup.continueRun(lead.id, { text: 'Next', images: [] })
     await tools.start(lead.id, sol)
     expect(children()).toHaveLength(5)
+  })
+
+  it('lets the original lead follow up without a role after turning automatic delegation off', async () => {
+    configure()
+    const lead = await session()
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    finish(child, 'ready')
+    finish(lead, 'done')
+    setSetting(db, delegationRunKey(lead.id), 'off')
+    await sup.continueRun(lead.id, { text: 'Ask the same side session to check the summary.', images: [] })
+    await expect(tools.start(lead.id, sol)).rejects.toThrow('off')
+    await tools.send(lead.id, { session: linkOf(child), prompt: 'Check the summary.' })
+    expect(adapters.codex.callsOf('send').at(-1)?.text).toContain('Check the summary.')
+    await expect(tools.start(child.id, sol)).rejects.toThrow('delegated worker')
+  })
+
+  it('withdraws a role-free follow-up if its original lead ends during resume', async () => {
+    configure()
+    const lead = await session()
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    finish(child, 'ready')
+    finish(lead, 'done')
+    setSetting(db, delegationRunKey(lead.id), 'off')
+    await sup.continueRun(lead.id, { text: 'Ask for a review.', images: [] })
+    adapters.codex.beforeResume = () => finish(lead, 'cancelled')
+    await expect(tools.send(lead.id, { session: linkOf(child), prompt: 'Review.' })).rejects.toThrow('off')
+    expect(adapters.codex.callsOf('send')).toHaveLength(0)
   })
 
   it('respects a session override, returning to the default and disabling it on a live session', async () => {
@@ -921,6 +1284,47 @@ describe('automatic model delegation', () => {
     const args = { session: linkOf(child), prompt: 'Again' }
     await expect(tools.send(lead.id, args)).rejects.toThrow('timeout')
     await expect(tools.send(lead.id, args)).rejects.toThrow('one follow-up')
+  })
+
+  it('keeps waiting through a slash command and returns a finished result even with a reply queued', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    await tools.start(lead.id, sol)
+    const child = newestRun()
+    const wait = () => tools.wait(lead.id, { session: linkOf(child) })
+    const pending = wait()
+    await blocked()
+    await sup.continueRun(lead.id, { text: '/compact', images: [], command: { name: 'compact', args: '' } })
+    expect(waits.size).toBe(1)
+    finish(child, 'Already finished')
+    expect(await pending).toContain('Already finished')
+    await sup.continueRun(lead.id, { text: 'Next', composerRequest: 'Next', images: [] })
+    expect(await wait()).toContain('Already finished')
+  })
+
+  it('releases a lead’s waits for queued composer replies without stopping the worker or sending early', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    const start = tools.start(lead.id, { ...sol, wait: true })
+    await blocked()
+    const child = newestRun()
+    const wait = () => tools.wait(lead.id, { session: linkOf(child) })
+    const pending = wait()
+    await blocked(2)
+    const text = 'Change the scope'
+    await sup.continueRun(lead.id, { text, composerRequest: text, images: [] })
+    expect(waits.size).toBe(0)
+    for (const result of [await start, await pending, await wait()]) {
+      expect(result).toContain('End your turn')
+      expect(result).not.toContain(text)
+    }
+    expect(getRun(db, child.id)?.status).toBe('running')
+    expect(adapters.claude.callsOf('send')).toHaveLength(0)
+    finish(lead, 'Checking your follow-up')
+    await vi.waitFor(() => expect(adapters.claude.callsOf('send')).toHaveLength(1))
+    expect(withoutDelegation(adapters.claude.callsOf('send')[0]!.text)).toBe(text)
+    const resumed = wait()
+    await blocked()
+    finish(child, 'Worker result')
+    expect(await resumed).toContain('Worker result')
   })
 
   it('keeps separate Claude follow-ups in order with one budget per request', async () => {

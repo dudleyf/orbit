@@ -29,7 +29,7 @@ afterEach(() => {
 
 const session = (over: Partial<OutsideSession> = {}): OutsideSession => ({
   provider: 'claude',
-  nativeRef: 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a',
+  nativeRef: '00000003-0000-4000-8000-000000000001',
   folder: '/Users/placeholder/fixture/project',
   title: null,
   firstMessage: 'Placeholder first ask',
@@ -64,7 +64,7 @@ describe('external sessions store', () => {
       expect.objectContaining({
         id: first.id,
         provider: 'claude',
-        nativeRef: 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a',
+        nativeRef: '00000003-0000-4000-8000-000000000001',
         folder: '/Users/placeholder/fixture/project',
         title: 'Placeholder title',
         firstMessage: 'Placeholder first ask',
@@ -134,6 +134,26 @@ describe('waits on you', () => {
   const record = (id: string, lastTurn: string, recordActivityAt: number) =>
     setTrackedRecord(db, id, { lastTurn, recordActivityAt, awaitingUser: false, jobsText: null, sig: null })
 
+  it('excludes a desktop child even before its parent resolves, preserving open requests', () => {
+    const id = upsertExternalSession(db, session()).id
+    record(id, 'completed', 5_000)
+    const state = { spawned: true, desktopSessionId: null, lastFocusedAt: null, awaitingPerson: true, parentRef: null }
+    setAppStates(db, 'claude', new Map([[session().nativeRef, state]]))
+    expect(waitingDue(db, 0, 1)).toEqual([])
+    expect(getExternalSession(db, id)?.desktopAwaiting).toBe(true)
+  })
+
+  it('ignores existing and in-flight judgments once the provider reveals a parent', () => {
+    const id = upsertExternalSession(db, session()).id
+    record(id, 'completed', 5_000)
+    expect(setWaitingJudgment(db, id, 5_000, true)).toBe(true)
+    upsertExternalSession(db, session({ parentRef: 'parent' }))
+    expect(getExternalSession(db, id)?.waitsOnYou).toBe(false)
+    expect(setWaitingJudgment(db, id, 5_000, true)).toBe(false)
+    record(id, 'completed', 6_000)
+    expect(waitingDue(db, 0, 1)).toEqual([])
+  })
+
   it('counts only while the record it was judged for is still the one shown', () => {
     const id = upsertExternalSession(db, session()).id
     record(id, 'completed', 5_000)
@@ -155,23 +175,23 @@ describe('waits on you', () => {
   })
 
   it('is due for a completed last turn not judged for its record, newest first, within the window and limit', () => {
-    const ids = ['fa241ef6-0000-4000-8000-000000000001', 'fa241ef6-0000-4000-8000-000000000002', 'fa241ef6-0000-4000-8000-000000000003'].map(
+    const ids = ['00000003-0000-4000-8000-000000000001', '00000003-0000-4000-8000-000000000002', '00000003-0000-4000-8000-000000000003'].map(
       (nativeRef) => upsertExternalSession(db, session({ nativeRef })).id,
     )
     const [older, newer, working] = ids as [string, string, string]
     record(older, 'completed', 5_000)
     record(newer, 'completed', 6_000)
     record(working, 'in_progress', 7_000)
-    const stale = upsertExternalSession(db, session({ nativeRef: 'fa241ef6-0000-4000-8000-000000000004' })).id
+    const stale = upsertExternalSession(db, session({ nativeRef: '00000003-0000-4000-8000-000000000004' })).id
     record(stale, 'completed', 1_000)
-    const dismissed = upsertExternalSession(db, session({ nativeRef: 'fa241ef6-0000-4000-8000-000000000005' })).id
+    const dismissed = upsertExternalSession(db, session({ nativeRef: '00000003-0000-4000-8000-000000000005' })).id
     record(dismissed, 'completed', 8_000)
     markDismissed(db, dismissed)
-    const unread = upsertExternalSession(db, session({ nativeRef: 'fa241ef6-0000-4000-8000-000000000006' })).id
+    const unread = upsertExternalSession(db, session({ nativeRef: '00000003-0000-4000-8000-000000000006' })).id
 
     expect(waitingDue(db, 2_000, 10).map((s) => s.id)).toEqual([newer, older])
     expect(waitingDue(db, 2_000, 1)).toEqual([
-      { id: newer, provider: 'claude', nativeRef: 'fa241ef6-0000-4000-8000-000000000002', runId: null, recordActivityAt: 6_000 },
+      { id: newer, provider: 'claude', nativeRef: '00000003-0000-4000-8000-000000000002', runId: null, recordActivityAt: 6_000 },
     ])
     expect(waitingDue(db, 0, 10).map((s) => s.id)).not.toContain(unread)
 
@@ -183,7 +203,7 @@ describe('waits on you', () => {
   })
 
   it('skips a session marked done at or after its record, or already waiting on a question card', () => {
-    const [done, doneBefore, asking] = ['fa241ef6-0000-4000-8000-000000000011', 'fa241ef6-0000-4000-8000-000000000012', 'fa241ef6-0000-4000-8000-000000000013'].map(
+    const [done, doneBefore, asking] = ['00000003-0000-4000-8000-000000000011', '00000003-0000-4000-8000-000000000012', '00000003-0000-4000-8000-000000000013'].map(
       (nativeRef) => upsertExternalSession(db, session({ nativeRef })).id,
     ) as [string, string, string]
     record(done, 'completed', 5_000)

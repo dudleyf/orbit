@@ -11,13 +11,17 @@ See the [README](../README.md#install) for installation and the [feature table](
 - Press **⌘K** or use Search in the top bar to find sessions, tasks, sites and agents. Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
 - In **Settings › General**, choose text or icons independently for the top and left navigation. Drag the right edge of the left sidebar to resize it, or collapse it to icons.
 
-Use **←** and **→** beside the pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
+Click **Pins** at the far left or press **⌘P** to open your pins. The badge counts pins that need your attention. Use the arrow keys and Return to open a pin. Drag pins to reorder them or right-click one to move or unpin it.
+
+The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. You can hide and reopen the panel.
+
+Use **←** and **→** beside Pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 
 ## Connect an iPhone
 
-With Orbit Mobile installed on your iPhone, open **Settings → Mobile → Pair iPhone** on your Mac. Review what the phone can do and choose **Show QR code**. In Orbit Mobile, tap **Scan QR code**. Enter the phone’s six digits on your Mac and choose **Allow access**. Unlock the phone to open Orbit Home.
+With Orbit installed on your iPhone, open **Settings → Mobile → Pair iPhone** on your Mac. Review what the phone can do and choose **Show QR code**. On your iPhone, open Orbit and tap **Scan QR code**. Enter the phone’s six digits on your Mac and choose **Allow access**. Unlock the phone to open Orbit Home.
 
-Keep Orbit open and the Mac awake. Go back to **Settings → Mobile** to reconnect or revoke access. To share just one eligible Claude session, use **Orbit Mobile** in the Mac menu bar instead.
+Keep Orbit open and the Mac awake. Go back to **Settings → Mobile** to reconnect or revoke access. To share just one eligible Claude session, use **Orbit for iPhone** in the Mac menu bar instead.
 
 ## Share a Codex session with a terminal
 
@@ -41,7 +45,23 @@ Programs that report activity using OSC 7501 in an Orbit terminal or command can
 
 Use **Approve?** on a card in **Needs you** to approve a pending request. Open the thread to review the full request, deny it or answer a question. See the [provider table](https://jinkxed.github.io/orbit/features.html#supported) for approvals in sessions started outside Orbit.
 
+In Codex sessions and shifts, **Auto** uses Codex's workspace sandbox and automatic review. If Codex still needs your decision, Orbit shows an approval card. Open the thread to see the action details Codex supplies and allow or deny the connector action once. When Codex performs its own automatic review, the thread shows a notice with the outcome and any reason Codex provides. Tool-free housekeeping uses read-only permissions.
+
+Orbit gives agents standing approval to track the current task when you ask or the project workflow requires it. That covers finding, creating, updating, commenting on and closing tickets in your project’s tracker, including Linear, Jira, Notion ticket databases, GitHub Issues and GitLab Issues. You can limit a request to read-only work. Codex receives this scope with each Auto request and still makes the final review decision. Other pages, pull requests, repository changes and access settings keep their usual rules.
+
 The bell lists session alerts, available updates and release notes newest first. The menu bar icon opens waiting sessions and recent alerts while the Orbit window is closed. Orbit posts desktop notifications when a session needs you or an update is ready, subject to your macOS notification settings. Opening a session or marking it done clears its existing alerts.
+
+In the Mac app, ask a session to check for Orbit updates. Orbit downloads an available release in the background. Once it’s ready, ask to restart when idle and confirm the version in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
+
+## Archive a managed agent
+
+Open the agent in **Agents › Orbit Managed**, choose **Archive**, then confirm **Archive agent**. Orbit deletes the schedule and removes the agent from the list. Saved revisions stay on your Mac, and existing conversations stay in Orbit. To stop scheduled runs and keep the agent available, choose **Pause schedule** instead.
+
+## Choose a managed agent’s reasoning effort
+
+Open a plan in **Agents › Orbit Managed** or choose **Edit schedule** in its conversation. Pick a model, then choose **Reasoning effort** if the model supports it. **Provider default** leaves the choice to the provider. To use High from the first run, select **High** before approving the settings.
+
+Changing the model or effort starts a new session on the next run. Review the settings and enable the schedule after approval. Scheduled runs follow the Mac’s local time. If Orbit was closed, it can catch up once later that same day.
 
 ## Delegate and finish a session
 
@@ -51,10 +71,12 @@ Use **Settings › Delegation** to choose a default and allow individual models 
 | --- | --- |
 | Off | Do the work directly unless you ask it to delegate. |
 | Conservative | Keep most work and hand off isolated steps. |
-| Balanced | Plan larger tasks and give a lower-cost worker the implementation, tests and fixes. Ask a separate reviewer to check the changes, then verify the result. |
+| Balanced | Do the main work and run independent tasks in parallel when that improves quality, saves time or lowers total cost. Ask for a separate review when useful or required. |
 | Economy | Give most of the work, including fixes, to a lower-cost worker and verify the result. |
 
 The lead decides when to delegate. Sharing context and checking results uses tokens, so even Economy can cost more for a small task. Workers inherit the lead's permissions. If cross-provider delegation is enabled, workers on other providers can receive task prompts and project data.
+
+You can ask an Orbit session on your Mac to open a child on another provider in a different folder, including a subfolder of the current project. For example, “Have an Astra child review the export tests in Field Notes.” Start a new turn with the request. Use a folder name from your session history or give its path if the name is ambiguous. In Auto, Orbit uses your selected housekeeping provider to identify the agent and project named in the composer request, then checks them against the proposed launch. Once verified, the child opens without an extra click, inherits the parent’s permission profile and can receive follow-ups from that parent in the approved folder. If housekeeping is off or Orbit cannot verify the request, use **+** in the parent thread to start the child in the chosen project.
 
 For a standalone site, document or analysis, the agent can start a **Scratch** side session on any provider. Orbit copies selected files from the starting folder into a fresh workspace and returns a copy of the files in `output/` when the agent collects the reply. Revisions can use the same workspace. Earlier copies stay available. Once a collected session has been marked done and inactive for 90 days, Orbit can remove its working folder. Project work still defaults to the starting folder.
 

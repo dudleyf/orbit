@@ -5,6 +5,14 @@
   position: relative;
   flex: none;
   container-type: inline-size;
+  background: var(--footer-bg);
+  --fg-tertiary: var(--fg-secondary);
+}
+
+/* Darken warning and error text on the shaded light footer. */
+:global([data-theme-kind='light']) .value {
+  --fg-system-warning: var(--footer-warning);
+  --fg-system-destructive: var(--footer-error);
 }
 
 .frame[hidden],
@@ -35,11 +43,17 @@
     max-width: calc(50% - 400px);
     padding: 0;
   }
+
+  /* Leave the gap between items, but give three-digit percentages the full gutter. */
+  .corner .item {
+    padding-inline: 0;
+  }
 }
 
 /* Keep the ratio and first provider together, with the other pair below them in a smaller gutter. */
 @container (1120px <= width < 1376px) {
   .corner {
+    column-gap: var(--padding-sm);
     max-width: min(180px, 50% - 400px);
   }
 }

@@ -12,6 +12,7 @@ import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orb
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
 import { deferred } from '../deferred'
 import { attachedFiles } from './attached'
+import { findFamilyPanel, sessionRow, sideRow } from './familyPanel'
 import { launching, outsideRow, pasteFiles, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
@@ -140,29 +141,33 @@ describe('App', () => {
     expect(env.micStop).toHaveBeenCalledTimes(1)
   })
 
-  it("each session's reply box keeps its own unsent text across the card's tabs, another card and another page", async () => {
+  it("each session's reply box keeps its own unsent text across the card's sessions, another card and another page", async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
     await screen.findByRole('region', { name: 'Needs you' })
     const replyBox = () => within(screen.getByRole('main')).findByRole('combobox', { name: 'Message' })
-    const sessionTab = (name: string) => within(screen.getByRole('tablist', { name: 'Sessions on this card' })).getByRole('tab', { name: new RegExp(name) })
+    // The card's family panel: its top session pinned as "Session", its side sessions as rows.
+    const sessionTab = (name: string) => {
+      const panel = screen.getByRole('complementary', { name: /^Side sessions/ })
+      return name === 'Orbit: child sessions' ? sessionRow(panel) : sideRow(panel, name)
+    }
     const openCard = async (title: string) => {
       fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
       await screen.findByRole('region', { name: 'Needs you' })
       fireEvent.click(screen.getByRole('button', { name: `Open ${title}` }))
-      await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).not.toBeInTheDocument())
+      await screen.findByRole('heading', { name: title, level: 1 })
     }
 
-    // The card shows the side session waiting on Chad; its top session is another tab.
+    // The card shows the side session waiting on Chad; its top session is pinned in the panel.
     await openCard('Orbit: approval signal')
-    await waitFor(() => expect(sessionTab('Orbit: approval signal')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(sessionTab('Orbit: approval signal')).toHaveAttribute('aria-current', 'true'))
     fireEvent.change(await replyBox(), { target: { value: 'Reply to the side session' } })
     // Another session on the card: its own box, empty, then its own text.
     fireEvent.click(sessionTab('Orbit: child sessions'))
-    await waitFor(() => expect(sessionTab('Orbit: child sessions')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(sessionTab('Orbit: child sessions')).toHaveAttribute('aria-current', 'true'))
     expect(await replyBox()).toHaveValue('')
     fireEvent.change(await replyBox(), { target: { value: 'Reply to the top session' } })
     fireEvent.click(sessionTab('Orbit: approval signal'))
-    await waitFor(() => expect(sessionTab('Orbit: approval signal')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(sessionTab('Orbit: approval signal')).toHaveAttribute('aria-current', 'true'))
     expect(await replyBox()).toHaveValue('Reply to the side session')
 
     // Another card's session starts empty; back on this card, the text is where it was.
@@ -171,12 +176,12 @@ describe('App', () => {
     await openCard('Orbit: approval signal')
     expect(await replyBox()).toHaveValue('Reply to the side session')
 
-    // Another page, and back to the card's other tab.
+    // Another page, and back to the card's top session.
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
     await openCard('Orbit: approval signal')
     fireEvent.click(sessionTab('Orbit: child sessions'))
-    await waitFor(() => expect(sessionTab('Orbit: child sessions')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(sessionTab('Orbit: child sessions')).toHaveAttribute('aria-current', 'true'))
     expect(await replyBox()).toHaveValue('Reply to the top session')
   })
 
@@ -383,7 +388,7 @@ describe('App', () => {
     expect(open).toHaveBeenCalledWith('https://linear.app/example/issue/ENG-8')
   })
 
-  it('returns from a waiting child through the family tabs to the same Linear search, folds and scroll', async () => {
+  it('returns from a waiting child through the side panel to the same Linear search, folds and scroll', async () => {
     const linear = sampleSeed().linear!
     const { scope } = linear.catalog
     const issue = linear.issues.find(row => row.key === 'ENG-10')!
@@ -399,14 +404,13 @@ describe('App', () => {
     render(<App bridge={bridge} />)
     const scroll = () => screen.getByRole('region', { name: 'Project issues' })
     const button = (name: string | RegExp) => screen.findByRole('button', { name })
-    const tab = (name: RegExp) => screen.getByRole('tab', { name })
     fireEvent.click(await button('Collapse ENG-8'))
     fireEvent.scroll(scroll(), { target: { scrollTop: 123 } })
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'eng-10' } })
     fireEvent.scroll(scroll(), { target: { scrollTop: 36 } })
     fireEvent.click(await button('Open Check export'))
-    expect(await screen.findByRole('tab', { name: /Check export/ })).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(tab(/Review handlers/))
+    expect(sideRow(await findFamilyPanel(), 'Check export')).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(sessionRow(await findFamilyPanel()))
     fireEvent.click(await button('Linear'))
     await screen.findByText('Migrate endpoints')
     expect(screen.getByRole('searchbox')).toHaveValue('eng-10')
@@ -418,8 +422,8 @@ describe('App', () => {
 
     fireEvent.click(await button('Open Check export'))
     fireEvent.click(await button('Mark done'))
-    await waitFor(() => expect(tab(/Check export/)).toHaveAttribute('aria-selected', 'true'))
-    fireEvent.click(tab(/Review handlers/))
+    await waitFor(async () => expect(sideRow(await findFamilyPanel(), 'Check export')).toHaveAttribute('aria-current', 'true'))
+    fireEvent.click(sessionRow(await findFamilyPanel()))
     fireEvent.click(await button('Mark done'))
     expect(await screen.findByText('Migrate endpoints')).toBeVisible()
     expect(screen.getByRole('region', { name: 'Linear project totals' })).toHaveTextContent('0 working · 0 needs you')
@@ -431,7 +435,7 @@ describe('App', () => {
     expect(await button('Home')).toBeVisible()
   })
 
-  it('keeps a 31-day-old Linear parent on the waiting child’s tabs after the child is marked done', async () => {
+  it('keeps a 31-day-old Linear parent in the waiting child’s panel after the child is marked done', async () => {
     const linear = sampleSeed().linear!
     const { scope } = linear.catalog
     const issue = linear.issues.find(row => row.key === 'ENG-10')!
@@ -449,11 +453,11 @@ describe('App', () => {
     await screen.findByRole('button', { name: 'Migrate endpoints' })
     fireEvent.click(await screen.findByRole('button', { name: 'Open Verify exports' }))
     const done = await screen.findByRole('button', { name: 'Mark done' })
-    expect(screen.getByRole('tab', { name: /Report migration/ })).toHaveAttribute('aria-selected', 'false')
+    expect(sessionRow(await findFamilyPanel())).not.toHaveAttribute('aria-current', 'true')
     fireEvent.click(done)
     await waitFor(() => expect(done).toHaveAttribute('aria-pressed', 'true'))
-    expect(screen.getByRole('tab', { name: /Verify exports/ })).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(screen.getByRole('tab', { name: /Report migration/ }))
+    expect(sideRow(await findFamilyPanel(), 'Verify exports')).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(sessionRow(await findFamilyPanel()))
     fireEvent.click(await screen.findByRole('button', { name: 'Linear' }))
     expect(await screen.findByText(/Earlier sessions/)).toBeVisible()
     expect(screen.getByRole('region', { name: 'Linear project totals' })).toHaveTextContent('0 working · 0 needs you')
@@ -522,19 +526,19 @@ describe('App', () => {
     // Its own draft: Home's text is not here.
     expect(box()).toHaveValue('')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Elvex' }))
-    expect(box()).toHaveValue('Follow up with Elvex')
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Northwind' }))
+    expect(box()).toHaveValue('Follow up with Northwind')
     await waitFor(() => expect(box()).toHaveFocus())
     // A second task goes after the first on a line of its own; the same task again adds nothing.
     fireEvent.click(screen.getByRole('button', { name: 'Start a session on Separate PR for the retry logic' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Elvex' }))
-    expect(box()).toHaveValue('Follow up with Elvex\n\nSeparate PR for the retry logic')
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Northwind' }))
+    expect(box()).toHaveValue('Follow up with Northwind\n\nSeparate PR for the retry logic')
 
     // Text that only contains a task's text is not that task: it is added. What was typed keeps its leading indent.
-    fireEvent.change(box(), { target: { value: '  Follow up with Elvex on pricing' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Elvex' }))
-    expect(box()).toHaveValue('  Follow up with Elvex on pricing\n\nFollow up with Elvex')
-    fireEvent.change(box(), { target: { value: 'Follow up with Elvex\n\nSeparate PR for the retry logic' } })
+    fireEvent.change(box(), { target: { value: '  Follow up with Northwind on pricing' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Follow up with Northwind' }))
+    expect(box()).toHaveValue('  Follow up with Northwind on pricing\n\nFollow up with Northwind')
+    fireEvent.change(box(), { target: { value: 'Follow up with Northwind\n\nSeparate PR for the retry logic' } })
 
     // Each box keeps its own draft across pages, in a box of its own: Tasks' is never Home's carried over.
     const tasksBox = box()
@@ -543,7 +547,7 @@ describe('App', () => {
     expect(homeBox()).toHaveValue('Home draft')
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
-    expect(box()).toHaveValue('Follow up with Elvex\n\nSeparate PR for the retry logic')
+    expect(box()).toHaveValue('Follow up with Northwind\n\nSeparate PR for the retry logic')
   })
 
   it('opening Tasks and typing at once starts a todo with that character', async () => {
@@ -564,18 +568,18 @@ describe('App', () => {
   })
 
   it("Screen and send starts a group with no folder on the folder Home's prompt box remembers", async () => {
-    const KEXO = '/Users/chad/work/kexo'
+    const JUNIPER = '/Users/example/work/juniper'
     const bridge = createFixtureBridge({
       ...sampleSeed(),
-      settings: { ...SETTLED, 'composer.folder': KEXO },
+      settings: { ...SETTLED, 'composer.folder': JUNIPER },
       taskGroups: [{ id: 'tg-queue', name: 'Queue questions', folder: null, extraFolders: null, createdBy: 'chad', createdAt: '2026-11-30T10:00:00.000Z', boardGroupId: null }],
-      todos: [todo({ id: 'q1', text: 'Ask Jack about the queue', groupId: 'tg-queue' })],
+      todos: [todo({ id: 'q1', text: 'Ask Morgan about the queue', groupId: 'tg-queue' })],
     })
     render(<App bridge={bridge} />)
     fireEvent.click(await screen.findByRole('tab', { name: /Tasks/ }))
     const card = within(await screen.findByRole('listitem', { name: 'Queue questions' }))
     await act(async () => fireEvent.click(card.getByRole('button', { name: 'Screen and send' })))
-    expect(await screen.findByRole('button', { name: 'Folder: kexo' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Folder: juniper' })).toBeInTheDocument()
   })
 
   it('the Tasks tab tells the session, and shows a pause from main until Retry resumes it', async () => {

@@ -21,7 +21,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   iconOnly?: boolean
 }
 
-/** A pill button. It never submits a form unless `type="submit"` says so. */
+/** An action button. It never submits a form unless `type="submit"` says so. */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { hierarchy = 'secondary', size = 'sm', startIcon, endIcon, iconOnly = false, type = 'button', className, children, ...props },
   ref,

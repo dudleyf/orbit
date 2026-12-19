@@ -1,4 +1,4 @@
-# Model discovery (TOOL-309)
+# Model discovery
 
 ## Why
 

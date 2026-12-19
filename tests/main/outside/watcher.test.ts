@@ -1,29 +1,32 @@
 // @vitest-environment node
+import { observeFixture } from '../../folderWatchFixture'
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ContextualReplies } from '../../../src/main/housekeeping/contextualReplies'
 import type { Housekeeper, HousekeepingTask } from '../../../src/main/housekeeping/types'
 import { validate } from '../../../src/main/housekeeping/prompts'
 import { outsideRows } from '../../../src/main/outside/file'
 import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sources/claude'
 import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
 import {
-  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, WAITING_PER_SCAN, type WatcherDeps,
+  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, WAITING_PER_SCAN, WATCH_DEBOUNCE_MS, type WatcherDeps,
 } from '../../../src/main/outside/watcher'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { RECENT_MS } from '../../../src/shared/outside'
-import { type DesktopFields, type ProviderDeps, REAL_SOURCES, watcherDeps } from './fakeSources'
+import { type DesktopFields, type ProviderDeps, fakeSource, REAL_SOURCES, watcherDeps } from './fakeSources'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { getExternalSession, listExternalSessions, markDismissed, markFiled, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
+import { getExternalSession, listExternalSessions, markDismissed, markFiled, setWaitingJudgment, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
 import { createRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { costsBySession } from '../../../src/main/store/costs'
 import { storedRoutines } from '../../../src/main/store/routines'
 import { scansOf, setScan } from '../../../src/main/store/scans'
 import { ticketsForSession } from '../../../src/main/store/tickets'
+import { waitUntil } from '../../processes'
 import { http, listBody, trigger, TRIGGER_ID, triggerCall, triggerResult } from '../tickets/routineFixtures'
 
 const NOW = Date.parse('2026-11-26T12:00:00Z')
@@ -596,21 +599,45 @@ describe('SessionWatcher scanning', () => {
       expect(closed).toEqual(FOLDERS.map((f) => f.dir))
     })
 
-    it('really watches a folder: a new transcript scans within the pause', async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'orbit-watch-records-'))
+    it('passes a nested transcript write to the provider scan through its debounce', async () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-watch-records-')))
+      const project = join(dir, 'project')
+      mkdirSync(project)
+      let listings = 0
+      let tick: (() => void) | undefined
+      const delays: number[] = []
+      const failures: string[] = []
+      let onScanned!: () => void
+      const scanned = new Promise<void>((resolve) => { onScanned = resolve })
+      const { w } = watcher({
+        listClaude: async () => (listings++, []),
+        folders: [{ provider: 'claude', dir }],
+        log: (message) => failures.push(message),
+        onScanned,
+        setTimeout: (fn, delay) => {
+          tick = fn
+          delays.push(delay)
+          return {} as NodeJS.Timeout
+        },
+        clearTimeout: () => {},
+      })
       try {
-        let listings = 0
-        const { w } = watcher({ listClaude: async () => (listings++, []), folders: [{ provider: 'claude', dir }] })
         w.watchFolders()
-        await new Promise((r) => setTimeout(r, 100))
-        mkdirSync(join(dir, 'project'))
-        writeFileSync(join(dir, 'project', 'session.jsonl'), '{}\n')
-        const start = Date.now()
-        while (listings === 0 && Date.now() - start < 3_000) await new Promise((r) => setTimeout(r, 25))
+        const transcript = join('project', 'session.jsonl')
+        observeFixture(dir, transcript, true)
+        writeFileSync(join(dir, transcript), '{}\n', { flush: true })
+        await waitUntil(() => {
+          if (!failures.length) expect(tick).toBeTypeOf('function')
+        })
+        expect(failures).toEqual([])
+        expect(tick).toBeTypeOf('function')
+        expect(delays.every((delay) => delay === WATCH_DEBOUNCE_MS)).toBe(true)
+        expect(listings).toBe(0)
+        tick!()
+        await scanned
         expect(listings).toBe(1)
-        expect(Date.now() - start).toBeLessThan(2_000)
-        w.stop()
       } finally {
+        w.dispose()
         rmSync(dir, { recursive: true, force: true })
       }
     })
@@ -830,7 +857,7 @@ describe('SessionWatcher tickets', () => {
       {
         type: 'assistant',
         timestamp: '2026-11-26T11:00:00.000Z',
-        message: { content: [{ type: 'tool_use', id: `toolu_${id}`, name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Intelligence', title: `Ticket ${id}` } }] },
+        message: { content: [{ type: 'tool_use', id: `toolu_${id}`, name: 'mcp__claude_ai_Linear__save_issue', input: { team: 'Example Team', title: `Ticket ${id}` } }] },
       },
       {
         type: 'user',
@@ -840,7 +867,7 @@ describe('SessionWatcher tickets', () => {
             {
               type: 'tool_result',
               tool_use_id: `toolu_${id}`,
-              content: [{ type: 'text', text: JSON.stringify({ id, title: `Ticket ${id}`, url: `https://linear.app/sectionai/issue/${id}/ticket`, status: 'Todo', statusType: 'unstarted' }) }],
+              content: [{ type: 'text', text: JSON.stringify({ id, title: `Ticket ${id}`, url: `https://linear.app/example-workspace/issue/${id}/ticket`, status: 'Todo', statusType: 'unstarted' }) }],
             },
           ],
         },
@@ -870,7 +897,7 @@ describe('SessionWatcher tickets', () => {
   it('tells onRoutinesChange when a scan stores a cloud routine, and not when it stores only tickets', async () => {
     const withTicket = claude()
     const ticketRecord = join(root, 'ticket-only.jsonl')
-    writeFileSync(ticketRecord, createdLines('INT-2548'))
+    writeFileSync(ticketRecord, createdLines('SAMPLE-7548'))
     const tickets = ticketWatcher([withTicket], { [withTicket.nativeRef]: ticketRecord })
     await tickets.w.scan()
     // The ticket, beside the session's first cost (a total of nothing), and no routine.
@@ -898,10 +925,10 @@ describe('SessionWatcher tickets', () => {
   it('a scan reads the tickets listed sessions created and tells onRowDataChange once when one lands, beside its first cost', async () => {
     const s = claude()
     const record = join(root, 'with-ticket.jsonl')
-    writeFileSync(record, createdLines('INT-2548') + createdLines('INT-2549'))
+    writeFileSync(record, createdLines('SAMPLE-7548') + createdLines('SAMPLE-7549'))
     const { w, ticketChanges } = ticketWatcher([s], { [s.nativeRef]: record })
     await w.scan()
-    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['INT-2548', 'INT-2549'])
+    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['SAMPLE-7548', 'SAMPLE-7549'])
     // The session's usage was read too, for the first time, to nothing: its cost is now a total of nothing.
     expect(ticketChanges).toEqual([{ tickets: true, costs: true }])
     // Read through already: the next scan changes nothing and says nothing.
@@ -1024,10 +1051,10 @@ describe('SessionWatcher tickets', () => {
     const record = join(root, 'ticket-and-usage.jsonl')
     const usage = { input_tokens: 1_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 100 }
     const usageLine = JSON.stringify({ type: 'assistant', message: { id: 'msg_0002', model: 'claude-sonnet-4-5', content: [], usage } }) + '\n'
-    writeFileSync(record, createdLines('INT-2550') + usageLine)
+    writeFileSync(record, createdLines('SAMPLE-7550') + usageLine)
     const { w, ticketChanges } = ticketWatcher([s], { [s.nativeRef]: record })
     await w.scan()
-    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['INT-2550'])
+    expect(ticketsForSession(db, 'claude', s.nativeRef).map((t) => t.id)).toEqual(['SAMPLE-7550'])
     expect(costsBySession(db).get(`claude:${s.nativeRef}`)?.usd).toBeCloseTo(0.0045, 10)
     expect(ticketChanges).toEqual([{ tickets: true, costs: true }])
   })
@@ -1053,7 +1080,7 @@ describe('SessionWatcher tickets', () => {
    */
   function scannedWatcher(sessions: OutsideSession[], order: string[], during: (w: SessionWatcher) => void = () => {}) {
     const record = join(root, 'scanned.jsonl')
-    writeFileSync(record, createdLines('INT-2550'))
+    writeFileSync(record, createdLines('SAMPLE-7550'))
     const deps = watcherDeps({
       listClaude: async () => sessions,
       listCodex: async () => [],
@@ -1288,6 +1315,126 @@ describe('SessionWatcher waiting checks', () => {
     const limit = async <T,>(fn: () => Promise<T>): Promise<T> => (await slot, fn())
     return { free, limit }
   }
+
+  it('judges a second Codex completion in one second and ignores unrelated rollout appends', async () => {
+    const at = NOW - 30_000
+    const s = codex({ lastActivityAt: at })
+    const path = join(root, 'same-second.jsonl')
+    const completed = (turnId: string, final: string): ProviderHistory => ({
+      ...record('completed', at, final),
+      precision: 's',
+      turns: [{ ...record('completed', at, final).turns[0]!, turnId }],
+    })
+    const boundary = (turnId: string) => JSON.stringify({ timestamp: iso(at), type: 'event_msg', payload: { type: 'task_complete', turn_id: turnId } }) + '\n'
+    let history = completed('first', QUESTION)
+    writeFileSync(path, boundary('first'))
+    const nextAnswer = 'One packaging check is still missing.'
+    const nextReply = 'Can you identify which packaging check is missing?'
+    let resolveSecond!: (value: unknown) => void
+    const second = new Promise((r) => { resolveSecond = r })
+    const { hk, inputs } = fakeHousekeeper((input) => input.includes(QUESTION) ? { waiting: true, reply: nextReply } : second, 'waiting')
+    const replies = new ContextualReplies(() => hk)
+    const readHistory = vi.fn(async () => history)
+    const w = new SessionWatcher(db, {
+      sources: [fakeSource('codex', { list: async () => [s], readHistory, recordPath: async () => path })],
+      housekeeper: () => hk, replies, now: () => NOW, onChange: () => {},
+    })
+    try {
+      await w.scan()
+      await w.waitingSettled()
+      const id = listExternalSessions(db)[0]!.id
+      const ref = { type: 'outside', id } as const
+      expect(getExternalSession(db, id)?.waitsOnYou).toBe(true)
+      expect(replies.read(ref, { items: [{ kind: 'assistant', id: 'a', text: QUESTION, at: iso(at) }] }, () => true)).toBeUndefined()
+
+      appendFileSync(path, '{"type":"event_msg","payload":{"type":"token_count"}}\n')
+      await w.scan()
+      await w.waitingSettled()
+      expect(readHistory).toHaveBeenCalledTimes(2)
+      expect(inputs).toHaveLength(1)
+      expect(getExternalSession(db, id)?.waitsOnYou).toBe(true)
+
+      appendFileSync(path, boundary('second'))
+      await w.scan()
+      await w.waitingSettled()
+      expect(inputs).toHaveLength(1)
+      // The app-server catches up after the rollout already recorded the second completion.
+      history = completed('second', nextAnswer)
+      // After observation, Codex flushes usage while the waiting check reads that same completed turn.
+      readHistory.mockResolvedValueOnce(history).mockImplementationOnce(async () => {
+        appendFileSync(path, '{"type":"event_msg","payload":{"type":"token_count"}}\n')
+        return history
+      })
+      await w.scan()
+      await vi.waitFor(() => expect(inputs).toHaveLength(2))
+      expect(getExternalSession(db, id)?.recordActivityAt).toBe(at)
+      expect(getExternalSession(db, id)?.waitsOnYou).toBe(false)
+      expect(setWaitingJudgment(db, id, at, true, 'first')).toBe(false)
+      resolveSecond({ waiting: false, reply: nextReply })
+      await w.waitingSettled()
+      expect(replies.read(ref, { items: [{ kind: 'assistant', id: 'b', text: nextAnswer, at: iso(at) }] },
+        (turn) => 'recordRevision' in turn && turn.recordRevision === undefined && turn.turnId === 'second',
+      )).toEqual({ id: 'b', text: nextReply })
+
+      s.lastActivityAt = at + 1_000
+      history = { ...history, lastActivityAt: iso(s.lastActivityAt) }
+      appendFileSync(path, '{"type":"event_msg","payload":{"type":"token_count"}}\n')
+      await w.scan()
+      await w.waitingSettled()
+      expect(getExternalSession(db, id)?.recordActivityAt).toBe(s.lastActivityAt)
+      expect(inputs).toHaveLength(2)
+    } finally {
+      w.dispose()
+    }
+  })
+
+  it('leaves a provider-spawned session to its parent without classifying its answer', async () => {
+    const s = claude({ lastActivityAt: NOW - 30_000, parentRef: 'parent' })
+    const records = new Map([[s.nativeRef, record('completed', NOW - 30_000)]])
+    const { hk, inputs } = waitingHousekeeper(() => true)
+    const { scan, needsYou } = setup([s], records, { housekeeper: () => hk })
+    await scan()
+    expect(inputs).toEqual([])
+    expect(needsYou(s)).toBe(false)
+  })
+
+  it.each([false, true])('announces a newly listed parent on an unchanged answer (filed %s)', async (filed) => {
+    const s = claude({ lastActivityAt: NOW - 30_000 })
+    const records = new Map([[s.nativeRef, record('completed', s.lastActivityAt)]])
+    const { hk } = waitingHousekeeper(() => true)
+    let runs = 0
+    const { scan, needsYou, changes, idOf } = setup([s], records, { housekeeper: () => hk, onRunChange: () => runs++ })
+    await scan()
+    expect(needsYou(s)).toBe(true)
+    const id = idOf(s)
+    if (filed) {
+      const child = createRun(db, {
+        instruction: s.firstMessage, provider: s.provider, nativeRef: s.nativeRef, origin: 'external', status: 'idle',
+        folder: FOLDER, model: 'placeholder-model', effort: null, permissionProfile: 'auto',
+      })
+      expect(markFiled(db, id, child.id)).toBe(true)
+      expect(getRun(db, child.id)?.waitsOnYou).toBe(true)
+    }
+    const before = filed ? runs : changes.length
+    s.parentRef = 'parent'
+    await scan()
+    expect(getExternalSession(db, id)).toMatchObject({ parentRef: 'parent', waitsOnYou: false })
+    expect(filed ? runs : changes.length).toBeGreaterThan(before)
+  })
+
+  it('skips a queued check when the provider identifies a child before dispatch', async () => {
+    const s = claude({ lastActivityAt: NOW - 30_000 })
+    const records = new Map([[s.nativeRef, record('completed', NOW - 30_000)]])
+    const { hk, inputs } = waitingHousekeeper(() => true)
+    const { free, limit } = heldSlot()
+    const { w, needsYou } = setup([s], records, { housekeeper: () => hk, limit })
+    await w.scan()
+    upsertExternalSession(db, { ...s, parentRef: 'parent' })
+    free()
+    await w.waitingSettled()
+    expect(inputs).toEqual([])
+    expect(needsYou(s)).toBe(false)
+  })
 
   it('a completed last turn judged waiting puts the session in Needs you, judged once per record', async () => {
     const s = claude({ lastActivityAt: NOW - 30_000 })

@@ -8,7 +8,7 @@ import { EMPTY_LAYOUT } from '../../src/shared/board'
 import { worktreeShared } from '../../src/renderer/state/useOrbit'
 import { outsideRow } from './helpers'
 
-const tree = { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' }
+const tree = { name: 'fix-login', path: '~/work/harbor/.claude/worktrees/fix-login' }
 const kept = (over: Partial<KeptWorktree> = {}): WorktreeCleanup => ({
   status: 'kept',
   name: 'fix-login',
@@ -160,7 +160,7 @@ describe('Done cleans up the worktree a session ran in', () => {
   })
 
   it('a second worktree kept while the confirm is open waits its turn', async () => {
-    const other = { name: 'fix-signup', path: '~/work/vale/.claude/worktrees/fix-signup' }
+    const other = { name: 'fix-signup', path: '~/work/harbor/.claude/worktrees/fix-signup' }
     const { check } = await setup({
       seed: {
         outside: [treeRow, outsideRow({ id: 'u', firstMessage: 'Other ask', folder: other.path, worktree: other })],
@@ -207,7 +207,7 @@ describe('Done cleans up the worktree a session ran in', () => {
 
   it('a Claude card with no worktree known asks main where its session works now, then cleans up there', async () => {
     const { bridge, cleanUp, check } = await setup({
-      row: { worktree: undefined, folder: '~/work/vale' },
+      row: { worktree: undefined, folder: '~/work/harbor' },
       seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } } },
     })
     const read = vi.spyOn(bridge.board, 'worktreeOf')
@@ -331,13 +331,13 @@ describe('Done cleans up the worktree a session ran in', () => {
   it('a member of a group asks about its worktree from its own done check', async () => {
     const bridge = createFixtureBridge({
       settings: { 'ui.selected': 'board' },
-      outside: [outsideRow({ id: 't', firstMessage: 'Tree ask', folder: tree.path, worktree: tree }), outsideRow({ id: 'u', firstMessage: 'Other ask', folder: '~/work/vale' })],
-      board: { groups: [{ id: 'g1', label: 'Vale' }], groupOf: { 'claude:t': 'g1', 'claude:u': 'g1' }, pinned: [] },
+      outside: [outsideRow({ id: 't', firstMessage: 'Tree ask', folder: tree.path, worktree: tree }), outsideRow({ id: 'u', firstMessage: 'Other ask', folder: '~/work/harbor' })],
+      board: { groups: [{ id: 'g1', label: 'Harbor' }], groupOf: { 'claude:t': 'g1', 'claude:u': 'g1' }, pinned: [] },
       worktreeCleanup: { t: kept({ uncommitted: 2 }) },
     })
     const cleanUp = vi.spyOn(bridge.board, 'cleanUpWorktree')
     render(<App bridge={bridge} />)
-    const members = await screen.findByRole('list', { name: 'Sessions in Vale' })
+    const members = await screen.findByRole('list', { name: 'Sessions in Harbor' })
     fireEvent.click(within(members).getByRole('button', { name: 'Mark Tree ask done' }))
     const dialog = await screen.findByRole('dialog', { name: 'Remove worktree fix-login?' })
     expect(within(dialog).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['2 uncommitted files'])
@@ -345,7 +345,7 @@ describe('Done cleans up the worktree a session ran in', () => {
   })
 
   it('reopening a card drops its worktree confirm still waiting in line', async () => {
-    const other = { name: 'fix-signup', path: '~/work/vale/.claude/worktrees/fix-signup' }
+    const other = { name: 'fix-signup', path: '~/work/harbor/.claude/worktrees/fix-signup' }
     const { check } = await setup({
       seed: {
         outside: [treeRow, outsideRow({ id: 'u', firstMessage: 'Other ask', folder: other.path, worktree: other })],

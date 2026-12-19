@@ -6,11 +6,14 @@ import { errorMessage } from '../../shared/errors'
 import { RECENT_MS } from '../../shared/outside'
 import type { Housekeeper } from '../housekeeping'
 import { HousekeepingOffError } from '../housekeeping/types'
-import { judgeWaiting } from '../housekeeping/waiting'
+import type { ContextualReplies } from '../housekeeping/contextualReplies'
+import { assessWaiting, type TurnAssessment } from '../housekeeping/waiting'
+import { rolloutTurnMarker } from '../providers/codex/rollout'
+import { recordRevision } from './thread/tail'
 import { stmt } from '../store/db'
 import type { SessionRef } from '../store/scans'
 import {
-  getExternalSession, ownRunIds, setAppStates, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
+  canJudgeWaiting, getExternalSession, ownRunIds, setAppStates, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
 } from '../store/external'
 import { observeAppTitles, type TitleChange } from '../store/sessionTitles'
 import { getSetting, setSetting } from '../store/settings'
@@ -38,6 +41,10 @@ export const cursorKey = (provider: Provider, listingVersion = 1): string =>
   listingVersion === 1 ? `outside.cursor.${provider}` : `outside.cursor.${provider}.v${listingVersion}`
 /** Per provider: the byte offset its app's log of session names (SessionSource.appTitles) is read from next. */
 export const appTitlesKey = (provider: Provider): string => `${provider}.index.offset`
+/** At most this many relisted Codex rollout revisions are kept across scans. */
+const CODEX_REVISIONS_MAX = OBSERVE_PER_SCAN * 2
+type CodexRevision = { path: string; revision: string; marker?: Awaited<ReturnType<typeof rolloutTurnMarker>> }
+
 /** At most this many housekeeping waiting checks per pass, newest records first. */
 export const WAITING_PER_SCAN = 10
 /** The store loop yields to the event loop after this many listed sessions. */
@@ -80,6 +87,7 @@ export interface WatcherDeps {
   sources: SessionSource[]
   /** The housekeeper for waiting checks, read per scan (null: housekeeping off). */
   housekeeper: () => Housekeeper | null
+  replies?: ContextualReplies
   /** Runs one housekeeping call in the shared model-call slots (HousekeeperJobs.limited). Default: unlimited. */
   limit?: <T>(fn: () => Promise<T>) => Promise<T>
   /** New rows landed, or a tracked session moved (told as soon as its record was read). */
@@ -196,6 +204,7 @@ export class SessionWatcher {
   private queued = new Set<Provider>()
   private watches: { close(): void }[] = []
   private debounce = new Map<Provider, NodeJS.Timeout>()
+  private codexRevisions = new Map<string, CodexRevision>()
   private judging: Promise<void> | null = null
   private used = new Set<Housekeeper>()
   private disposed = false
@@ -387,6 +396,7 @@ export class SessionWatcher {
     const reads = await Promise.all(sources.map((source) => this.readSource(source)))
     // Each source's app state moves the board too (focused, waiting on Chad); its listing read titles and flags from it.
     let appChanged = false
+    let filedParentChanged = false
     for (const { source, appState } of reads) {
       if (appState && setAppStates(this.db, source.provider, appState)) appChanged = true
     }
@@ -396,6 +406,7 @@ export class SessionWatcher {
     const roots = tempRoots()
     removed += this.removeExcludedFolders(roots)
     const listed = new Set<Provider>()
+    const relistedCodex = new Set<string>()
     let created = 0
     for (const { source, cursor, listStart, listing } of reads) {
       const { provider } = source
@@ -419,14 +430,16 @@ export class SessionWatcher {
           if (this.disposed) return created
         }
         const reason = exclusionReason(s, orbitRefs, roots)
+        if (s.provider === 'codex' && (!reason || reason === 'orbit run')) relistedCodex.add(s.nativeRef)
         if (reason) {
           // A filed session is an Orbit run's: its listed activity tells observation whether to read it again.
-          if (reason === 'orbit run') touchFiled(this.db, s.provider, s.nativeRef, s.lastActivityAt)
+          if (reason === 'orbit run' && touchFiled(this.db, s)) filedParentChanged = true
           removed += this.removeNew(s.provider, s.nativeRef)
           continue
         }
         const row = upsertExternalSession(this.db, s)
         if (row.created) created++
+        if (row.parentChanged) appChanged = true
       }
       // The newest activity listed, excluded sessions included, capped by the source's own rule at the listing's
       // start; never backwards.
@@ -443,10 +456,10 @@ export class SessionWatcher {
     // a first read of a whole log can name dozens of sessions at once.
     const titled = reads.flatMap((read) => this.observeAppTitles(read))
     if (titled.length > 0) this.deps.onTitleChange?.(titled)
-    if (created > 0 || removed > 0 || appChanged || titled.length > 0) this.deps.onChange()
+    this.announce({ runs: filedParentChanged, tracked: created > 0 || removed > 0 || appChanged || titled.length > 0 })
     // Each source's app state, by native ref, so a queued turn ending carries the app's summary of the latest turn.
     const appStates = new Map(reads.flatMap(({ source, appState }) => (appState ? [[source.provider, appState] as const] : [])))
-    await this.observe(listed, sources, appStates)
+    await this.observe(listed, sources, appStates, relistedCodex)
     // Once observation stored each record, completed last turns are judged off the scan's path.
     this.judging ??= this.judgeWaitingPass()
       .catch((err: unknown) => this.log(`[orbit] judging whether outside sessions wait on you failed: ${errorMessage(err)}`))
@@ -500,12 +513,55 @@ export class SessionWatcher {
    * providers `listed` this scan are read only when their listed activity moved. Tells onRunChange when a run changed,
    * and onChange when a tracked session did.
    */
-  private async observe(listed: ReadonlySet<Provider>, sources: SessionSource[], appStates: ReadonlyMap<Provider, Map<string, AppState>>): Promise<void> {
+  private async observe(
+    listed: ReadonlySet<Provider>, sources: SessionSource[], appStates: ReadonlyMap<Provider, Map<string, AppState>>,
+    relistedCodex: ReadonlySet<string>,
+  ): Promise<void> {
     if (this.disposed) return
     const readers = new Map(sources.map((source) => [source.provider, source]))
+    const revisions = new Map<string, CodexRevision | undefined>()
+    const revisionOf = async (provider: Provider, ref: string) => {
+      if (provider !== 'codex' || !relistedCodex.has(ref)) return
+      if (!revisions.has(ref)) {
+        const path = await readers.get(provider)!.recordPath(ref).catch(() => null)
+        const revision = path ? await recordRevision(path) : undefined
+        const previous = this.codexRevisions.get(ref)
+        const observed = path && revision
+          ? previous?.revision === revision
+            ? previous
+            : { path, revision, marker: await rolloutTurnMarker(path).catch(() => undefined) }
+          : undefined
+        revisions.set(ref, observed)
+      }
+      return revisions.get(ref)
+    }
+    const remember = (ref: string, observed: CodexRevision) => {
+      this.codexRevisions.delete(ref)
+      this.codexRevisions.set(ref, observed)
+      if (this.codexRevisions.size > CODEX_REVISIONS_MAX) this.codexRevisions.delete(this.codexRevisions.keys().next().value!)
+    }
     const deps = {
       // Only the scanned sources' providers are observed, so each record is read through its own source.
-      readHistory: (provider: Provider, nativeRef: string) => readers.get(provider)!.readHistory(nativeRef),
+      readHistory: async (provider: Provider, nativeRef: string) => {
+        const observed = await revisionOf(provider, nativeRef)
+        const history = await readers.get(provider)!.readHistory(nativeRef)
+        const marker = observed?.marker
+        // The app-server can lag a newly appended completion. Leave the old revision in place until it catches up.
+        if (history && observed && (!marker?.turnId || history.turns.at(-1)?.turnId === marker.turnId) &&
+          (!marker?.completed || watchedLastTurn(history) === 'completed')) remember(nativeRef, observed)
+        return history
+      },
+      recordMoved: async (provider: Provider, nativeRef: string) => {
+        const observed = await revisionOf(provider, nativeRef)
+        if (!observed) return false
+        const previous = this.codexRevisions.get(nativeRef)
+        if (previous?.revision === observed.revision) return false
+        if (observed.path === previous?.path && observed.marker && observed.marker.key === previous.marker?.key) {
+          remember(nativeRef, observed)
+          return false
+        }
+        return true
+      },
       refreshJobs: (provider: Provider, nativeRef: string, jobs: readonly BackgroundJob[]) => {
         const refresh = readers.get(provider)?.refreshJobs
         return refresh ? refresh(nativeRef, jobs) : Promise.resolve([...jobs])
@@ -649,45 +705,33 @@ export class SessionWatcher {
   }
 
   /**
-   * This pass's housekeeper, each call run in the shared model-call slots (deps.limit); null while housekeeping is off
-   * or once disposed. The one it wraps is disposed with the watcher.
-   */
-  private limitedHousekeeper(): Housekeeper | null {
-    if (!this.deps.housekeeper() || this.disposed) return null
-    const limit = this.deps.limit ?? ((fn) => fn())
-    // The setting is read again once a slot is free, for every call (a retry too): a switch made while a call waited
-    // for its slot holds, and with housekeeping off by then nothing is sent (HousekeepingOffError).
-    return {
-      run: (task, input) =>
-        limit(() => {
-          const hk = this.disposed ? null : this.deps.housekeeper()
-          if (!hk) throw new HousekeepingOffError()
-          this.used.add(hk)
-          return hk.run(task, input)
-        }),
-    }
-  }
-
-  /**
    * Whether each judged session's completed last turn waits on Chad (waitingDue: tracked, or filed and observed): a
    * question or choice written as text, which no question card records. The newest records not judged yet (a tracked
    * one within RECENT_MS, as Recent holds no longer), at most WAITING_PER_SCAN a pass, a few at a time, each judged once
-   * per record activity. The final message is read again from the record here, so observation never waits on a model call, no
-   * message text is kept, and a record read before a quit is still judged after it. A judgment is stored only while
+   * per record activity. The last turn is read again here so observation never waits on a model call and a record read
+   * before a quit is still judged after it. A judgment is stored only while
    * the session still shows that record; a record that moved on is left to the next pass. A failed read or call is
    * logged and stored as not waiting, so only a later record is tried again; one cut short by quitting stores nothing.
    * Housekeeping is read again for each call, so switching it off or changing provider mid-pass
    * takes effect at once: a session whose call finds it off is left unjudged (still due).
    */
   private async judgeWaitingPass(): Promise<void> {
-    const hk = this.limitedHousekeeper()
-    if (!hk) return
+    if (!this.deps.housekeeper() || this.disposed) return
+    const limit = this.deps.limit ?? ((fn) => fn())
+    const replies = this.deps.replies
     const due = waitingDue(this.db, this.now() - RECENT_MS, WAITING_PER_SCAN)
     const changes: ScanChanges = { runs: false, tracked: false }
     await inBatches(due, () => this.disposed, async (s) => {
-      let waits = false
+      let assessment: TurnAssessment | undefined
+      let answer: string | undefined
+      let revision: string | undefined
+      let canKeepReply = () => false
       try {
-        const history = (await this.deps.sources.find((source) => source.provider === s.provider)?.readHistory(s.nativeRef)) ?? null
+        const source = this.deps.sources.find((source) => source.provider === s.provider)
+        const path = replies?.enabled() && source ? await source.recordPath(s.nativeRef).catch(() => null) : null
+        const before = path ? await recordRevision(path) : undefined
+        const history = (await source?.readHistory(s.nativeRef)) ?? null
+        if (before && await recordRevision(path) === before) revision = before
         const activity = history?.lastActivityAt ? Date.parse(history.lastActivityAt) : null
         // The record moved on since observation stored it: the next pass judges the newer one.
         if (activity !== null && activity > s.recordActivityAt) return
@@ -697,8 +741,25 @@ export class SessionWatcher {
         }
         // Only a completed last turn that said something is asked about; anything else is settled as not waiting.
         const last = activity === s.recordActivityAt && watchedLastTurn(history) === 'completed' ? history!.turns.at(-1) : undefined
+        // The same activity second can cover a newer turn than the one selected by waitingDue.
+        if (s.turnId !== undefined && history && (last?.turnId !== s.turnId || activity !== s.recordActivityAt)) return
         const final = last?.assistantFinal
-        if (final?.trim()) waits = await judgeWaiting(hk, final)
+        if (final?.trim()) {
+          answer = final
+          assessment = await limit(() => {
+            const scope = replies?.scope()
+            const hk = scope ? scope.housekeeper : this.deps.housekeeper()
+            if (!hk || this.disposed) throw new HousekeepingOffError()
+            this.used.add(hk)
+            const current = () => !this.disposed && (scope ? replies?.scope() === scope : this.deps.housekeeper() === hk) &&
+              canJudgeWaiting(this.db, s.id)
+            const replyRevision = replies?.revision
+            // A token-count append during readHistory invalidates the revision. Codex can still match by turn id.
+            const identified = !!revision || !!(before && s.turnId)
+            canKeepReply = () => identified && current() && replies?.enabled() === true && replies.revision === replyRevision
+            return assessWaiting(hk, final, last?.steeredText ?? last?.userText, { current, suggest: canKeepReply })
+          })
+        }
       } catch (err) {
         // Housekeeping went off before the call was sent: the session stays due, unjudged.
         if (err instanceof HousekeepingOffError) return
@@ -706,11 +767,17 @@ export class SessionWatcher {
       }
       if (this.disposed) return
       // Broadcast under the run it is filed under now: Chad may have filed it while it was judged.
-      if (setWaitingJudgment(this.db, s.id, s.recordActivityAt, waits) && waits) {
+      const waits = assessment?.waiting ?? false
+      if (!setWaitingJudgment(this.db, s.id, s.recordActivityAt, waits, s.turnId)) return
+      const ref = { type: 'outside', id: s.id } as const
+      replies?.forget(ref)
+      const reply = canKeepReply() ? assessment?.reply : null
+      if (answer && reply) replies?.keep(ref, { recordRevision: revision, turnId: s.turnId }, answer, reply)
+      if (waits || reply) {
         noteSessionChange(changes, getExternalSession(this.db, s.id)?.runId ?? null)
       }
     })
-    // One broadcast for the pass, however many sessions turned out to wait.
+    // A reply also refreshes the thread when the waiting flag stays false.
     this.announce(changes)
   }
 }

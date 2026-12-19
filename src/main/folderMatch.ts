@@ -12,9 +12,7 @@ import { stmt } from './store/db'
  * The wrong-folder check: before a new session starts, the prompt is matched against each recent folder's history
  * (its names and its past sessions' names and first messages), and a folder other than the one picked is suggested
  * only when it is a confident match. No model call: the words a folder's sessions use, weighed by how few folders use
- * them, tell an Orbit prompt from a legal one well enough, and a miss costs nothing. The constants below were tuned on
- * Chad's own history (2026-12-04): 3 nudges in 111 past prompts, each one naming Orbit from the vault, and 3 of the 5
- * Orbit prompts started in the legal folder by mistake caught.
+ * them, distinguish prompts for different projects.
  */
 
 /** Common English words, too frequent anywhere to say which folder a prompt belongs to. */

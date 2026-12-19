@@ -1,8 +1,0 @@
-/* A card's sessions over its thread, in the pinned row's tab look. */
-.list {
-  composes: list from '../tabs/PinnedRow.module.css';
-}
-
-.tab {
-  composes: tab from '../tabs/PinnedRow.module.css';
-}

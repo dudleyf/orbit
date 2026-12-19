@@ -12,7 +12,7 @@ import { assertCommandsOnPath, collectStderr, EventHub, reportedCommands, retryi
 import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
-import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
+import { assertNotStopped, RequestChangedError, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { INSTRUCTIONS, TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, TerminalLaunch } from '../types'
@@ -85,7 +85,7 @@ interface PermissionToolCall {
 /** The orbit server's instructions as agy takes an addition to a session's system prompt (sessionParams). */
 const ORBIT_INSTRUCTIONS_META = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
 
-/** agy's names for the Orbit server's tools, every one it lists: `mcp_<server>_<tool>` (seen live, TOOL-46). */
+/** agy's names for the Orbit server's tools, every one it lists: `mcp_<server>_<tool>` (seen live). */
 const ORBIT_TOOLS = new Set(TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
 
 /** Whether a permission request's tool call is one of Orbit's own session tools. */
@@ -138,6 +138,7 @@ function streamedHeadline(thought: string, said: boolean): { text: string | null
  * prompt sent mid-turn as steering: the earlier prompt resolves end_turn at once and the turn goes on under the new one.
  */
 interface Turn {
+  id: string
   /** Prompts sent in this turn whose session/prompt has not resolved. */
   prompts: number
   /** Resolves once every prompt sent in this turn has resolved or failed. */
@@ -182,6 +183,9 @@ interface OpenRequest {
   runId: string
   conn: Connection
   rpcId: RequestId
+  turn: Turn
+  generation: string
+  request: { method: string; params: unknown }
   options: PermissionOption[]
 }
 
@@ -201,6 +205,7 @@ interface Connection {
   rpc: JsonRpcClient
   ready: Promise<void>
   gone: boolean
+  permissionDeliveries: Map<RequestId, string>
   /**
    * The extra folders each session agy has loaded in this child was opened or last resumed with, by ACP session id.
    * Kept after Orbit lets a session go (stop, a terminal handoff): agy still holds it, and a resume there would keep a
@@ -377,15 +382,15 @@ export class GeminiAdapter implements ProviderAdapter {
    * resumes with the run's saved list before every send): see leaveStale. One waited on may have opened the session
    * with an older list than `cfg`'s, so once it is done this resume is judged again, and moves the session if so.
    */
-  async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+  async resume(cfg: RunConfig & { nativeRef: string }, _signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
     this.leaveStale(cfg.runId, cfg.nativeRef, cfg)
     if (this.sessions.has(cfg.runId)) return
     const pending = this.resuming.get(cfg.runId)
     if (pending) {
       await pending
-      return this.resume(cfg)
+      return this.resume(cfg, _signal, beforeResume)
     }
-    const resumed = this.resumeSession(cfg).finally(() => this.resuming.delete(cfg.runId))
+    const resumed = this.resumeSession(cfg, beforeResume).finally(() => this.resuming.delete(cfg.runId))
     this.resuming.set(cfg.runId, resumed)
     return resumed
   }
@@ -428,7 +433,7 @@ export class GeminiAdapter implements ProviderAdapter {
    * Opens the run's session in the current child. One retired while this was out (another run's folder change) would
    * end with the session as it is released, so the resume is made again in the child that serves now.
    */
-  private async resumeSession(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+  private async resumeSession(cfg: RunConfig & { nativeRef: string }, beforeResume?: () => void): Promise<void> {
     for (;;) {
       const conn = await this.holdChild(kindOf(cfg))
       try {
@@ -438,6 +443,7 @@ export class GeminiAdapter implements ProviderAdapter {
           conn.guards.set(cfg.nativeRef, new ToollessGuard(TOOLLESS_MESSAGES))
         }
         const params = await this.sessionParams(cfg)
+        beforeResume?.()
         // Written before the call: agy may load the session with this list even when the answer fails or times out, so
         // a later list without one of these folders moves the session to a new child (leaveStale).
         conn.loaded.set(cfg.nativeRef, cfg.extraFolders ?? [])
@@ -508,6 +514,24 @@ export class GeminiAdapter implements ProviderAdapter {
     this.cancelTurn(session, turn)
   }
 
+  currentStopTurn(runId: string, nativeRef: string): string | undefined {
+    const session = this.sessions.get(runId)
+    if (session?.sessionId === nativeRef && !session.conn.gone && !session.conn.rpc.closed && !session.turn?.over) {
+      return session.turn?.id
+    }
+  }
+
+  async interruptCurrentTurn(runId: string, nativeRef: string, turnId: string, beforeWrite: () => void): Promise<boolean> {
+    if (this.currentStopTurn(runId, nativeRef) !== turnId) return false
+    const session = this.sessions.get(runId)!
+    const turn = session.turn!
+    this.flush(session, turn, false)
+    if (this.currentStopTurn(runId, nativeRef) !== turnId) return false
+    beforeWrite()
+    this.cancelTurn(session, turn)
+    return true
+  }
+
   /** Whether the session has no stopped turn agy is still ending, waiting a while for one that it is. */
   private async drained(session: Session | undefined): Promise<boolean> {
     return session?.draining ? settledWithin(session.draining, this.opts.drainTimeoutMs ?? DRAIN_MS) : true
@@ -524,7 +548,7 @@ export class GeminiAdapter implements ProviderAdapter {
   /** Ends a turn agy may still be running: its requests are answered cancelled, session/cancel goes out, and it drains. */
   private cancelTurn(session: Session, turn: Turn): void {
     this.endTurn(session, turn)
-    this.cancelRequests(session.runId)
+    this.cancelRequests(session.runId, turn)
     // agy resolves a cancelled prompt within milliseconds; one it never resolves stops holding the session after a while.
     const draining = settledWithin(turn.settled, DRAIN_CAP_MS).then(() => {
       if (session.draining === draining) session.draining = null
@@ -537,8 +561,19 @@ export class GeminiAdapter implements ProviderAdapter {
     }
   }
 
-  async answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void> {
+  currentRequest(runId: string, providerRequestId: string) {
+    const req = this.requests.get(`${runId}:${providerRequestId}`)
+    const session = this.sessions.get(runId)
+    if (!req || session?.turn !== req.turn || session.conn !== req.conn || req.turn.over ||
+        req.conn.gone || req.conn.rpc.closed || req.conn.permissionDeliveries.get(req.rpcId) !== req.generation) return
+    return { generation: req.generation, request: req.request }
+  }
+
+  async answer(runId: string, providerRequestId: string, answer: RequestAnswer, generation?: string): Promise<void> {
     const key = `${runId}:${providerRequestId}`
+    if (generation !== undefined && this.currentRequest(runId, providerRequestId)?.generation !== generation) {
+      throw new RequestChangedError('Gemini request changed')
+    }
     if (this.answered.has(key)) return // a repeat answer is a no-op: agy got exactly one
     const req = this.requests.get(key)
     if (!req || req.conn.gone) throw new RequestGoneError(`No open Gemini request ${providerRequestId} for run ${runId}`)
@@ -550,6 +585,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (!option && answer.decision === 'accept') throw new Error(`Gemini request ${providerRequestId} offers no allow-once option`)
     this.requests.delete(key)
     this.answered.add(key)
+    req.conn.permissionDeliveries.delete(req.rpcId)
     settle(req.conn.rpc, req.rpcId, option ? selected(option) : CANCELLED)
     this.emit(runId, { type: 'request.closed', providerRequestId })
   }
@@ -794,9 +830,9 @@ export class GeminiAdapter implements ProviderAdapter {
       if (!turn) {
         let settle!: () => void
         const settled = new Promise<void>((r) => (settle = r))
-        turn = { prompts: 0, settled, settle, over: false, text: '', thought: '', thoughtSaid: null, skipLine: false }
+        turn = { id: randomUUID(), prompts: 0, settled, settle, over: false, text: '', thought: '', thoughtSaid: null, skipLine: false }
         session.turn = turn
-        this.emit(session.runId, { type: 'turn.started' })
+        this.emit(session.runId, { type: 'turn.started', turnId: turn.id })
       } else {
         // A steer: what agy said before it stays its own message, apart from what it says after.
         this.flush(session, turn, false)
@@ -828,7 +864,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (this.promptDone(turn) || turn.over) return
     this.flush(session, turn, true)
     this.endTurn(session, turn)
-    this.closeRequests(session.runId)
+    this.closeRequests(session.runId, turn)
     this.emit(session.runId, { type: 'turn.completed' })
   }
 
@@ -846,7 +882,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (othersOut) this.cancelTurn(session, turn)
     else {
       this.endTurn(session, turn)
-      this.closeRequests(session.runId)
+      this.closeRequests(session.runId, turn)
     }
     const why = notSignedIn(err) ? NOT_SIGNED_IN : `Gemini turn failed: ${(err as Error).message}`
     this.emit(session.runId, { type: 'run.failed', message: why })
@@ -923,20 +959,24 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   /** Answers the run's open requests cancelled, as ACP requires once its turn is cancelled. */
-  private cancelRequests(runId: string): void {
+  private cancelRequests(runId: string, turn: Turn): void {
     for (const [key, req] of this.requests) {
-      if (req.runId !== runId) continue
+      if (req.runId !== runId || req.turn !== turn) continue
       this.requests.delete(key)
+      if (req.conn.permissionDeliveries.get(req.rpcId) !== req.generation) continue
+      req.conn.permissionDeliveries.delete(req.rpcId)
       this.answered.add(key)
       settle(req.conn.rpc, req.rpcId, CANCELLED)
     }
   }
 
   /** The turn ended with requests still open: agy no longer waits on them, so their cards close. */
-  private closeRequests(runId: string): void {
+  private closeRequests(runId: string, turn: Turn): void {
     for (const [key, req] of this.requests) {
-      if (req.runId !== runId) continue
+      if (req.runId !== runId || req.turn !== turn) continue
       this.requests.delete(key)
+      if (req.conn.permissionDeliveries.get(req.rpcId) !== req.generation) continue
+      req.conn.permissionDeliveries.delete(req.rpcId)
       req.conn.rpc.forget(req.rpcId)
       this.emit(runId, { type: 'request.closed', providerRequestId: key.slice(runId.length + 1) })
     }
@@ -995,6 +1035,7 @@ export class GeminiAdapter implements ProviderAdapter {
       rpc,
       ready: Promise.resolve(),
       gone: false,
+      permissionDeliveries: new Map(),
       loaded: new Map(),
       holders: 0,
       ended,
@@ -1039,6 +1080,7 @@ export class GeminiAdapter implements ProviderAdapter {
   private clearSessions(conn: Connection): void {
     conn.guards.clear()
     conn.commands.clear()
+    conn.permissionDeliveries.clear()
     for (const s of [...this.sessions.values()]) {
       if (s.conn !== conn) continue
       if (s.turn) s.turn.over = true
@@ -1118,19 +1160,37 @@ export class GeminiAdapter implements ProviderAdapter {
     const p = params as { sessionId?: unknown; options?: PermissionOption[]; toolCall?: PermissionToolCall }
     const options = Array.isArray(p.options) ? p.options : []
     const at = this.live(p.sessionId)
-    if (!at) {
+    if (!at || at.session.conn !== conn) {
       // No turn of Orbit's runs there (it was interrupted, or the session is unknown): nothing may be allowed.
       settle(rpc, id, CANCELLED)
       return
     }
     const { session, turn } = at
+    const providerRequestId = providerRequestIdFor(conn, id)
+    const key = `${session.runId}:${providerRequestId}`
+    const generation = randomUUID()
+    conn.permissionDeliveries.set(id, generation)
+    const resolve = (result: unknown) => {
+      if (conn.permissionDeliveries.get(id) !== generation) return
+      conn.permissionDeliveries.delete(id)
+      settle(rpc, id, result)
+    }
+    const open = () => {
+      if (conn.permissionDeliveries.get(id) !== generation) return
+      const request = { method, params }
+      this.answered.delete(key)
+      this.requests.set(key, { runId: session.runId, conn, rpcId: id, turn, generation, request, options })
+      this.emit(session.runId, { type: 'request.opened', providerRequestId, kind: 'approval', prompt: request })
+    }
+    // A redelivered prompt is already awaiting a decision. Replace its live details immediately.
+    if (this.requests.has(key)) return open()
     if (session.cfg.tools === 'none') {
       // A tool-less session allows nothing and asks nothing: denied in-band, never a card.
-      settle(rpc, id, denial(options))
+      resolve(denial(options))
       return
     }
     const allowOnce = this.forcePrompts ? undefined : options.find((o) => o.kind === 'allow_once')
-    const allow = (option: PermissionOption) => settle(rpc, id, selected(option))
+    const allow = (option: PermissionOption) => resolve(selected(option))
     const profile = session.cfg.permissionProfile
     if (allowOnce && profile === 'full') return allow(allowOnce)
     // Orbit's own session tools go through under auto without asking, as they do in Claude's and Codex's auto: they
@@ -1142,13 +1202,13 @@ export class GeminiAdapter implements ProviderAdapter {
         .catch(() => false)
         .then((inside) => {
           // The turn ended while the paths resolved (interrupted, or the child died): nothing may be allowed.
-          if (turn.over) settle(rpc, id, CANCELLED)
+          if (turn.over || conn.gone) resolve(CANCELLED)
           else if (inside) allow(allowOnce)
-          else this.openRequest(conn, session.runId, id, method, params, options)
+          else open()
         })
       return
     }
-    this.openRequest(conn, session.runId, id, method, params, options)
+    open()
   }
 
   /**
@@ -1196,13 +1256,6 @@ export class GeminiAdapter implements ProviderAdapter {
     this.emit(session.runId, { type: 'run.failed', message: err.message })
   }
 
-  /** Surfaces a permission request as a card for the person to answer. */
-  private openRequest(conn: Connection, runId: string, id: RequestId, method: string, params: unknown, options: PermissionOption[]): void {
-    const providerRequestId = providerRequestIdFor(conn, id)
-    // A redelivered request overwrites its own entry; request.opened is idempotent downstream.
-    this.requests.set(`${runId}:${providerRequestId}`, { runId, conn, rpcId: id, options })
-    this.emit(runId, { type: 'request.opened', providerRequestId, kind: 'approval', prompt: { method, params } })
-  }
 }
 
 const TOOLLESS_MESSAGES = {

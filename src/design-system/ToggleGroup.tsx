@@ -19,7 +19,7 @@ export type ToggleGroupProps = Omit<HTMLAttributes<HTMLDivElement>, 'children' |
   }
 
 /**
- * One choice of a few, side by side in an outlined pill: a radio group, which must be named. It switches something in
+ * One choice of a few, side by side in a segmented control: a radio group, which must be named. It switches something in
  * place and owns no panels. One tab stop; the arrow keys move the choice and wrap, Home and End go to the ends, and
  * pressing the chosen item again keeps it. The chosen item's fill glides to the next one chosen. Each item carries
  * its value as `data-value`, `data-state` (`on` or `off`) and `data-active` when chosen. Native props and the ref go to

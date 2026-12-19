@@ -82,7 +82,7 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 2: Run** `node --run test -- tests/main/store/taskGroups.test.ts tests/main/store/todos.test.ts`; expect failures on missing module/columns.
 - [ ] **Step 3: Implement** schema, columns, types and the store functions above. `Snapshot` gains `groupId`; `undoEvent`'s UPDATE writes `group_id`. A group id passed to `updateTodo` must name a live task group (refuse by name, like `checkGoal`).
 - [ ] **Step 4: Run** the two files plus `pnpm typecheck`; expect PASS (fix every compile error the new `Todo` fields cause in fixtures and tests by adding the fields, not by loosening types).
-- [ ] **Step 5: Commit** `feat(tasks): task groups, screens and sends store (TOOL-69)`.
+- [ ] **Step 5: Commit** `feat(tasks): task groups, screens and sends store`.
 
 ### Task 2: Housekeeping tasks `group_tasks` and `screen_tasks`
 
@@ -113,7 +113,7 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 2: Run** `node --run test -- tests/main/housekeeping/taskPrompts.test.ts tests/main/taskGroups/plan.test.ts`; expect FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** again plus `pnpm typecheck`; PASS.
-- [ ] **Step 5: Commit** `feat(tasks): group and screen housekeeping tasks (TOOL-69)`.
+- [ ] **Step 5: Commit** `feat(tasks): group and screen housekeeping tasks`.
 
 ### Task 3: Orchestrator: group similar, screen, send
 
@@ -148,7 +148,7 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 3: Run** `node --run test -- tests/main/taskGroups`; FAIL.
 - [ ] **Step 4: Implement.**
 - [ ] **Step 5: Run** again plus `pnpm typecheck`; PASS.
-- [ ] **Step 6: Commit** `feat(tasks): group similar, screen and send (TOOL-69)`.
+- [ ] **Step 6: Commit** `feat(tasks): group similar, screen and send`.
 
 ### Task 4: Tasks session feed: screened_out, for_tasks, inherited group
 
@@ -166,7 +166,7 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 2: Run** `node --run test -- tests/main/foryou`; FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** again; PASS (existing foryou tests unchanged except call-site arity).
-- [ ] **Step 5: Commit** `feat(tasks): feed screen verdicts and sent tasks to the Tasks session (TOOL-69)`.
+- [ ] **Step 5: Commit** `feat(tasks): feed screen verdicts and sent tasks to the Tasks session`.
 
 ### Task 5: IPC, bridge, renderer state, fixture bridge
 
@@ -197,7 +197,7 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 2: Run** `node --run test -- tests/main/ipc.test.ts tests/renderer/fixtures.todos.test.ts`; FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** again plus `pnpm typecheck`; PASS.
-- [ ] **Step 5: Commit** `feat(tasks): task group IPC and bridge (TOOL-69)`.
+- [ ] **Step 5: Commit** `feat(tasks): task group IPC and bridge`.
 
 ### Task 6: Tasks page: full width, group cards, labels, Move to, Group similar
 
@@ -218,7 +218,7 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 2: Run** `node --run test -- tests/renderer/ForYou.test.tsx`; FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** again plus `pnpm typecheck`; PASS.
-- [ ] **Step 5: Commit** `feat(tasks): full-width Tasks page with group cards (TOOL-69)`.
+- [ ] **Step 5: Commit** `feat(tasks): full-width Tasks page with group cards`.
 
 ### Task 7: Screen and send dialog
 
@@ -239,10 +239,10 @@ Each is pinned by a test in the owning task below.
 - [ ] **Step 2: Run** `node --run test -- tests/renderer/SendDialog.test.tsx`; FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** again plus `pnpm typecheck`; PASS.
-- [ ] **Step 5: Commit** `feat(tasks): screen and send dialog (TOOL-69)`.
+- [ ] **Step 5: Commit** `feat(tasks): screen and send dialog`.
 
 ### Task 8: Look at it, then the whole suite
 
 - [ ] Fixture preview (memory: renderer fixture preview via vite + fixture bridge + Playwright on installed Chrome): seed 3 groups (one sent with a live Home group), ungrouped Due/Open, mixed Auto/Manual with each verdict; screenshot the Tasks page at 1600px and 1100px wide, the send dialog, and Home focused on the group card. Compare spacing and type against Home's cards.
 - [ ] `pnpm typecheck && node --run test`; all green.
-- [ ] Commit any fixture seed changes: `test(tasks): fixture preview for task groups (TOOL-69)`.
+- [ ] Commit any fixture seed changes: `test(tasks): fixture preview for task groups`.

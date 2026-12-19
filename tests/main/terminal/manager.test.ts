@@ -222,6 +222,32 @@ describe('TerminalManager', () => {
     }
   })
 
+  it.each(['agent', 'attach'] as const)('protects %s terminals even between submitted turns', (kind) => {
+    const { host, manager } = setUp()
+    const terminal = manager.open('s', kind, spec(), SIZE)
+    expect(manager.hasRunningTerminal()).toBe(true)
+    host.say({ type: 'exit', id: terminal.id, exitCode: 0, signal: 0 })
+    expect(manager.hasRunningTerminal()).toBe(false)
+  })
+
+  it('protects a shell from automatic restart through startup and a builtin that looks idle, until exit', () => {
+    const { host, manager } = setUp()
+    const shell = manager.open('s', 'shell', spec(), SIZE)
+    expect(manager.hasRunningTerminal()).toBe(true)
+    host.say({ type: 'spawned', id: shell.id, pid: 101 })
+    host.say({ type: 'activity', id: shell.id, foreground: 'zsh', children: true })
+    expect(manager.hasRunningTerminal()).toBe(true)
+    // A shell running read and a shell at its prompt have the same foreground and child count.
+    host.say({ type: 'activity', id: shell.id, foreground: 'zsh', children: false })
+    expect(manager.busyCount()).toBe(0)
+    expect(manager.hasRunningTerminal()).toBe(true)
+    const other = manager.open('other', 'shell', spec(), SIZE)
+    host.say({ type: 'exit', id: shell.id, exitCode: 0, signal: 0 })
+    expect(manager.hasRunningTerminal()).toBe(true)
+    host.say({ type: 'exit', id: other.id, exitCode: 0, signal: 0 })
+    expect(manager.hasRunningTerminal()).toBe(false)
+  })
+
   it('ends no terminal as idle when what they run cannot be read now', async () => {
     vi.useFakeTimers()
     try {

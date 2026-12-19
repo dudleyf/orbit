@@ -5,7 +5,6 @@ import { folderName, SCRATCH_LABEL } from '../board/folders'
 import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
 import type { MenuItem } from '../MenuList'
-import shared from '../shared.module.css'
 import styles from './SessionComposer.module.css'
 
 export const CHOOSE_FOLDER = 'Choose folder…'
@@ -60,8 +59,6 @@ export function FolderPicker({
         ref={triggerRef}
         hierarchy="ghost"
         size="sm"
-        // A folder's name reads exactly as on disk.
-        className={shared.verbatimControl}
         icon={<FolderOpen />}
         label={shown}
         truncate

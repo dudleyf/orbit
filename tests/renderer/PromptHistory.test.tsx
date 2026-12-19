@@ -30,7 +30,7 @@ const settings: OrbitBridge['settings'] = { get: vi.fn(async () => null), set: v
 const start = (onStart = vi.fn(async () => {})): ComposerMode => ({
   kind: 'start',
   onStart,
-  folders: vi.fn(async () => ['/Users/me/work/vale']),
+  folders: vi.fn(async () => ['/Users/me/work/harbor']),
   chooseFolder: vi.fn(async () => null),
   settings,
 })
@@ -117,7 +117,7 @@ describe('prompt history', () => {
   it('the board composer recalls what was sent from any composer, kept across a restart', async () => {
     const onStart = vi.fn(async () => {})
     const { unmount } = render(<SessionComposer mode={start(onStart)} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('  Draft the launch post  ')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() => expect(box()).toHaveValue(''))
@@ -130,7 +130,7 @@ describe('prompt history', () => {
 
   it('a send that fails is not remembered', async () => {
     render(<SessionComposer mode={start(vi.fn(async () => Promise.reject(new Error('No folder'))))} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     type('Will not go')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await screen.findByRole('alert')
@@ -169,7 +169,7 @@ describe('prompt history', () => {
 
     // A box that starts sessions: the board's prompt, never the one told to Tasks.
     render(<SessionComposer mode={start()} />)
-    await screen.findByRole('button', { name: 'Folder: vale' })
+    await screen.findByRole('button', { name: 'Folder: harbor' })
     expect(press('ArrowUp')).toBe(true)
     expect(box()).toHaveValue('From the board')
     expect(press('ArrowUp')).toBe(false)

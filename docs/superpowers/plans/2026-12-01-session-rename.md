@@ -6,7 +6,7 @@
 
 **Architecture:** One `session_titles` row per renamed or app-titled session, keyed by `(provider, native_ref)`, is the name Orbit shows ahead of every older rule. Orbit-side renames write the row and push: Codex through the shared app-server's `thread/name/set`; Claude desktop by posting one inbox message into the session's live process asking it to call the desktop's own `mcp__ccd_session_mgmt__set_session_title`, which Orbit's PermissionRequest server answers `allow` automatically for that exact request. App-side renames are read from the Claude desktop metadata files (already watched and read every scan) and from Codex's append-only `~/.codex/session_index.jsonl`.
 
-**Tech Stack:** TypeScript, Electron 45, node:sqlite, React with `@section/design-system`, vitest.
+**Tech Stack:** TypeScript, Electron 45, node:sqlite, React with `@example/design-system`, vitest.
 
 ## Decisions (Chad, 2026-12-01)
 

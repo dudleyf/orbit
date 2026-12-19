@@ -107,9 +107,9 @@ goes through each agent's own tool, under your plan. The website lists
 [every connection Orbit makes and every file it changes](https://jinkxed.github.io/orbit/#privacy). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 
-### Orbit Mobile preview
+### Orbit for iPhone
 
-A development-signed [iPhone companion](tests/main/mobile/README.md) can browse eligible Claude, Codex and Gemini cards, reply and start Auto sessions from a project or Scratch. You can also limit access to a single Claude session. Choose **Orbit Mobile** from Orbit’s Mac menu bar icon. Pairing is optional. The Mac uses [Tailcat](https://github.com/tailscale/tailcat) for encrypted connections, including its public relay when a direct connection is unavailable. You can revoke the phone in the same menu.
+A development-signed [iPhone companion](tests/main/mobile/README.md) can browse eligible Claude, Codex and Gemini cards, reply and start Auto sessions from a project or Scratch. You can also limit access to a single Claude session. Choose **Orbit for iPhone** from Orbit’s Mac menu bar icon. Pairing is optional. The Mac uses [Tailcat](https://github.com/tailscale/tailcat) for encrypted connections, including its public relay when a direct connection is unavailable. You can revoke the phone in the same menu.
 
 ## Build from source
 

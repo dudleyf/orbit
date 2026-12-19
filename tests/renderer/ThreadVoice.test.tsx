@@ -21,7 +21,7 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     title: 'Tidy the release script',
     sync: null,
     renamable: true,
-    folder: '~/work/vale',
+    folder: '~/work/harbor',
     extraFolders: [],
     status: { text: 'Finished', tone: 'tertiary' },
     working,
@@ -71,7 +71,7 @@ describe('voice in the thread view', () => {
     } as unknown as OrbitBridge
     render(
       <VoiceDepsProvider value={env.deps}>
-        <ThreadView bridge={bridge} sessionRef={REF} onBack={() => {}} onShow={() => {}} />
+        <ThreadView bridge={bridge} sessionRef={REF} onShow={() => {}} />
       </VoiceDepsProvider>,
     )
     const mic = await screen.findByRole('button', { name: /^(Start voice|End voice)$/ })
@@ -136,11 +136,11 @@ function moving(
         parent,
         provider: 'claude',
         model: 'claude-opus-5-5',
-        folder: '/Users/me/work/vale',
+        folder: '/Users/me/work/harbor',
         forkBlocked: { claude: null, codex: null },
         live: false,
       })),
-      folders: vi.fn(async () => ['/Users/me/work/vale']),
+      folders: vi.fn(async () => ['/Users/me/work/harbor']),
       chooseFolder: vi.fn(async () => null),
       // A new child session started from the card is the run r5.
       start: vi.fn(async () => run({ id: 'r5', provider: 'claude' })),
@@ -167,11 +167,11 @@ function moving(
     if (!ref) return <p>Board</p>
     return (
       <VoiceProvider bridge={bridge} session={ref} startedBy={intent} onStartedBy={() => setIntent(null)}>
+        <button onClick={() => show(null)}>Home</button>
         <ThreadView
           key={sessionKey(ref)}
           bridge={bridge}
           sessionRef={ref}
-          onBack={() => show(null)}
           onShow={(next) => show(next)}
           onStarted={(next, _title, voice) => show(next, voice ?? null)}
           parent={ref}

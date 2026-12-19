@@ -1,4 +1,4 @@
-# Agent handoffs (TOOL-376)
+# Agent handoffs
 
 Orbit sessions can run Claude, Codex and Antigravity loops without the user starting each turn: one prompt has Claude
 write a proposal, Codex build it, Claude review, Codex revise. Four additions to the `orbit` MCP server make that work.

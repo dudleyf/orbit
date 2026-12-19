@@ -8,29 +8,50 @@ import SwiftUI
         let preview: CGImage?
     }
 
+    // Match the Mac's JavaScript trim() when checking whether a task has text.
+    private static let taskWhitespace = CharacterSet(
+        charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
+    ).union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
+
+    private let isTask: Bool
     var text: String
     private(set) var items: [Item]
     private(set) var loading = false
+    var isDictating = false
     var problem: String?
 
-    init(text: String = "", items: [Item] = []) {
+    init(text: String = "", items: [Item] = [], isTask: Bool = false) {
+        self.isTask = isTask
         self.text = text
         self.items = items
     }
 
     var hasContent: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !items.isEmpty
+        let whitespace = isTask ? Self.taskWhitespace : .whitespacesAndNewlines
+        return !text.trimmingCharacters(in: whitespace).isEmpty || (!isTask && !items.isEmpty)
     }
 
     var textWarning: String? {
+        if text.utf16.count > 1000 {
+            return isTask ? "Shorten your task to 1,000 characters." : "Shorten your message to 1,000 characters."
+        }
+        if isTask {
+            // Keep the same ASCII control-character filter as task capture on the Mac.
+            let invalid = text.utf8.contains { byte in
+                switch byte {
+                case 0x00...0x08, 0x0B...0x0C, 0x0E...0x1F, 0x7F: true
+                default: false
+                }
+            }
+            return invalid ? "Remove unsupported characters from your task." : nil
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.utf16.count > 1000 { return "Shorten your message to 1,000 characters." }
         if trimmed.hasPrefix("/") || trimmed.hasPrefix("!") { return "Use your Mac for commands starting with / or !." }
         if text.contains("\0") { return "Remove unsupported characters from your message." }
         return nil
     }
 
-    var canSend: Bool { hasContent && !loading && textWarning == nil }
+    var canSend: Bool { hasContent && !loading && !isDictating && textWarning == nil }
     var images: [MobileAttachment]? { items.isEmpty ? nil : items.map(\.file) }
 
     func remove(_ id: UUID) {
@@ -188,6 +209,7 @@ private func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
 }
 
 struct MessageComposer: View {
+    @Environment(\.orbitTheme) private var theme
     private enum Picker { case photos, files }
 
     let draft: MobileDraft
@@ -200,6 +222,11 @@ struct MessageComposer: View {
     let send: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var height
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @Environment(\.mobilePlayback) private var playback
+    @State private var dictation = MobileDictation(source: OnDeviceSpeech())
     @State private var showingOptions = false
     @State private var nextPicker: Picker?
     @State private var pickingFiles = false
@@ -207,7 +234,7 @@ struct MessageComposer: View {
     @State private var photos: [PhotosPickerItem] = []
 
     private var canAdd: Bool {
-        !locked && !draft.loading && draft.items.count < MobileAttachment.countLimit
+        !locked && !draft.isDictating && !draft.loading && draft.items.count < MobileAttachment.countLimit
     }
 
     private var canSend: Bool {
@@ -217,13 +244,15 @@ struct MessageComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !draft.items.isEmpty { previews }
+            dictationStatus
             HStack(alignment: .bottom, spacing: 2) {
                 if supportsAttachments {
                     Button {
+                        playback?.stop()
                         editing.wrappedValue = false
                         showingOptions = true
                     } label: {
-                        circle("plus", foreground: canAdd ? .primary : .secondary, background: surface)
+                        circle("plus", foreground: canAdd ? theme.primary : theme.secondary, background: theme.surface)
                     }
                     .accessibilityLabel("Add attachment")
                     .disabled(!canAdd)
@@ -232,38 +261,63 @@ struct MessageComposer: View {
                           text: Binding(get: { draft.text }, set: { draft.text = $0 }), axis: .vertical)
                     .lineLimit(1...(type.isAccessibilitySize || height == .compact ? 2 : 4))
                     .textFieldStyle(.plain)
+                    .foregroundStyle(theme.primary)
                     .focused(editing)
                     .disabled(locked)
                     .padding(.leading, supportsAttachments ? 0 : 10)
                     .padding(.vertical, 10)
                     .frame(minHeight: 44)
                     .accessibilityLabel("Message")
+                microphone
                 Button {
+                    guard canSend else { return }
+                    dictation.cancel()
                     editing.wrappedValue = false
                     send()
                 } label: {
-                    circle("arrow.up", foreground: canSend ? canvas : .secondary, background: canSend ? accent : surface)
+                    circle("arrow.up", foreground: canSend ? theme.canvas : theme.secondary, background: canSend ? theme.accent : theme.surface)
                 }
                 .accessibilityLabel(sendLabel)
                 .disabled(!canSend)
             }
             .padding(3)
-            .background(surface, in: RoundedRectangle(cornerRadius: 24))
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
             .overlay {
                 RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(editing.wrappedValue ? accent.opacity(0.55) : .white.opacity(0.18))
+                    .strokeBorder(editing.wrappedValue ? theme.accent.opacity(0.55) : theme.border)
                     .allowsHitTesting(false)
             }
             if draft.loading { ProgressView("Reading attachments…").font(.footnote) }
             if let problem = draft.problem {
-                Text(verbatim: problem).font(.footnote).foregroundStyle(.orange)
+                Text(verbatim: problem).font(.footnote).foregroundStyle(theme.warning)
             }
             if let warning = !supportsAttachments && !draft.items.isEmpty
                 ? "Update Orbit on your Mac to send attachments." : draft.textWarning {
-                Text(verbatim: warning).font(.footnote).foregroundStyle(.orange)
+                Text(verbatim: warning).font(.footnote).foregroundStyle(theme.warning)
             }
         }
         .buttonStyle(.plain)
+        .onDisappear { dictation.cancel() }
+        .onChange(of: ObjectIdentifier(draft)) { _, _ in dictation.cancel() }
+        // Sheets can cover this view without unmounting it or deactivating the scene.
+        .onChange(of: locked || !isEnabled) { _, blocked in
+            if blocked { dictation.cancel() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Permission alerts may make the scene inactive while access is being requested.
+            if phase == .background { dictation.cancel() }
+            else if phase == .inactive { dictation.interrupt() }
+        }
+        .onChange(of: dictation.phase) { _, phase in
+            switch phase {
+            case .recording: AccessibilityNotification.Announcement("Recording").post()
+            case .review: AccessibilityNotification.Announcement("Dictation ready to use").post()
+            default: break
+            }
+        }
+        .onChange(of: dictation.notice) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(notice.message).post() }
+        }
         .sheet(isPresented: $showingOptions, onDismiss: openPicker) { options }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
@@ -279,6 +333,100 @@ struct MessageComposer: View {
             photos = []
             Task { await draft.add(selection.map(AttachmentSource.photo)) }
         }
+    }
+
+    private var microphone: some View {
+        let recording = dictation.phase == .recording
+        let enabled = !locked && scenePhase == .active && (recording || !draft.isDictating)
+        let foreground = enabled ? theme.primary : theme.secondary
+        return Button {
+            guard enabled, isEnabled else { return }
+            playback?.stop()
+            if recording {
+                dictation.stop(for: draft)
+            } else {
+                editing.wrappedValue = false
+                dictation.start(for: draft)
+            }
+        } label: {
+            circle(recording ? "stop.fill" : "mic", foreground: recording ? .white : foreground,
+                   background: recording ? .red : theme.surface)
+        }
+        .accessibilityLabel(recording ? "Stop recording" : "Dictate message")
+        .accessibilityIdentifier(recording ? "composer.voice.stop" : "composer.voice.mic")
+        .disabled(!enabled)
+    }
+
+    @ViewBuilder private var dictationStatus: some View {
+        if dictation.phase != .idle {
+            VStack(alignment: .leading, spacing: 2) {
+                Group {
+                    switch dictation.phase {
+                    case .recording:
+                        Label("Recording", systemImage: "record.circle.fill").foregroundStyle(.red)
+                    case .requesting: ProgressView("Requesting access…")
+                    case .finishing: ProgressView("Transcribing on iPhone…")
+                    case .review: Text("Dictated text").fontWeight(.semibold)
+                    case .idle: EmptyView()
+                    }
+                }
+                .accessibilityIdentifier("composer.voice.status")
+                if dictation.phase == .review {
+                    ScrollView {
+                        Text(verbatim: dictation.transcript)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("composer.voice.transcript")
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 100)
+                }
+                let actions = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    : AnyLayout(HStackLayout(spacing: 18))
+                actions {
+                    if dictation.phase == .review {
+                        Button {
+                            guard !locked, scenePhase == .active else { return }
+                            dictation.useText(in: draft)
+                        } label: {
+                            voiceAction("Use text", color: theme.accent)
+                        }
+                        .accessibilityIdentifier("composer.voice.use")
+                        .disabled(locked || scenePhase != .active)
+                    }
+                    Button { dictation.cancel() } label: {
+                        voiceAction("Cancel dictation", color: theme.secondary)
+                    }
+                    .accessibilityIdentifier("composer.voice.cancel")
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+        } else if let notice = dictation.notice {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: notice.message)
+                    .foregroundStyle(notice == .ready ? theme.secondary : theme.warning)
+                    .accessibilityIdentifier("composer.voice.notice")
+                if notice.opensSettings {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    } label: {
+                        voiceAction("Open Settings", color: theme.accent)
+                    }
+                    .accessibilityIdentifier("composer.voice.settings")
+                }
+            }
+            .font(.footnote)
+            .padding(.horizontal, 10)
+        }
+    }
+
+    private func voiceAction(_ title: LocalizedStringKey, color: Color) -> some View {
+        Text(title).fontWeight(.semibold).foregroundStyle(color)
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 
     private func circle(_ symbol: String, foreground: Color, background: Color) -> some View {
@@ -311,7 +459,9 @@ struct MessageComposer: View {
                         .accessibilityLabel("Remove \(item.file.name)")
                         .disabled(locked)
                     }
-                    .padding(.leading, 6).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(theme.primary)
+                    .padding(.leading, 6).background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border).allowsHitTesting(false) }
                 }
             }
         }
@@ -322,19 +472,25 @@ struct MessageComposer: View {
         NavigationStack {
             List {
                 Button("Photos", systemImage: "photo.on.rectangle") { choose(.photos) }
+                    .listRowBackground(theme.surface)
                 Button("Files", systemImage: "folder") { choose(.files) }
+                    .listRowBackground(theme.surface)
                 PasteButton(supportedContentTypes: [.image, .fileURL]) { items in
                     let sources = items.map(AttachmentSource.pasted)
                     showingOptions = false
                     Task { await draft.add(sources) }
-                }
+                }.listRowBackground(theme.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(theme.canvas)
             .buttonStyle(.automatic)
             .disabled(!supportsAttachments || !canAdd)
             .navigationTitle("Add attachment")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { showingOptions = false } }
         }
+        .tint(theme.accent)
+        .preferredColorScheme(theme.scheme)
         .presentationDetents([.medium, .large])
     }
 

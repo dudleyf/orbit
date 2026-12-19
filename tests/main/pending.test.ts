@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { openDb } from '../../src/main/store/db'
-import { getPending, getRun } from '../../src/main/store/runs'
+import { getPending, getRun, listEventsForRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { RequestGoneError } from '../../src/main/providers/types'
 import { msg } from './helpers'
@@ -66,6 +66,27 @@ describe('pending requests', () => {
     claude.emit(run.id, opened)
     expect(pendingOf(run.id)).toEqual([first])
     expect(createdAt(first!.id)).toBe(at)
+  })
+
+  it('expires persisted connector cards on a new attachment without touching unrelated pending requests', async () => {
+    const run = await sup.startRun('codex', msg('Update a sample ticket'), { folder: root })
+    const connector = { kind: 'approval', prompt: { connector: { tool: 'Update ticket' } } } as const
+    codex.emit(run.id, { type: 'request.opened', providerRequestId: 'old-connector', ...connector })
+    codex.emit(run.id, { type: 'request.opened', providerRequestId: 'old-shift-fallback', kind: 'question',
+      prompt: { method: 'item/tool/requestUserInput', params: { questions: [{ id: 'mcp_tool_call_approval_old' }] } } })
+    codex.emit(run.id, { type: 'request.opened', providerRequestId: 'ordinary-question', kind: 'question',
+      prompt: { method: 'item/tool/requestUserInput', params: { questions: [{ id: 'ordinary' }] } } })
+    const [old, fallback, ordinary] = pendingOf(run.id)
+    const eventsBefore = listEventsForRun(db, run.id)
+    codex.emit(run.id, { type: 'request.connectorReset' })
+    expect(listEventsForRun(db, run.id)).toEqual(eventsBefore)
+    codex.emit(run.id, { type: 'request.opened', providerRequestId: 'fresh-connector', ...connector })
+    expect(pendingOf(run.id).map(({ state }) => state)).toEqual(['expired', 'expired', 'open', 'open'])
+    expect(getPending(db, ordinary!.id)?.state).toBe('open')
+    for (const stale of [old!, fallback!]) {
+      expect(await sup.answer(stale.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'expired' })
+    }
+    expect(codex.callsOf('answer')).toEqual([])
   })
 
   it('a request the provider asks again after its answer or expiry opens again, as new, and sends nothing', async () => {

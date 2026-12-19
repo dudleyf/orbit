@@ -424,7 +424,7 @@ describe('the forwarder script with the server', () => {
 })
 
 describe('the forwarder\'s notify mode', () => {
-  const NOTIFY = { session_id: 'fa241ef6-2160', transcript_path: '/Users/p/.claude/projects/-x/fa241ef6-2160.jsonl', hook_event_name: 'Notification', notification_type: 'permission_prompt' }
+  const NOTIFY = { session_id: '00000003-2160', transcript_path: '/Users/p/.claude/projects/-x/00000003-2160.jsonl', hook_event_name: 'Notification', notification_type: 'permission_prompt' }
   const signals = () => join(root, 'signals', 'claude')
 
   it('tells a running Orbit at once and leaves no marker', async () => {
@@ -434,7 +434,7 @@ describe('the forwarder\'s notify mode', () => {
     expect(code).toBe(0)
     expect(stdout).toBe('')
     await called(onNotify)
-    expect(onNotify).toHaveBeenCalledWith({ sessionId: 'fa241ef6-2160', transcriptPath: NOTIFY.transcript_path })
+    expect(onNotify).toHaveBeenCalledWith({ sessionId: '00000003-2160', transcriptPath: NOTIFY.transcript_path })
     expect(existsSync(signals())).toBe(false)
   })
 
@@ -444,9 +444,9 @@ describe('the forwarder\'s notify mode', () => {
     expect(code).toBe(0)
     expect(stdout).toBe('')
     expect(ms).toBeLessThan(3000)
-    expect(readdirSync(signals())).toEqual(['fa241ef6-2160.json'])
-    const marker = JSON.parse(readFileSync(join(signals(), 'fa241ef6-2160.json'), 'utf8')) as { at: number }
-    expect(marker).toEqual({ session_id: 'fa241ef6-2160', transcript_path: NOTIFY.transcript_path, at: expect.any(Number) })
+    expect(readdirSync(signals())).toEqual(['00000003-2160.json'])
+    const marker = JSON.parse(readFileSync(join(signals(), '00000003-2160.json'), 'utf8')) as { at: number }
+    expect(marker).toEqual({ session_id: '00000003-2160', transcript_path: NOTIFY.transcript_path, at: expect.any(Number) })
     expect(marker.at).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
     expect(marker.at).toBeLessThanOrEqual(Date.now())
   })

@@ -1,6 +1,6 @@
 /**
  * Live: each real CLI, run through Orbit's adapter with the session tools on, calls `start_side_session` when asked,
- * through the real relay and socket (TOOL-46). The tools here only record the call and answer as Orbit would, so no
+ * through the real relay and socket. The tools here only record the call and answer as Orbit would, so no
  * second session starts. Fresh temp folders, the temp data root (tests/live/setup.ts), the cheapest models.
  *
  * Only an approval of Orbit's own tool is allowed; any other request is declined and fails the test.
@@ -257,7 +257,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
   })
 
   // agy never shows its model a server's instructions, so the adapter appends them to the session's system prompt
-  // (TOOL-307). Both sentences asked for are said only there, in no tool's description.
+  //. Both sentences asked for are said only there, in no tool's description.
   it('antigravity reads Orbit\'s instructions, on a new session and on one resumed with the tools', { timeout: 480_000 }, async () => {
     const ask =
       'Do not call any tool. From your instructions about Orbit, quote word for word (1) the sentence that says how to ' +

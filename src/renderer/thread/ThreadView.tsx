@@ -1,7 +1,9 @@
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
-import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import { contextualReplyText } from '../../shared/contextualReply'
+import { housekeepingSetting } from '../../shared/housekeeping'
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
 import { runAgent } from '../composer/RunSettings'
@@ -26,6 +28,7 @@ import { Previews } from './Previews'
 import { StatusLines } from '../state/signals'
 import { draftFor, updateDraft, moveDraft, type Drafts } from '../composer/drafts'
 import { threadPrompts } from '../composer/promptHistory'
+import { ManagedScheduleCard } from '../composer/ManagedScheduleCard'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
 import { opensStarted, PROVIDER_LABEL } from '../composer/send'
@@ -47,8 +50,9 @@ import { RunBlock, ShellBlock } from './ShellBlock'
 import { FileChips, ImageRow, SentAttachments, type ImageUrl } from './SentAttachments'
 import { FolderAccessNotice } from './FolderAccessNotice'
 import { attachmentsTitle, type Attachment, type StoredAttachment } from '../../shared/attachments'
-import { TaskList } from './TaskList'
+import { TaskList, type JobOpener } from './TaskList'
 import { historyPages, PAGE_SIZE, type HistoryPage } from './historyPages'
+import composerStyles from '../composer/SessionComposer.module.css'
 import styles from './ThreadView.module.css'
 import { ToolIcon } from './ToolIcon'
 import { filePath, toolsSummary, toolView } from './toolViews'
@@ -66,25 +70,23 @@ import { isTextField } from '../textField'
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
 const BOTTOM_SLACK = 48
-const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
+export const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
 
 export interface ThreadViewProps {
   bridge: OrbitBridge
   visit?: Visit
   sessionRef: SessionRef
-  /** Back to the board, or to the page that opened it. */
-  onBack(): void
-  /** Where Back goes, as its button names it: Home (the board) unless another page opened this thread. */
-  backTo?: string
+  onOpenJob?: JobOpener | undefined
   /** Shows another session: the run a reply continues in (an outside session Orbit now drives). */
   onShow(ref: SessionRef): void
   /** The top session of the board card this one sits on, which New Child Session starts under; null (no button) when on none. */
   parent?: SessionRef | null
+  parentTitle?: string | null
   /**
    * A session New Child Session started, with its prompt as its title until the board lists it; shows it like onShow.
    * `voice` when it was started by voice and voice carries on there.
    */
-  onStarted?(ref: SessionRef, title: string, voice?: VoiceStart): void
+  onStarted?(ref: SessionRef, title: string, voice: VoiceStart | undefined, top: string): void
   /**
    * The board card this session sits on, pinned (or unpinned) and marked done (or reopened) from here as from its pin and
    * check; null (no buttons) when on none.
@@ -140,7 +142,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home', onShow, parent = null, onStarted, card = null, opened = false, drafts, sideCosts, wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
@@ -167,6 +169,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     const read = threadReader(bridge.sessions, sessionRef)
     let asOpened = opened
     let driven = false
+    let hintsInvalidatedAt = 0
     let reading: Map<string, ShellChange> | null = null
     const refresh = async () => {
       refreshRevision.current++
@@ -189,7 +192,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
           const latest = during.get(next.shellsKey)
           setSnapshot((prev) => {
             const shells = keepShells(prev?.data.shells ?? [], latest ? applyShells(next.shells, latest) : next.shells)
-            return { data: { ...next, shells }, revision }
+            return { data: { ...next, shells, ...(revision < hintsInvalidatedAt ? { contextualReply: undefined } : {}) }, revision }
           })
           setLoadError(null)
         } catch (err) {
@@ -223,9 +226,16 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
         return setSnapshot((s) => s && e.key === s.data.shellsKey
           ? { ...s, data: { ...s.data, shells: applyShells(s.data.shells, e) } } : s)
       }
+      // Retire the hint immediately while a record or setting change is being read.
+      if ((e.kind === 'settings' && housekeepingSetting(e.key)) || (e.kind === 'thread' && e.key === key) ||
+        (e.kind === 'sessions' && sessionRef.type === 'run' && e.runIds?.includes(sessionRef.id))) {
+        hintsInvalidatedAt = refreshRevision.current + 1
+        setSnapshot((s) => s?.data.contextualReply ? { ...s, data: { ...s.data, contextualReply: undefined } } : s)
+        return void refresh()
+      }
       // Outside refs can be filed. Observed runs can become replyable as their quiet period passes without a write.
       if (e.kind === 'sessions' && e.runIds && driven && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
-      if ((e.kind === 'thread' && e.key === key) || e.kind === 'sessions' || (e.kind === 'outside' && sessionRef.type === 'outside')) void refresh()
+      if (e.kind === 'sessions' || (e.kind === 'outside' && sessionRef.type === 'outside')) void refresh()
     })
     void refresh()
     void bridge.sessions.watch(sessionRef).catch(() => {})
@@ -290,9 +300,10 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const pendingRef = useRef<HTMLElement>(null)
   // Null until the first read places the view.
   const holdFirst = useRef<boolean | null>(null)
-  const followRequested = useRef(false)
   // Where the hold last put the view: a scroll that lands anywhere else is Chad's (a wheel, keys, find, VoiceOver).
   const heldAt = useRef<number | null>(null)
+  const followedAt = useRef<{ top: number; height: number } | null>(null)
+  const replyPosition = useRef<{ top: number } | null>(null)
   const place = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
@@ -303,13 +314,16 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
       first.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
       heldAt.current = el.scrollTop
       atBottom.current = nearEnd(el)
-    } else if (atBottom.current) el.scrollTop = el.scrollHeight
+    } else if (holdFirst.current === false && atBottom.current) {
+      el.toggleAttribute('data-follow-end', true)
+      const height = el.scrollHeight
+      el.scrollTop = height
+      followedAt.current = { top: el.scrollTop, height }
+    }
   }, [])
   useLayoutEffect(() => {
-    // The observer follows ordinary size changes. Only opening, holding an approval and sending need a placement
-    // even when nothing resized. Avoid forcing layout on every streamed snapshot.
-    if (!data || (holdFirst.current === false && !followRequested.current)) return
-    followRequested.current = false
+    // The observer follows ordinary size changes. Opening and holding an approval need a placement even without one.
+    if (!data || holdFirst.current === false) return
     if (holdFirst.current === null && visit?.scroll !== undefined && scrollRef.current) {
       holdFirst.current = false
       atBottom.current = false
@@ -318,6 +332,22 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     holdFirst.current ??= pendingRef.current !== null
     place()
   }, [data, place, visit])
+  const shellCount = data?.shells.length ?? 0
+  const previousShellCount = useRef(0)
+  useLayoutEffect(() => {
+    const removed = shellCount < previousShellCount.current
+    previousShellCount.current = shellCount
+    const el = scrollRef.current
+    const end = followedAt.current
+    if (!removed || !el || !end) return
+    // Carried commands can disappear before the provider transcript shows the reply. Remember the shorter end
+    // before another commit grows it, when even a scroll event from the clamp can look like a move into history.
+    const height = el.scrollHeight
+    const top = el.scrollTop
+    if (height < end.height && top < end.top && Math.abs(top - Math.max(0, height - el.clientHeight)) <= 1) {
+      followedAt.current = { top, height }
+    }
+  }, [shellCount])
   // Save the offset with the layout it belongs to. Prepending at scrollTop zero resizes the
   // content without a scroll event. An approval placed by the app is not a reader position.
   const savePosition = useCallback(() => {
@@ -341,18 +371,36 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
     return () => observer.disconnect()
   }, [place, savePosition, history.fillViewport])
   // What Chad sends shows at the end: the view follows it there, leaving the approvals it opened on.
-  const followEnd = () => {
-    followRequested.current = true
+  const followEnd = useCallback(() => {
     holdFirst.current = false
     atBottom.current = true
-  }
+    place()
+    savePosition()
+  }, [place, savePosition])
   useEffect(noteSeen, [last?.id, lastSize, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const trackScroll = (el: HTMLDivElement) => {
+    const top = el.scrollTop
+    const end = followedAt.current
+    // Scroll events may report an earlier placement after output has grown. A taller viewport can also have
+    // clamped that placement against the old content before the new output arrived.
+    const clamped = end ? Math.min(end.top, Math.max(0, end.height - el.clientHeight)) : top
+    if (!end || (top !== end.top && Math.abs(top - clamped) > 1)) {
+      atBottom.current = nearEnd(el)
+      const placedApproval = holdFirst.current && Math.abs(top - (heldAt.current ?? top)) <= 1
+      if (!placedApproval) {
+        if (holdFirst.current) holdFirst.current = false
+        if (replyPosition.current && Math.abs(top - replyPosition.current.top) > 1) replyPosition.current = null
+      }
+      const following = atBottom.current && holdFirst.current === false
+      followedAt.current = following ? { top, height: el.scrollHeight } : null
+      el.toggleAttribute('data-follow-end', following || replyPosition.current !== null)
+    }
+  }
+
   const onScroll = () => {
-    const el = scrollRef.current
-    if (!el) return
-    atBottom.current = nearEnd(el)
-    if (holdFirst.current && Math.abs(el.scrollTop - (heldAt.current ?? el.scrollTop)) > 1) holdFirst.current = false
+    if (!scrollRef.current) return
+    trackScroll(scrollRef.current)
     savePosition()
     noteSeen()
   }
@@ -384,7 +432,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const liveStep = useMemo(() => data?.step && unshownStep(data.step, data.thread?.items ?? []), [data?.step, data?.thread]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
-  const [child, setChild] = useState<ChildDefaults | null>(null)
+  const [child, setChild] = useState<{ defaults: ChildDefaults; title: string | null } | null>(null)
   const newSession = useAction()
   // The session's terminal panel, open across leaving the session and coming back; offered once its folder is known.
   const [, redraw] = useReducer((n: number) => n + 1, 0)
@@ -408,7 +456,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   // Relative paths in the thread (images, file links) are where the session works now: a worktree it moved into.
   const pathsFolder = data?.workFolder ?? data?.folder ?? null
   // Starts as Fresh; `/clear` in the composer opens it too.
-  const openChild = (top: SessionRef) => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(top)))
+  const openChild = (top: SessionRef) => void newSession.run(async () => setChild({ defaults: await bridge.sessions.childDefaults(top), title: parentTitle }))
   // The card's pin and done check share one action, so its error is always the latest of the two.
   const cardAction = useAction()
   const setCardDone = card?.onSetDone
@@ -431,7 +479,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
       else await bridge.sessions.shell(sessionRef, command)
       followEnd()
     },
-    [bridge, key], // eslint-disable-line react-hooks/exhaustive-deps
+    [bridge, key, followEnd], // eslint-disable-line react-hooks/exhaustive-deps
   )
   const agent = runAgent(data?.run, bridge.runs, useModels().shown)
 
@@ -439,27 +487,53 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {
-    const next = liveCodex
-      ? await bridge.sessions.reply(sessionRef, text, images, command, true)
-      : await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
-    followEnd()
-    // Main broadcasts `sessions` once the reply is sent, which re-reads this thread.
-    if (sessionKey(next) !== key) moveTo(next)
+    const start = { top: scrollRef.current?.scrollTop ?? 0 }
+    replyPosition.current = start
+    // An image loading above the reader must not turn browser anchoring into a scroll that cancels this send.
+    scrollRef.current?.toggleAttribute('data-follow-end', true)
+    try {
+      const next = liveCodex
+        ? await bridge.sessions.reply(sessionRef, text, images, command, true)
+        : await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
+      // The reply can already be rendered or arrive on a later read. Place at acceptance, unless the reader moved.
+      if (replyPosition.current === start && scrollRef.current) {
+        trackScroll(scrollRef.current)
+        if (replyPosition.current === start) followEnd()
+      }
+      if (sessionKey(next) !== key) moveTo(next)
+    } finally {
+      if (replyPosition.current === start) {
+        replyPosition.current = null
+        scrollRef.current?.toggleAttribute('data-follow-end', followedAt.current !== null)
+      }
+    }
   }
+  const hint = data?.contextualReply
+  const hintText = hint?.id === answer?.id && answer ? contextualReplyText(hint?.text) : null
+  const contextualReply = data && answer && hintText && sessionKey(data.ref) === key &&
+    finished && data.reply.mode === 'continue' && !data.reply.unconfirmedLiveReply && !data.thread?.ask &&
+    !data.delivery && !data.approvals.length && !open.length && !data.queued.length && !data.held.length && !shared
+    ? { id: answer.id, text: hintText }
+    : null
   const composerProps: SessionComposerProps | null = !data
     ? null
     : child
       ? {
           mode: {
             kind: 'start',
-            child: { defaults: child, onCancel: () => setChild(null) },
+            child: {
+              defaults: child.defaults,
+              // A parent that aged off the board still supplies this draft's fork context.
+              originalParent: parent && sessionKey(parent) === sessionKey(child.defaults.parent) ? null : child.title,
+              onCancel: () => setChild(null),
+            },
             onStart: async (input, voice) => {
               const open = await opensStarted(bridge.settings, voice)
               const run = await bridge.sessions.start(input)
-              // Run in background: back to replying here; the new session joins the card's tabs once the board lists it.
+              // Run in background: back to replying here; the new session joins the card's panel once the board lists it.
               if (!open) return setChild(null)
               const ref: SessionRef = { type: 'run', id: run.id }
-              if (onStarted) onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice)
+              if (onStarted) onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice, child.defaults.parent.id)
               else onShow(ref)
             },
             folders: bridge.sessions.folders,
@@ -479,15 +553,12 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
             onReply: reply,
             // Only where shell commands run beside the session (`data.shell`): elsewhere no `!cmd`.
             ...(data.shell ? { onShell: runShell, warmShell: () => void bridge.sessions.warmShell().catch(() => {}) } : {}),
-            // An Orbit run on a catalog model can change effort (and speed, on a model with fast mode) mid-session; a
-            // change applies from the next turn.
+            // Model, effort and speed changes apply from the next turn. Delegation stays with Orbit-started runs.
             ...(agent ? { agent } : {}),
-            ...(agent && data.run && (shift?.link?.role === 'worker' || !parent || sessionKey(parent) === key) ? { delegationRunId: data.run.id } : {}),
+            ...(agent && data.run?.origin === 'orbit' && (shift?.link?.role === 'worker' || !parent || sessionKey(parent) === key) ? { delegationRunId: data.run.id } : {}),
             session: sessionRef,
             answer,
-            suggestFollowUp: finished && data.reply.mode === 'continue' && !data.thread?.ask && !data.delivery &&
-              !data.approvals.length && !open.length && !data.queued.length && !data.held.length &&
-              !shared,
+            contextualReply,
             // Replies still queued or held count too: the one just sent is the first Up recalls.
             prompts: () =>
               threadPrompts(data.thread?.items ?? [], [...data.queued.map((q) => shellsOf(q.id, q.text).text), ...data.held.map((h) => h.text)]),
@@ -506,6 +577,8 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
                   },
                 }
               : {}),
+            canDraftSchedule: !!bridge.portable?.managed && data.run?.origin === 'orbit' &&
+              !!data.run.nativeRef && isCliProvider(data.run.provider),
             ...(parent ? { onClear: () => openChild(parent) } : {}),
             ...(shiftTarget && data.run ? { shift: { ...shiftTarget, folder: data.run.folder, sourceRunId: data.run.id } } : {}),
           },
@@ -562,9 +635,6 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
       <div className={styles.bar}>
         <div className={styles.measure}>
           <div className={styles.topRow}>
-            <Button hierarchy="ghost" size="xs" startIcon={<ArrowLeft />} onClick={onBack}>
-              {backTo}
-            </Button>
             {parent && (
               <HoverTooltip content="New child session" focusable={false}>
                 <Button
@@ -800,7 +870,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
         </div>
       </div>
       {composerProps && (
-        <div className={styles.dock}>
+        <div className={composerStyles.dock}>
           <div className={styles.measure}>
             {data && (data.approvals.length > 0 || nextStep) && (
               // What the session waits on where it runs, answered from here, right above the composer: its tool approvals,
@@ -826,7 +896,7 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
                 )}
               </section>
             )}
-            {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
+            {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} onOpenJob={onOpenJob} />}
             {data?.codexTerminal === 'waiting' && terminalReady && !child && !terminalOpen && !data.approvals.length && (
               <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
                 Answer in Codex
@@ -839,6 +909,10 @@ export function ThreadView({ bridge, visit, sessionRef, onBack, backTo = 'Home',
                 </Button>
                 <Text variant="body-sm" tone="tertiary">Both windows share one prompt. Finish typing in one before switching.</Text>
               </HStack>
+            )}
+            {!child && data?.run?.origin === 'orbit' && bridge.portable?.managed && (
+              <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={bridge.portable.managed}
+                onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
             )}
             {(!shared || !terminalReady || child || draft?.text || !!draft?.files.length) && (
               <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
@@ -1067,7 +1141,7 @@ const MessagePage = memo(function MessagePage({
 })
 
 /** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
-const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
+export const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} folder={folder} />
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {

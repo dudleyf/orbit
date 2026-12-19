@@ -37,6 +37,13 @@ describe('parseMarkdown', () => {
     ])
   })
 
+  it('reads the first fence info token and leaves a fence with backticks in its info as prose', () => {
+    expect(parseMarkdown('~~~~  js extra\nexample()\n~~~~\n\n~~~js `literal`')).toEqual([
+      { t: 'code', lang: 'js', v: 'example()' },
+      { t: 'p', c: [{ t: 'text', v: '~~~js ' }, { t: 'code', v: 'literal' }] },
+    ])
+  })
+
   it('reads bullet and numbered lists, nested lists, and items that run over lines', () => {
     const blocks = parseMarkdown('Steps:\n1. first\n2. second\n   - nested a\n   - nested b\n3. third\n\n- one\n  more\n- two')
     expect(blocks[0]).toEqual({ t: 'p', c: [{ t: 'text', v: 'Steps:' }] })
@@ -59,6 +66,13 @@ describe('parseMarkdown', () => {
     const [list] = parseMarkdown('3. a\n\n4. b')
     expect(list).toMatchObject({ t: 'list', ordered: true, start: 3 })
     expect((list as { items: unknown[] }).items).toHaveLength(2)
+  })
+
+  it('allows Unicode whitespace in the list separator and leaves a line separator inside item text as prose', () => {
+    expect(parseMarkdown('- \u2028first\n\n- x\u2028y')).toEqual([
+      { t: 'list', ordered: false, start: 1, items: [[{ t: 'p', c: [{ t: 'text', v: 'first' }] }]] },
+      { t: 'p', c: [{ t: 'text', v: '- x\u2028y' }] },
+    ])
   })
 
   it('reads block quotes and tables with alignment', () => {
@@ -131,7 +145,7 @@ describe('parseInline', () => {
   })
 
   it('links a bare or bracketed file: URL like a web one, bold around it or not', () => {
-    const url = 'file:///Users/chad/orbit/scratch-icon/concepts.html'
+    const url = 'file:///Users/example/orbit/scratch-icon/concepts.html'
     const link = { t: 'link', href: url, c: [{ t: 'text', v: url }] }
     expect(parseInline(`Open ${url}.`)).toEqual([{ t: 'text', v: 'Open ' }, link, { t: 'text', v: '.' }])
     expect(parseInline(`**${url}**`)).toEqual([{ t: 'strong', c: [link] }])
@@ -143,7 +157,7 @@ describe('parseInline', () => {
   })
 
   it("links a session's orbit:// link bare, bracketed or in code, and leaves other orbit:// text alone", () => {
-    const url = 'orbit://session/claude/861b72b9-647e-4c1d-9902-2dae233feda9'
+    const url = 'orbit://session/claude/00000002-0000-4000-8000-000000000001'
     const link = { t: 'link', href: url, c: [{ t: 'text', v: url }] }
     expect(parseInline(`It's running now: ${url}. It will:`)).toEqual([{ t: 'text', v: "It's running now: " }, link, { t: 'text', v: '. It will:' }])
     expect(parseInline(`<${url}>`)).toEqual([link])
@@ -209,7 +223,7 @@ describe('parseInline', () => {
 
 describe('isOpenableHref', () => {
   it('opens web and file links, a relative one only with a folder, and leaves other schemes and anchors as text', () => {
-    for (const href of ['https://ex.com', 'http://ex.com/a', 'http://localhost:3000', 'https://h:8443', '/Users/chad/a.md', '~/a.md', 'file:///a.md', 'file:///a.ts:12', 'file:///a.ts#L12', 'file://localhost/a.md']) {
+    for (const href of ['https://ex.com', 'http://ex.com/a', 'http://localhost:3000', 'https://h:8443', '/Users/example/a.md', '~/a.md', 'file:///a.md', 'file:///a.ts:12', 'file:///a.ts#L12', 'file://localhost/a.md']) {
       expect(isOpenableHref(href, false), href).toBe(true)
     }
     // A file on another host is one main cannot open, so it shows as text, bare or as a Markdown link.
@@ -223,7 +237,7 @@ describe('isOpenableHref', () => {
     expect(isOpenableHref('README.md:12', false)).toBe(false)
     expect(isOpenableHref('README.md:12-20', true)).toBe(true)
     expect(isOpenableHref('a.ts:L12', true)).toBe(true)
-    for (const href of ['orbit://session/claude/861b72b9-647e', 'orbit://session/gemini/abc_1']) expect(isOpenableHref(href, false), href).toBe(true)
+    for (const href of ['orbit://session/claude/00000002-0000', 'orbit://session/gemini/abc_1']) expect(isOpenableHref(href, false), href).toBe(true)
     // An orbit:// link to anything but a session Orbit can name is text.
     for (const href of ['orbit://settings', 'orbit://session/cursor/abc', 'orbit://session/claude/a/b', 'orbit://session/claude/abc?x=1', 'orbit://session/claude/a%20b']) {
       expect(isOpenableHref(href, true), href).toBe(false)

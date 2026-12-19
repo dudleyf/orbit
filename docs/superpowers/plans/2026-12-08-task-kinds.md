@@ -57,7 +57,7 @@
 - [ ] **Step 2: Run** `node --run test -- tests/main/store/todos.test.ts tests/main/store/taskGroups.test.ts` and see them fail.
 - [ ] **Step 3: Implement.** Columns: `kind TEXT NOT NULL DEFAULT 'yours' CHECK (kind IN ('yours','agent','check'))`, `kind_at INTEGER`, `todo_events.why TEXT`, `for_you_session.prompt_version INTEGER`; `CREATE INDEX IF NOT EXISTS idx_todos_kind ON todos(kind, state)` after the addMissingColumns calls. `Snapshot` gains `kind` and `kindAt` so undo restores them. `kind_at` is set at create time too.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`; both pass.
-- [ ] **Step 5: Commit** `TOOL-368: kind, kind_at and close reasons in the todos store`.
+- [ ] **Step 5: Commit** `feat: kind, kind_at and close reasons in the todos store`.
 
 ### Task 2: The Tasks session labels every add
 
@@ -73,7 +73,7 @@
 - [ ] **Step 2: Run** them and see them fail.
 - [ ] **Step 3: Implement.** The system prompt defines the kinds in role-neutral words: `yours` needs the person (a promise to someone, a decision, a call, a deliverable they own); `agent` is work an agent could do later in a session; `check` only confirms a change (try, look at, verify). It says to merge and close within a kind, and that `openEntries` now carry `kind`. The output contract's add line becomes `{ "op": "add", "text": "...", "kind": "yours|agent|check", "due": ..., "from": ... }` and the edit line gains `"kind"`.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`; pass.
-- [ ] **Step 5: Commit** `TOOL-368: the Tasks session labels each task's kind`.
+- [ ] **Step 5: Commit** `feat: the Tasks session labels each task's kind`.
 
 ### Task 3: Relabel open tasks once, and group within a kind
 
@@ -90,7 +90,7 @@
 - [ ] **Step 2: Run** and see them fail.
 - [ ] **Step 3: Implement.** Chunks of 40 tasks (`{id, text, source title}` each); the prompt carries the same kind definitions as Task 2 (import one shared definition string from `prompt.ts` so the two never drift). Apply all chunks, then write the setting. A failed chunk stops the pass (`'failed'`); applied chunks stay. `app.ts` calls it once, after the housekeeper is ready, and logs the outcome.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`; pass.
-- [ ] **Step 5: Commit** `TOOL-368: relabel open tasks once; Group similar within a kind`.
+- [ ] **Step 5: Commit** `feat: relabel open tasks once; Group similar within a kind`.
 
 ### Task 4: The Tasks page by kind
 
@@ -106,7 +106,7 @@
 - [ ] **Step 2: Run** and see them fail.
 - [ ] **Step 3: Implement** with the existing section, group card and row components; collapsed state uses the same pattern as Done this week. Then check the page in the renderer fixture preview (memory: vite + fixture bridge + Playwright on installed Chrome) with a fixture holding all three kinds, and screenshot it.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`; pass.
-- [ ] **Step 5: Commit** `TOOL-368: Tasks page shows Yours, a collapsed Agent backlog and Checks`.
+- [ ] **Step 5: Commit** `feat: Tasks page shows Yours, a collapsed Agent backlog and Checks`.
 
 ### Task 5: Checks on board cards, closed by done and by age
 
@@ -123,7 +123,7 @@
 - [ ] **Step 2: Run** and see them fail.
 - [ ] **Step 3: Implement**, modeled on `TicketChip`'s face, hover and menu. Check a card with checks in the fixture preview and screenshot it.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`; pass.
-- [ ] **Step 5: Commit** `TOOL-368: checks on their session's card; closed when it is done or stale`.
+- [ ] **Step 5: Commit** `feat: checks on their session's card; closed when it is done or stale`.
 
 ### Task 6: The dot hears about new agent work
 
@@ -139,7 +139,7 @@
 - [ ] **Step 2: Run** and see them fail.
 - [ ] **Step 3: Implement** with keys `agent:<todoId>`, checked on the existing `todos` change event.
 - [ ] **Step 4: Run** the tests and `pnpm typecheck`; pass.
-- [ ] **Step 5: Commit** `TOOL-368: the dot gets new agent work in its batched notes`.
+- [ ] **Step 5: Commit** `feat: the dot gets new agent work in its batched notes`.
 
 ## Execution order
 

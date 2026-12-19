@@ -1,7 +1,7 @@
 import { onUnlessOff } from './onOff'
 
 /**
- * The ChatGPT dot (experimental, TOOL-311): OpenAI's always-on personal agent, one long-lived conversation reached
+ * The ChatGPT dot (experimental): OpenAI's always-on personal agent, one long-lived conversation reached
  * through ChatGPT's own messaging with the Codex sign-in. Spec: docs/superpowers/specs/2026-12-07-dot-bridge-design.md.
  */
 

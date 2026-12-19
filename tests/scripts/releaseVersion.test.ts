@@ -126,7 +126,7 @@ describe('the release tick workflow', () => {
     expect(TICK.indexOf('if [[ "$CAN_RELEASE" != "true" ]]')).toBeLessThan(TICK.indexOf('node scripts/release-version.mjs tick && exit 0'))
   })
 
-  it('runs on every push to main, not on the schedule alone, which GitHub never fired here (TOOL-308)', () => {
+  it('runs on every push to main, not on the schedule alone, which GitHub never fired here', () => {
     const on = /\non:(\n[\s\S]*?)\n\n/.exec(TICK)?.[1] ?? ''
     expect(on).toMatch(/\n  push:\n    branches: \[main\]\n/)
     expect(on).toMatch(/\n  schedule:\n    - cron: /)

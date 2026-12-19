@@ -274,6 +274,7 @@ try {
 
 async function interactions(page, pins, errors) {
   for (let i = 0; i <= switches; i++) {
+    await page.getByRole('button', { name: 'Pins', exact: true }).click()
     await page.locator('[role=tab][data-pin="' + pins[i % 2] + '"]').click()
     await page.waitForFunction((n) => window.stats.recent.length === n, i + 1)
   }
@@ -389,6 +390,7 @@ async function interactions(page, pins, errors) {
 async function switchComposer(page, pin) {
   const box = page.locator('textarea[aria-label="Message"]')
   const previous = await box.elementHandle()
+  await page.getByRole('button', { name: 'Pins', exact: true }).click()
   await page.locator('[role=tab][data-pin="' + pin + '"]').click()
   await previous.waitForElementState('hidden')
   await previous.dispose()

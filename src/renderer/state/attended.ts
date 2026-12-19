@@ -18,3 +18,14 @@ export function useAttended(): boolean {
   }, [])
   return attended
 }
+
+/** Visible windows keep their sessions current even while another app has focus. */
+export function useDocumentVisible(): boolean {
+  const [visible, setVisible] = useState(document.visibilityState === 'visible')
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
+  return visible
+}

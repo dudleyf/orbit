@@ -20,7 +20,7 @@ Before quit and after relaunch were byte-identical:
 ```
 {"goals":[{"title":"Orbit second","icon":"target","color":"fg-data-blue","tabPosition":0,"tabOpen":true},
           {"title":"Orbit smoke","icon":"rocket","color":"fg-data-emerald","tabPosition":1,"tabOpen":true}],
- "layout":"left","selected":"75f986ad-5ca7-4a68-a4b6-76cb88d017a0" (Orbit smoke),
+ "layout":"left","selected":"00000002-0000-4000-8000-000000000146" (Orbit smoke),
  "tabsOnScreen":["Board","Orbit second","Orbit smoke"],"selectedTabOnScreen":"Orbit smoke","railVisible":true}
 ```
 
@@ -47,7 +47,7 @@ Started from the composer on Opus 5.5: "Write notes.md with three bullet ideas f
 
 "New run", picked GPT-6.2 Sol, sent "Read notes.md and add a fourth bullet".
 
-- Run settled `idle`, model `gpt-6.2-sol`, thread `01a21400-fd79-7d12-81d4-7e9277ebef26`, folder identical to the Claude run's (`.../projects/orbit-smoke`).
+- Run settled `idle`, model `gpt-6.2-sol`, thread `00000002-0000-7000-8000-00000000012d`, folder identical to the Claude run's (`.../projects/orbit-smoke`).
 - `notes.md` now has 4 bullet lines.
 - `thread/list` on the bundled codex app-server with `cwd` = the goal folder returned exactly that thread id.
 
@@ -63,7 +63,7 @@ Claude, file write ("Create a file named approved.txt containing the single word
 
 - Goal moved to Needs you. The card showed `Write` and the full path `.../projects/orbit-smoke/approved.txt`.
 - Double-clicked Allow. One pending row, state `answered`.
-- Claude stdin log: exactly one `control_response` for request `f1f2be6f-...`: `{"subtype":"success","response":{"behavior":"allow","updatedInput":{"file_path":".../approved.txt","content":"yes"}}}`.
+- Claude stdin log: exactly one `control_response` for request `<request-id>`: `{"subtype":"success","response":{"behavior":"allow","updatedInput":{"file_path":".../approved.txt","content":"yes"}}}`.
 - Run settled `idle`; `approved.txt` contains `yes`.
 - Orbit event log: `message, run.started, turn.started, tool.started, request.opened, request.closed, message, turn.completed`.
 

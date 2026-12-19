@@ -12,7 +12,7 @@ import { listArchivedCodexIds, listCodexSessions } from '../../../../src/main/ou
 import { CODEX_MAX_PAGES, CODEX_PAGE_SIZE } from '../../../../src/main/providers/codex/pages'
 
 const SESSIONS = {
-  recent: 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a',
+  recent: '00000003-0000-4000-8000-000000000001',
   old: '9da0e855-db8b-48ff-a7d6-39c369dd683f',
   titled: '87c8e328-dc8f-4148-91cb-6b722fce4cac',
   noPrompt: 'f9d9d3ee-f808-4d7c-bed5-b8f94eb099dd',

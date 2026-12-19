@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { isRecord, isUuid } from '../shared/guards'
 import { MAX_DEFINITION_BYTES, parsePortableDefinition, type AgentDraft, type Revision } from '../shared/portableAgents'
 import { privateDirRefusal, writePrivateJson } from './fsAtomic'
 import { isMissing } from './fsErrors'
+
+const ARCHIVED = 'archived-'
 
 /** Files are private to the user. Never follow a link supplied in a draft or by a local replacement. */
 function directory(path: string, create = false) {
@@ -44,7 +46,11 @@ export class PortableAgents {
       typeof raw.updatedAt !== 'string'
     )
       throw new Error('Invalid local revision.')
-    return { id, revision: raw.revision, updatedAt: raw.updatedAt, definition: parsePortableDefinition(raw.definition) }
+    return {
+      id, revision: raw.revision, updatedAt: raw.updatedAt, definition: parsePortableDefinition(raw.definition),
+      ...(raw.imported === true && { imported: true }),
+      ...(isUuid(raw.sourceRunId) && { sourceRunId: raw.sourceRunId }),
+    }
   }
 
   list() {
@@ -68,19 +74,28 @@ export class PortableAgents {
     return { drafts, problems }
   }
 
-  private current(previous: Revision) {
-    const draft = this.read(previous.id)
-    if (draft.revision !== previous.revision) throw new Error('This agent changed. Reopen it before saving or removing it.')
+  get(id: string): AgentDraft {
+    return this.read(id)
+  }
+
+  current(previous: Revision) {
+    const draft = this.get(previous.id)
+    if (draft.revision !== previous.revision) throw new Error('This agent changed. Reopen it before continuing.')
     return draft
   }
 
-  save(raw: unknown, previous?: Revision): AgentDraft {
+  save(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string): AgentDraft {
     const definition = parsePortableDefinition(raw)
     const prior = previous === undefined ? null : this.current(previous)
     const id = prior?.id ?? randomUUID()
     const dir = this.folder(id, !prior)
     if (prior) writePrivateJson(join(dir, prior.revision + '.json'), prior)
-    const draft = { id, definition, revision: (prior?.revision ?? 0) + 1, updatedAt: new Date().toISOString() }
+    const source = prior?.sourceRunId ?? sourceRunId
+    const draft: AgentDraft = {
+      id, definition, revision: (prior?.revision ?? 0) + 1, updatedAt: new Date().toISOString(),
+      ...(source && { sourceRunId: source }),
+      ...((prior?.imported || imported) && { imported: true }),
+    }
     writePrivateJson(join(dir, 'definition.json'), draft)
     return draft
   }
@@ -98,16 +113,24 @@ export class PortableAgents {
     ]
   }
 
-  remove(previous: Revision) {
+  archivedIds() {
+    const entries = readdirSync(directory(this.root), { withFileTypes: true })
+    const names = new Set(entries.map((entry) => entry.name))
+    const ids = new Set<string>()
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(ARCHIVED)) continue
+      const id = entry.name.slice(ARCHIVED.length)
+      if (isUuid(id) && !names.has(id)) ids.add(id)
+    }
+    return ids
+  }
+
+  archive(previous: Revision) {
     this.current(previous)
-    const dir = this.folder(previous.id)
-    const names = readdirSync(dir).filter((n) => n !== 'definition.json')
-    if (
-      names.some((n) => !/^[1-9]\d*\.json$/.test(n) || Number(n.slice(0, -5)) > previous.revision || !lstatSync(join(dir, n)).isFile())
-    )
-      throw new Error('Unexpected files in this agent folder. Nothing was deleted.')
-    for (const name of names) unlinkSync(join(dir, name))
-    unlinkSync(join(dir, 'definition.json'))
-    rmdirSync(dir)
+    // Discovery only opens UUID directories. Keep all revisions together on the same volume.
+    const folder = this.folder(previous.id)
+    const archived = join(this.root, ARCHIVED + previous.id)
+    renameSync(folder, archived)
+    return () => renameSync(archived, folder)
   }
 }

@@ -1,10 +1,12 @@
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isMissing } from '../../fsErrors'
 import { textLine } from '../../../shared/text'
 import { claudeToolCall, sessionStep } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
 import { readLinesFrom, readTailLines, type RecordLine } from '../../outside/thread/tail'
+import { mapLimited } from '../../skills/common'
 import type { JobStart } from './background'
 import { blocks, NEWLINE, type Entry } from './history'
 
@@ -36,14 +38,59 @@ const nameMisses = new Map<string, number>()
 /** Shells' names from their launching calls, by transcript and call id; null when the call was not found. */
 const launches = new Map<string, string | null>()
 
-const remember = <T>(cache: Map<string, T>, key: string, value: T): void => {
+export const remember = <K, V>(cache: Map<K, V>, key: K, value: V, max = CACHE_MAX): void => {
   cache.delete(key)
   cache.set(key, value)
-  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!)
+  if (cache.size > max) cache.delete(cache.keys().next().value!)
 }
 
 /** The folder a session keeps its subagents' records in: `<transcript without .jsonl>/subagents`. */
-export const subagentsDir = (transcriptPath: string): string => join(transcriptPath.replace(/\.jsonl$/, ''), 'subagents')
+const sessionRecordDir = (transcriptPath: string): string => transcriptPath.replace(/\.jsonl$/, '')
+export const subagentsDir = (transcriptPath: string): string => join(sessionRecordDir(transcriptPath), 'subagents')
+
+export const SUBAGENT_ID_PART_RE = /^(?!\.\.?$)[\w.:-]+$/
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory()
+  } catch (err) {
+    if (isMissing(err)) return false
+    throw err
+  }
+}
+
+/** A session-owned directory. Check each component below the transcript's parent so links are never followed here. */
+export async function subagentDirectory(transcriptPath: string, run?: string): Promise<string | null> {
+  const root = subagentsDir(transcriptPath)
+  if (!(await isDirectory(sessionRecordDir(transcriptPath))) || !(await isDirectory(root))) return null
+  if (run === undefined) return root
+  if (!SUBAGENT_ID_PART_RE.test(run)) return null
+  const workflows = join(root, 'workflows')
+  const folder = join(workflows, run)
+  return (await isDirectory(workflows)) && (await isDirectory(folder)) ? folder : null
+}
+
+/** A session's subagent transcripts, direct first, then by workflow run, each folder's in name order. */
+export async function subagentRecords(transcriptPath: string): Promise<string[]> {
+  const root = await subagentDirectory(transcriptPath)
+  if (!root) return []
+  const entries = async (folder: string) => {
+    try {
+      return await readdir(folder, { withFileTypes: true })
+    } catch (err) {
+      if (isMissing(err)) return []
+      throw err
+    }
+  }
+  const agents = async (folder: string): Promise<string[]> =>
+    (await entries(folder)).filter((e) => e.isFile() && AGENT_RECORD_RE.test(e.name)).map((e) => join(folder, e.name)).sort()
+
+  const workflows = join(root, 'workflows')
+  const runs = (await isDirectory(workflows))
+    ? (await entries(workflows)).filter((e) => e.isDirectory() && SUBAGENT_ID_PART_RE.test(e.name)).map((e) => e.name).sort()
+    : []
+  return [...(await agents(root)), ...(await mapLimited(runs, 16, (run) => agents(join(workflows, run)))).flat()]
+}
 
 /**
  * Read only: the running jobs a transcript's scan found (./background), named where they can be and, for an agent,
@@ -158,7 +205,7 @@ async function lineHolding(path: string, needle: Buffer): Promise<string | null>
  * later reads read only the whole lines written since, keeping the step before when they hold none. Null when it has
  * no transcript (not written yet, or unreadable); one with no step yet has both null.
  */
-async function latestStep(path: string): Promise<BackgroundJob['activity']> {
+export async function latestStep(path: string): Promise<BackgroundJob['activity']> {
   let size: number
   let mtimeMs: number
   try {

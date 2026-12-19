@@ -84,13 +84,13 @@ describe('Board tracks outside sessions', () => {
   /** A turn that began this many seconds before NOW, as a step's start. */
   const begun = (secsAgo: number) => new Date(NOW - secsAgo * 1000).toISOString()
   const session = (over: Partial<OutsideRow> & Pick<OutsideRow, 'id'>): OutsideRow =>
-    outsideRow({ folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), ...over })
+    outsideRow({ folder: '~/work/harbor', lastActivityAt: at(2), recordActivityAt: at(2), ...over })
   const outside = [
-    session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress' }),
+    session({ id: 'w', title: 'Harbor development', lastTurn: 'in_progress' }),
     session({ id: 'q', firstMessage: 'Quiet ask', lastTurn: 'in_progress', recordActivityAt: at(45) }),
     // Silent as long, but its Claude process runs: a long command, still working.
     session({ id: 'lc', firstMessage: 'Long command', lastTurn: 'in_progress', recordActivityAt: at(45), processRunning: true }),
-    session({ id: 'r', provider: 'codex', firstMessage: 'Finished ask', folder: '~/Documents/research/legal' }),
+    session({ id: 'r', provider: 'codex', firstMessage: 'Finished ask', folder: '~/work/contracts' }),
     session({ id: 'o', firstMessage: 'Old ask', lastActivityAt: at(60 * 30), recordActivityAt: at(60 * 30) }),
     session({ id: 'x', firstMessage: 'Ancient ask', lastActivityAt: at(60 * 24 * 31), recordActivityAt: at(60 * 24 * 31) }),
     session({ id: 's', firstMessage: 'Seen ask', seenAt: at(1) }),
@@ -134,14 +134,14 @@ describe('Board tracks outside sessions', () => {
     const codex = render(<BoardOf outside={[session({ id: 'cx', provider: 'codex', title: 'Codex work' })]} now={NOW} />)
     const openAiMark = codex.container.querySelector('[data-host="codex"] path')!.getAttribute('d')
     cleanup()
-    const kora = (over: Partial<OutsideRow> = {}) =>
-      session({ id: 'room', provider: 'dot', title: 'Kora', folder: null, opensIn: null, lastActivityAt: at(60 * 24 * 40), recordActivityAt: at(60 * 24 * 40), ...over })
+    const mira = (over: Partial<OutsideRow> = {}) =>
+      session({ id: 'room', provider: 'dot', title: 'Mira', folder: null, opensIn: null, lastActivityAt: at(60 * 24 * 40), recordActivityAt: at(60 * 24 * 40), ...over })
     const onRenameRow = vi.fn(async () => {})
     const layout = { ...EMPTY_LAYOUT, pinned: [outside[5]!.cardKey, outside[3]!.cardKey] }
-    const { col } = setup({ outside: [...outside, kora()], layout, onRenameRow })
+    const { col } = setup({ outside: [...outside, mira()], layout, onRenameRow })
     const cards = col('Recent · Idle').getAllByRole('listitem').filter((li) => li.parentElement?.getAttribute('aria-label') !== 'Side sessions')
     // Forty days quiet and Pinned cards beside it, it is still on the board, first in Recent.
-    expect(cards[0]).toHaveAccessibleName('Kora')
+    expect(cards[0]).toHaveAccessibleName('Mira')
     const card = cards[0]!
     expect(card.className).toMatch(/assistant/)
     expect(card).not.toHaveAttribute('draggable', 'true')
@@ -149,33 +149,33 @@ describe('Board tracks outside sessions', () => {
     // "New" sits at the right, just before the host mark, outside the title's button.
     const tag = within(card).getByText('New').closest<HTMLElement>('[data-color]')!
     expect(tag.nextElementSibling).toBe(card.querySelector('[data-host="dot"]'))
-    expect(within(card).getByRole('button', { name: 'Open Kora' })).not.toContainElement(tag)
-    expect(within(card).queryByRole('button', { name: /^(Pin|Unpin) Kora/ })).not.toBeInTheDocument()
-    expect(within(card).queryByRole('button', { name: 'Mark Kora done' })).not.toBeInTheDocument()
-    expect(within(card).getByRole('button', { name: 'Rename Kora' })).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Open Mira' })).not.toContainElement(tag)
+    expect(within(card).queryByRole('button', { name: /^(Pin|Unpin) Mira/ })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Mark Mira done' })).not.toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Rename Mira' })).toBeInTheDocument()
     cleanup()
     // Its answers seen, no New; working, it leaves Recent for Working.
-    const seen = setup({ outside: [...outside, kora({ seenAt: at(0) })] })
-    expect(within(seen.col('Recent · Idle').getByRole('listitem', { name: 'Kora' })).queryByText('New')).not.toBeInTheDocument()
+    const seen = setup({ outside: [...outside, mira({ seenAt: at(0) })] })
+    expect(within(seen.col('Recent · Idle').getByRole('listitem', { name: 'Mira' })).queryByText('New')).not.toBeInTheDocument()
     cleanup()
-    const working = setup({ outside: [...outside, kora({ lastTurn: 'in_progress', processRunning: true, lastActivityAt: at(1), recordActivityAt: at(1) })] })
-    expect(working.col('Working').getAllByRole('listitem')[0]).toHaveAccessibleName('Kora')
-    expect(working.col('Recent · Idle').queryByRole('listitem', { name: 'Kora' })).not.toBeInTheDocument()
+    const working = setup({ outside: [...outside, mira({ lastTurn: 'in_progress', processRunning: true, lastActivityAt: at(1), recordActivityAt: at(1) })] })
+    expect(working.col('Working').getAllByRole('listitem')[0]).toHaveAccessibleName('Mira')
+    expect(working.col('Recent · Idle').queryByRole('listitem', { name: 'Mira' })).not.toBeInTheDocument()
   })
 
   it('places each session in its live column with where and when, no filing needed', () => {
     const { col } = setup()
-    const vale = col('Working').getByRole('listitem', { name: 'Vale development' })
+    const harbor = col('Working').getByRole('listitem', { name: 'Harbor development' })
     // The provider is a glyph, named for screen readers; the line reads folder and age.
-    expect(within(vale).getByText('Claude')).toBeInTheDocument()
-    expect(vale).toHaveTextContent('vale · 2m ago')
+    expect(within(harbor).getByText('Claude')).toBeInTheDocument()
+    expect(harbor).toHaveTextContent('harbor · 2m ago')
     // Working is never quiet: a turn gone silent with no process known to run it stopped, and shows its age in Recent.
     expect(col('Recent · Idle').getByRole('listitem', { name: 'Quiet ask' })).toHaveTextContent('45m ago')
     expect(screen.queryByText(/last seen working/i)).not.toBeInTheDocument()
     expect(col('Working').getByRole('listitem', { name: 'Long command' })).toBeInTheDocument()
     const finished = col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })
     expect(within(finished).getByText('Codex')).toBeInTheDocument()
-    expect(finished).toHaveTextContent('legal · 2m ago')
+    expect(finished).toHaveTextContent('contracts · 2m ago')
     expect(col('Previous work').getByRole('listitem', { name: 'Old ask' })).toBeInTheDocument()
     // Quiet past 30 days: off the board.
     expect(screen.queryByRole('listitem', { name: 'Ancient ask' })).not.toBeInTheDocument()
@@ -185,12 +185,12 @@ describe('Board tracks outside sessions', () => {
 
   it('each session shows where it is hosted at the right of its title bar, with a one-line title', () => {
     const { col } = setup()
-    const vale = col('Working').getByRole('listitem', { name: 'Vale development' })
+    const harbor = col('Working').getByRole('listitem', { name: 'Harbor development' })
     const codex = col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })
     // Hovering the mark names the host right away.
-    fireEvent.mouseEnter(vale.querySelector('[data-host]')!)
+    fireEvent.mouseEnter(harbor.querySelector('[data-host]')!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Hosted by Anthropic')
-    fireEvent.mouseLeave(vale.querySelector('[data-host]')!)
+    fireEvent.mouseLeave(harbor.querySelector('[data-host]')!)
     fireEvent.mouseEnter(codex.querySelector('[data-host]')!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Hosted by OpenAI')
     // The full title is the one-line title's tooltip.
@@ -253,24 +253,24 @@ describe('Board tracks outside sessions', () => {
     expect(hostTip('Free ask')).toBe('Hosted by Anthropic')
 
     // A card with no cost read says only where it is hosted.
-    const vale = col('Working').getByRole('listitem', { name: 'Vale development' })
-    fireEvent.mouseEnter(vale.querySelector('[data-host]')!)
+    const harbor = col('Working').getByRole('listitem', { name: 'Harbor development' })
+    fireEvent.mouseEnter(harbor.querySelector('[data-host]')!)
     expect(screen.getByRole('tooltip')).toHaveTextContent(/^Hosted by Anthropic$/)
-    expect(within(vale).queryByText(/API prices/)).toBeNull()
+    expect(within(harbor).queryByText(/API prices/)).toBeNull()
   })
 
   it('a card with extra folders shows +N after the folder name, every folder in the hover title', () => {
-    const { col } = setup({ outside: [...outside, session({ id: 'x', firstMessage: 'Many folders', extraFolders: ['~/work/orbit', '~/work/section'] })] })
+    const { col } = setup({ outside: [...outside, session({ id: 'x', firstMessage: 'Many folders', extraFolders: ['~/work/orbit', '~/work/cypress'] })] })
     const card = col('Recent · Idle').getByRole('listitem', { name: 'Many folders' })
-    const label = within(card).getByText('vale +2')
-    expect(label).toHaveAttribute('title', '~/work/vale\n~/work/orbit\n~/work/section')
+    const label = within(card).getByText('harbor +2')
+    expect(label).toHaveAttribute('title', '~/work/harbor\n~/work/orbit\n~/work/cypress')
     // A card without extras keeps the plain name.
-    expect(within(col('Working').getByRole('listitem', { name: 'Vale development' })).getByText('vale')).toHaveAttribute('title', '~/work/vale')
+    expect(within(col('Working').getByRole('listitem', { name: 'Harbor development' })).getByText('harbor')).toHaveAttribute('title', '~/work/harbor')
   })
 
   it('a session started in a worktree shows a branch mark left of its host mark, naming the worktree and its folder', () => {
     const { col } = setup({
-      outside: [...outside, session({ id: 't', firstMessage: 'Tree ask', worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' } })],
+      outside: [...outside, session({ id: 't', firstMessage: 'Tree ask', worktree: { name: 'fix-login', path: '~/work/harbor/.claude/worktrees/fix-login' } })],
     })
     const tree = col('Recent · Idle').getByRole('listitem', { name: 'Tree ask' })
     const mark = tree.querySelector('[data-worktree]')!
@@ -280,9 +280,9 @@ describe('Board tracks outside sessions', () => {
     fireEvent.mouseEnter(mark)
     const tip = within(screen.getByRole('tooltip'))
     expect(tip.getByText('Worktree fix-login')).toBeInTheDocument()
-    expect(tip.getByText('~/work/vale/.claude/worktrees/fix-login')).toBeInTheDocument()
+    expect(tip.getByText('~/work/harbor/.claude/worktrees/fix-login')).toBeInTheDocument()
     // A session outside a worktree has no mark.
-    expect(col('Working').getByRole('listitem', { name: 'Vale development' }).querySelector('[data-worktree]')).toBeNull()
+    expect(col('Working').getByRole('listitem', { name: 'Harbor development' }).querySelector('[data-worktree]')).toBeNull()
   })
 
   it('splits a single leading ticket key for display', () => {
@@ -293,19 +293,19 @@ describe('Board tracks outside sessions', () => {
 
   it('shows the title first and preserves the original for rename', () => {
     const ticket = {
-      id: 'INT-2548',
-      title: 'Move migrations to Kysely',
+      id: 'SAMPLE-7548',
+      title: 'Make imports resumable',
       description: null,
-      url: 'https://linear.app/sectionai/issue/INT-2548/move',
+      url: 'https://linear.app/example-workspace/issue/SAMPLE-7548/move',
       status: 'In Progress',
       statusType: 'started' as const,
       updatedAt: null,
     }
-    const title = 'INT-2548 — Ticket ask'
+    const title = 'SAMPLE-7548 — Ticket ask'
     const onViewSession = vi.fn()
     const { col } = setup({ onViewSession, outside: [...outside, session({ id: 'k', title, tickets: [ticket] })] })
     const card = col('Recent · Idle').getByRole('listitem', { name: title })
-    const chip = within(card).getByRole('button', { name: 'Linear ticket INT-2548, In Progress' })
+    const chip = within(card).getByRole('button', { name: 'Linear ticket SAMPLE-7548, In Progress' })
     const open = within(card).getByRole('button', { name: 'Open ' + title })
     expect(open.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(open.contains(chip)).toBe(false)
@@ -314,13 +314,13 @@ describe('Board tracks outside sessions', () => {
     const openExternal = vi.fn(async () => {})
     vi.stubGlobal('orbit', { ...window.orbit, openExternal })
     fireEvent.click(chip)
-    expect(openExternal).toHaveBeenCalledWith('https://linear.app/sectionai/issue/INT-2548/move')
+    expect(openExternal).toHaveBeenCalledWith('https://linear.app/example-workspace/issue/SAMPLE-7548/move')
     expect(within(card).queryByRole('menu')).toBeNull()
     expect(onViewSession).not.toHaveBeenCalled()
     fireEvent.click(within(card).getByRole('button', { name: 'Rename ' + title }))
     expect(within(card).getByRole('textbox', { name: 'Session name' })).toHaveValue(title)
     // A card without tickets has no chip.
-    expect(within(col('Working').getByRole('listitem', { name: 'Vale development' })).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+    expect(within(col('Working').getByRole('listitem', { name: 'Harbor development' })).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
   })
 
   it('uses one verified reference per key', () => {
@@ -384,7 +384,7 @@ describe('Board tracks outside sessions', () => {
 
   it('shows status as an icon and color, and freshness as a band on recent titles', () => {
     const { col } = setup()
-    const fresh = col('Working').getByRole('listitem', { name: 'Vale development' })
+    const fresh = col('Working').getByRole('listitem', { name: 'Harbor development' })
     const old = col('Previous work').getByRole('listitem', { name: 'Old ask' })
     expect(fresh.className).toMatch(/fresh/)
     expect(old.className).not.toMatch(/fresh/)
@@ -413,7 +413,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Codex review running' })
-    expect(card).toHaveTextContent('vale · Working · 2m ago')
+    expect(card).toHaveTextContent('harbor · Working · 2m ago')
     expect(card.style.getPropertyValue('--card-status')).toBe('var(--status-working)')
     // The card counts its side session's job too.
     expect(within(card).getByTitle('Working in background: 3 jobs')).toBeInTheDocument()
@@ -428,7 +428,7 @@ describe('Board tracks outside sessions', () => {
     rerender(board([session({ id: 'bg', firstMessage: 'Codex review running', jobs: fakeJobs(2) })]))
     expect(within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Codex review running' })).toBeInTheDocument()
     expect(spins()).toBe(false)
-    rerender(board([session({ id: 'bg', firstMessage: 'Codex review running', jobs: fakeJobs(2) }), session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress' })]))
+    rerender(board([session({ id: 'bg', firstMessage: 'Codex review running', jobs: fakeJobs(2) }), session({ id: 'w', title: 'Harbor development', lastTurn: 'in_progress' })]))
     expect(spins()).toBe(true)
   })
 
@@ -438,7 +438,7 @@ describe('Board tracks outside sessions', () => {
       <BoardOf now={NOW} outside={[session({ id: 'one', firstMessage: 'One job', jobs: [job('a1', 'Build approval box')] })]} />,
     )
     let card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'One job' })
-    expect(card).toHaveTextContent('vale · Working · 2m ago')
+    expect(card).toHaveTextContent('harbor · Working · 2m ago')
     expect(card).not.toHaveTextContent('Build approval box')
     expect(within(card).getByTitle('Working in background: Build approval box')).toBeInTheDocument()
     rerender(
@@ -451,7 +451,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Two jobs' })
-    expect(card).toHaveTextContent('vale · Working · 2m ago')
+    expect(card).toHaveTextContent('harbor · Working · 2m ago')
     expect(card).not.toHaveTextContent('codex review')
     expect(within(card).getByTitle('Working in background: 2 jobs: Build approval box, codex review')).toBeInTheDocument()
   })
@@ -493,7 +493,7 @@ describe('Board tracks outside sessions', () => {
       <BoardOf
         now={NOW}
         outside={[
-          session({ id: 'w', title: 'Vale development', lastTurn: 'in_progress', step: { tool: { name: 'Edit', summary: '/Users/c/work/vale/src/collector.ts' }, text: null, startedAt: begun(72) } }),
+          session({ id: 'w', title: 'Harbor development', lastTurn: 'in_progress', step: { tool: { name: 'Edit', summary: '/Users/c/work/harbor/src/collector.ts' }, text: null, startedAt: begun(72) } }),
           session({ id: 'c', provider: 'codex', title: 'Seat counts', lastTurn: 'in_progress', step: { tool: { name: 'shell', summary: 'pnpm test --run' }, text: null, startedAt: begun(42) } }),
           session({ id: 'l', title: 'Long haul', lastTurn: 'in_progress', step: { tool: null, text: 'Checking the empty state next.', startedAt: begun(64 * 60 + 30) } }),
           session({ id: 'n', title: 'Just sent', lastTurn: 'in_progress', step: { tool: null, text: null, startedAt: begun(3) } }),
@@ -507,30 +507,30 @@ describe('Board tracks outside sessions', () => {
     )
     const card = (name: string) => screen.getByRole('listitem', { name })
     // The time in place of the age; the step is read to screen readers after it, never shown on the line.
-    expect(card('Vale development')).toHaveTextContent('vale · Working 1m 12s, Edit collector.ts')
-    expect(card('Vale development')).not.toHaveTextContent('2m ago')
-    expect(card('Seat counts')).toHaveTextContent('vale · Working 42s, Ran pnpm test --run')
+    expect(card('Harbor development')).toHaveTextContent('harbor · Working 1m 12s, Edit collector.ts')
+    expect(card('Harbor development')).not.toHaveTextContent('2m ago')
+    expect(card('Seat counts')).toHaveTextContent('harbor · Working 42s, Ran pnpm test --run')
     // From an hour, hours and minutes.
-    expect(card('Long haul')).toHaveTextContent('vale · Working 1h 4m, Checking the empty state next.')
+    expect(card('Long haul')).toHaveTextContent('harbor · Working 1h 4m, Checking the empty state next.')
     // A turn that has shown no step yet is timed all the same; one whose start is unknown just says it works.
-    expect(card('Just sent')).toHaveTextContent(/vale · Working 3s$/)
-    expect(card('Start unknown')).toHaveTextContent('vale · Working, Reading the board.')
+    expect(card('Just sent')).toHaveTextContent(/harbor · Working 3s$/)
+    expect(card('Start unknown')).toHaveTextContent('harbor · Working, Reading the board.')
     // Hover names the step in full, the file's name rather than its path.
-    fireEvent.mouseEnter(within(card('Vale development')).getByText('Working 1m 12s'))
+    fireEvent.mouseEnter(within(card('Harbor development')).getByText('Working 1m 12s'))
     expect(screen.getByRole('tooltip')).toHaveTextContent('Edit collector.ts')
-    fireEvent.mouseLeave(within(card('Vale development')).getByText('Working 1m 12s'))
+    fireEvent.mouseLeave(within(card('Harbor development')).getByText('Working 1m 12s'))
     // It moves on every second.
     act(() => vi.advanceTimersByTime(1000))
-    expect(card('Vale development')).toHaveTextContent('vale · Working 1m 13s')
-    expect(card('Just sent')).toHaveTextContent(/vale · Working 4s$/)
+    expect(card('Harbor development')).toHaveTextContent('harbor · Working 1m 13s')
+    expect(card('Just sent')).toHaveTextContent(/harbor · Working 4s$/)
     // Stopped (silent, no process known to run it) and finished: their age, whatever step a late read left.
     expect(card('Quiet ask')).toHaveTextContent('45m ago')
     expect(card('Quiet ask')).not.toHaveTextContent('Working')
-    expect(card('Finished ask')).toHaveTextContent('vale · 2m ago')
+    expect(card('Finished ask')).toHaveTextContent('harbor · 2m ago')
     expect(card('Finished ask')).not.toHaveTextContent('Working')
     // A card working through a side session times that session's turn, and so does the side session's own row.
     const parent = card('Build the feature')
-    expect(parent).toHaveTextContent('vale · Working 10s, Search foldPrevious')
+    expect(parent).toHaveTextContent('harbor · Working 10s, Search foldPrevious')
     // Opened half a second later, the row reads the same clock as its card: the two never show different seconds.
     act(() => vi.advanceTimersByTime(500))
     fireEvent.click(within(parent).getByRole('button', { name: '1 side session' }))
@@ -538,7 +538,7 @@ describe('Board tracks outside sessions', () => {
     expect(row).toHaveTextContent('Collapse previousWorking 10s, Search foldPrevious')
     expect(row).not.toHaveTextContent('2m ago')
     act(() => vi.advanceTimersByTime(500))
-    expect(parent).toHaveTextContent('vale · Working 11s')
+    expect(parent).toHaveTextContent('harbor · Working 11s')
     expect(row).toHaveTextContent('Collapse previousWorking 11s')
   })
 
@@ -554,7 +554,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const parent = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Build the feature' })
-    expect(parent).toHaveTextContent('vale · Working 9s, Search foldPrevious')
+    expect(parent).toHaveTextContent('harbor · Working 9s, Search foldPrevious')
     expect(parent).not.toHaveTextContent('Read a.ts')
   })
 
@@ -592,10 +592,10 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const card = (name: string) => screen.getByRole('listitem', { name })
-    expect(card('Blank step')).toHaveTextContent('vale · 2m ago')
-    expect(card('Empty step')).toHaveTextContent('vale · 2m ago')
+    expect(card('Blank step')).toHaveTextContent('harbor · 2m ago')
+    expect(card('Empty step')).toHaveTextContent('harbor · 2m ago')
     // A blank step of its own gives way to its working side session's turn.
-    expect(card('Build the feature')).toHaveTextContent('vale · Working 9s, Search foldPrevious')
+    expect(card('Build the feature')).toHaveTextContent('harbor · Working 9s, Search foldPrevious')
   })
 
   it('a card whose turn ended while background jobs run keeps its jobs line, not a turn a late read left', () => {
@@ -607,7 +607,7 @@ describe('Board tracks outside sessions', () => {
       />,
     )
     const card = within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Codex review running' })
-    expect(card).toHaveTextContent('vale · Working · 2m ago')
+    expect(card).toHaveTextContent('harbor · Working · 2m ago')
     expect(card).not.toHaveTextContent('Working 1m')
     expect(card).not.toHaveTextContent('Bash codex review')
   })
@@ -685,7 +685,7 @@ describe('Board tracks outside sessions', () => {
       outside: [...outside, session({ id: 'run1', kind: 'run', firstMessage: 'Run ask', cardKey: 'run:run1' })],
     })
     const cards = [
-      col('Working').getByRole('listitem', { name: 'Vale development' }),
+      col('Working').getByRole('listitem', { name: 'Harbor development' }),
       col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' }),
       col('Recent · Idle').getByRole('listitem', { name: 'Run ask' }),
       col('Previous work').getByRole('listitem', { name: 'Old ask' }),
@@ -876,19 +876,19 @@ describe('Board on the fixture bridge', () => {
     const bridge = createFixtureBridge({
       settings: { 'ui.selected': 'board' },
       outside: [
-        outsideRow({ id: 's1', title: 'Vale development', firstMessage: 'Placeholder', folder: '~/work/vale', lastTurn: 'in_progress' }),
+        outsideRow({ id: 's1', title: 'Harbor development', firstMessage: 'Placeholder', folder: '~/work/harbor', lastTurn: 'in_progress' }),
       ],
     })
     render(<App bridge={bridge} />)
     const working = await screen.findByRole('region', { name: 'Working' })
-    expect(await within(working).findByRole('listitem', { name: 'Vale development' })).toBeInTheDocument()
+    expect(await within(working).findByRole('listitem', { name: 'Harbor development' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Hide / })).not.toBeInTheDocument()
   })
 
   it('the sample shows a card working in background with a side session also in it', async () => {
     render(<App bridge={createFixtureBridge(sampleSeed())} />)
     const working = await screen.findByRole('region', { name: 'Working' })
-    const card = await within(working).findByRole('listitem', { name: 'Vale: review gate' })
+    const card = await within(working).findByRole('listitem', { name: 'Harbor: review gate' })
     expect(card).toHaveTextContent('Working · 4m ago')
     expect(card).not.toHaveTextContent('codex review')
     expect(within(card).getByTitle('Working in background: 2 jobs: codex review, Build approval box')).toBeInTheDocument()
@@ -1200,7 +1200,7 @@ describe('Board card tools: pin and group', () => {
   const NOW = Date.parse('2026-12-01T12:00:00Z')
   const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
   const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
-    outsideRow({ id, title, folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}`, ...over })
+    outsideRow({ id, title, folder: '~/work/harbor', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}`, ...over })
   const ops: BoardLayout = { groups: [{ id: 'g', label: 'Ops' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g' }, pinned: [] }
   const col = (name: string) => screen.getByRole('region', { name })
   /** Drags `from` and drops it on `to`, as the pointer would. */
@@ -1307,11 +1307,11 @@ describe('Board card tools: pin and group', () => {
     const rows = [session('a', 'Alpha'), session('b', 'Beta'), session('c', 'Gamma', { folder: '~/work/other' })]
     const { rerender } = render(<BoardOf now={NOW} outside={rows} {...a} />)
     dragOnto(screen.getByRole('listitem', { name: 'Alpha' }), screen.getByRole('listitem', { name: 'Beta' }))
-    await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:a', 'claude:b'], 'vale'))
+    await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:a', 'claude:b'], 'harbor'))
     // The group arrives with the layout's broadcast; its label field is open and focused.
-    rerender(<BoardOf now={NOW} outside={rows} layout={{ groups: [{ id: 'g2', label: 'vale' }], groupOf: { 'claude:a': 'g2', 'claude:b': 'g2' }, pinned: [] }} {...a} />)
+    rerender(<BoardOf now={NOW} outside={rows} layout={{ groups: [{ id: 'g2', label: 'harbor' }], groupOf: { 'claude:a': 'g2', 'claude:b': 'g2' }, pinned: [] }} {...a} />)
     const field = await screen.findByRole('textbox', { name: 'Group name' })
-    expect(field).toHaveValue('vale')
+    expect(field).toHaveValue('harbor')
     expect(field).toHaveFocus()
     // Typed over, then Escape: the default stays.
     fireEvent.change(field, { target: { value: 'Something else' } })
@@ -1319,7 +1319,7 @@ describe('Board card tools: pin and group', () => {
     expect(screen.queryByRole('textbox', { name: 'Group name' })).not.toBeInTheDocument()
     expect(a.board.rename).not.toHaveBeenCalled()
     // Sessions in different folders make a "New group".
-    dragOnto(screen.getByRole('listitem', { name: 'Gamma' }), screen.getByRole('listitem', { name: 'vale' }))
+    dragOnto(screen.getByRole('listitem', { name: 'Gamma' }), screen.getByRole('listitem', { name: 'harbor' }))
     await waitFor(() => expect(a.board.join).toHaveBeenCalledWith('claude:c', 'g2'))
     cleanup()
     render(<BoardOf now={NOW} outside={rows} {...a} />)
@@ -1358,7 +1358,7 @@ describe('Board card tools: pin and group', () => {
     await waitFor(() => expect(a.board.leave).toHaveBeenCalledWith('claude:a'))
     // A member dropped on a session outside its group moves it into a new group with that session.
     dragOnto(memberRow(within(card).getByRole('listitem', { name: 'Beta' })), screen.getByRole('listitem', { name: 'Gamma' }))
-    await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:b', 'claude:c'], 'vale'))
+    await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:b', 'claude:c'], 'harbor'))
   })
 
   it("a working group times its working member's turn in place of its age; the member's row times it too", () => {
@@ -1558,7 +1558,7 @@ describe('Board card tools: pin and group', () => {
     } finally {
       window.removeEventListener('drop', commit, true)
     }
-    await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:a', 'claude:b'], 'vale'))
+    await waitFor(() => expect(a.board.group).toHaveBeenCalledWith(['claude:a', 'claude:b'], 'harbor'))
   })
 
   it('a drag that ends anywhere in the window lets go of the card', async () => {
@@ -1762,7 +1762,7 @@ describe('Board names why a Needs you card waits', () => {
   const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
   const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
     outsideRow({ id, title, lastActivityAt: at(2), recordActivityAt: at(2), ...over })
-  const CHIPS = ['Approval', 'Question', 'Asked in text']
+  const CHIPS = ['Approval', 'Question', 'Follow-up']
   /** The reason chips a card shows, by their words. */
   const chips = (card: HTMLElement) => CHIPS.filter((text) => within(card).queryAllByText(text, { exact: true }).length > 0)
   const needsYou = () => within(screen.getByRole('region', { name: 'Needs you' }))
@@ -1785,7 +1785,7 @@ describe('Board names why a Needs you card waits', () => {
     )
     expect(chips(needsYou().getByRole('listitem', { name: 'Approve the push' }))).toEqual(['Approval'])
     expect(chips(needsYou().getByRole('listitem', { name: 'Pick a schema' }))).toEqual(['Question'])
-    expect(chips(needsYou().getByRole('listitem', { name: 'Which vendor next' }))).toEqual(['Asked in text'])
+    expect(chips(needsYou().getByRole('listitem', { name: 'Which vendor next' }))).toEqual(['Follow-up'])
     expect(chips(needsYou().getByRole('listitem', { name: 'Desktop says waiting' }))).toEqual([])
     expect(chips(within(screen.getByRole('region', { name: 'Previous work' })).getByRole('listitem', { name: 'Left a day' }))).toEqual([])
     expect(chips(within(screen.getByRole('region', { name: 'Working' })).getByRole('listitem', { name: 'Still working' }))).toEqual([])
@@ -1822,7 +1822,7 @@ describe('Board names why a Needs you card waits', () => {
     render(<App bridge={createFixtureBridge(sampleSeed())} />)
     const column = await screen.findByRole('region', { name: 'Needs you' })
     const group = await within(column).findByRole('listitem', { name: 'Orbit UI' })
-    expect(chips(group)).toEqual(['Asked in text'])
+    expect(chips(group)).toEqual(['Follow-up'])
     expect(chips(within(column).getByRole('listitem', { name: 'Draft the pushback email on the renewal notice' }))).toEqual(['Question'])
     expect(within(column).getAllByRole('button', { name: /^Approve\?/ }).length).toBeGreaterThan(0)
     for (const name of ['Previous work', 'Recent · Idle', 'Working']) expect(chips(screen.getByRole('region', { name }))).toEqual([])

@@ -1,0 +1,50 @@
+/* A session's view with its subagents beside it: the conversation fills, the panel keeps its width. */
+.layout {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  position: relative;
+}
+
+.conversation {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.session {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Laid out but out of sight, so its scroll position holds while a subagent is open (display: none would lose it). */
+.session[hidden] {
+  display: flex;
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.subagent {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+/* The Show button's own strip beside the view, so it covers nothing of it. */
+.rail {
+  flex: none;
+  padding: var(--padding-xs);
+  border-left: var(--border-width-thin) solid var(--border-primary);
+}
+
+.note {
+  margin-top: var(--padding-sm);
+}

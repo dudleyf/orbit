@@ -213,7 +213,7 @@ describe('readClaudeThread', () => {
   })
 
   it("hides the rename turn Orbit posted, request and answer; the same words from an unverified sender stay out but Claude's answer shows", async () => {
-    const request = renameRequestText('Vale release notes')
+    const request = renameRequestText('Harbor release notes')
     trustOrbitPosters([orbitPoster(4242, [request])])
     const at = (s: number) => `2026-12-01T10:00:${String(s).padStart(2, '0')}.000Z`
     const assistant = (uuid: string, s: number, content: object[], stop = 'end_turn') =>
@@ -225,7 +225,7 @@ describe('readClaudeThread', () => {
         peerLine(request, { pid: 4242, uuid: 'p1', timestamp: at(3) }),
         // The CLI's own queue bookkeeping beside the message: no part of the turn, and it does not end the rename.
         queueLine(request, at(3)),
-        assistant('a2', 4, [{ type: 'tool_use', id: 'tr', name: 'mcp__ccd_session_mgmt__set_session_title', input: { session_id: 'self', title: 'Vale release notes' } }], 'tool_use'),
+        assistant('a2', 4, [{ type: 'tool_use', id: 'tr', name: 'mcp__ccd_session_mgmt__set_session_title', input: { session_id: 'self', title: 'Harbor release notes' } }], 'tool_use'),
         line({ type: 'user', uuid: 'r1', timestamp: at(5), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tr', content: 'ok' }] } }),
         assistant('a3', 6, [{ type: 'text', text: 'Renamed.' }]),
         line({ type: 'user', uuid: 'u2', timestamp: at(7), message: { role: 'user', content: 'Next ask' } }),
@@ -248,7 +248,7 @@ describe('readClaudeThread', () => {
   })
 
   it('hides only the expected rename lines: anything else Claude does after the request shows', async () => {
-    const request = renameRequestText('Vale release notes')
+    const request = renameRequestText('Harbor release notes')
     trustOrbitPosters([orbitPoster(4242, [request])])
     const at = (s: number) => `2026-12-01T11:00:${String(s).padStart(2, '0')}.000Z`
     const assistant = (uuid: string, s: number, content: object[], stop = 'end_turn') =>
@@ -910,7 +910,7 @@ describe('the next-step question a desktop wrap-up asks', () => {
   })
 
   it('goes once a rename turn Orbit posted runs, though the thread hides it', async () => {
-    const request = renameRequestText('Slides for Greg')
+    const request = renameRequestText('Slides for Morgan')
     trustOrbitPosters([orbitPoster(4242, [request])])
     try {
       const rename = peerLine(request, { pid: 4242, uuid: 'p-r', timestamp: new Date().toISOString() })

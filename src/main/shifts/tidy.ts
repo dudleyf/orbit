@@ -1,5 +1,5 @@
 /**
- * Tidying old shift items (TOOL-472): an item whose run finished SHIFT_TIDY_AFTER_MS ago, with nothing going on in its
+ * Tidying old shift items: an item whose run finished SHIFT_TIDY_AFTER_MS ago, with nothing going on in its
  * worktree for as long, gives back its worktree, its branch and its check logs, keeping any work no other branch or
  * remote holds. What was left uncommitted is committed onto its branch, the worktree goes and that branch stays, until a
  * later sweep finds its work merged and deletes it too. An item waiting on the user, or whose session runs, is left

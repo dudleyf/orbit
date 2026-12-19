@@ -64,11 +64,11 @@ describe('claudeSource', () => {
   it('appState reads postTurnSummary and turnWrapUp', async () => {
     desktopFile('local_x', {
       sessionId: 'local_x',
-      cliSessionId: 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a',
+      cliSessionId: '00000003-0000-4000-8000-000000000001',
       postTurnSummary: { status_category: 'blocked', needs_action: 'Reply to the vendor', status_detail: '', summarizes_uuid: 'u1' },
       turnWrapUp: { description: 'Shipped the fix' },
     })
-    const state = (await make().appState!()).get('fa241ef6-2160-48a7-a2ce-1a67b912eb4a')
+    const state = (await make().appState!()).get('00000003-0000-4000-8000-000000000001')
     expect(state).toMatchObject({
       desktopSessionId: 'local_x',
       summary: { category: 'blocked', needsAction: 'Reply to the vendor', detail: null, turnRef: 'u1' },
@@ -83,7 +83,7 @@ describe('claudeSource', () => {
       postTurnSummary: { status_category: 'blocked', needs_action: 'say go to restart Docker', status_detail: '', summarizes_uuid: 'u' } })
     // Wrap-up that names something Chad must do: waiting on him too.
     desktopFile('local_b2', { sessionId: 'local_b2', cliSessionId: ref(2), lastTurnEdgeAt: 2000, latestUserFrameAt: 1000,
-      turnWrapUp: { description: 'Done', needsUser: 'Share the folder with Greg' } })
+      turnWrapUp: { description: 'Done', needsUser: 'Share the folder with Morgan' } })
     // Blocked, but Chad has typed since: no longer waiting.
     desktopFile('local_b3', { sessionId: 'local_b3', cliSessionId: ref(3), lastTurnEdgeAt: 2000, latestUserFrameAt: 3000,
       postTurnSummary: { status_category: 'blocked', needs_action: 'pick one', status_detail: '', summarizes_uuid: 'u' } })
@@ -110,7 +110,7 @@ describe('claudeSource', () => {
       cliSessionId: child,
       spawnedFrom: { sessionId: 'local_parent', taskId: 'task_1', title: 'Placeholder child', sideSession: true, name: 'child' },
     })
-    desktopFile('local_orphan', { sessionId: 'local_orphan', cliSessionId: orphan, spawnedFrom: { sessionId: 'local_gone' } })
+    desktopFile('local_orphan', { sessionId: 'local_orphan', cliSessionId: orphan, spawnedFrom: { sessionId: 'local_gone' }, turnWrapUp: { needsUser: 'Fix this' } })
     transcript(parent, 1_000)
     transcript(child, 1_000)
     const source = make()
@@ -118,6 +118,7 @@ describe('claudeSource', () => {
     expect(state.get(child)?.parentRef).toBe(parent)
     expect(state.get(parent)?.parentRef).toBeNull()
     expect(state.get(orphan)?.parentRef).toBeNull()
+    expect(state.get(orphan)).toMatchObject({ spawned: true, awaitingPerson: false })
     const listed = await source.list(0, { appState: state })
     expect(listed.find((s) => s.nativeRef === child)?.parentRef).toBe(parent)
     expect(listed.find((s) => s.nativeRef === parent)?.parentRef).toBeNull()
@@ -136,9 +137,9 @@ describe('claudeSource', () => {
   // claude://resume is what Claude Code's /desktop opens; the app imports the session by it, sdk-cli ones included.
   it("a run's session the app does not have opens by the resume link that hands it over; one the app has, by its own id", () => {
     const source = make()
-    expect(source.open({ nativeRef: 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2', desktopSessionId: null, ofRun: true })).toEqual({
-      url: 'claude://resume?session=a09dcc73-1270-47b1-9c5d-d2a9ef697aa2',
-      resume: 'claude --resume a09dcc73-1270-47b1-9c5d-d2a9ef697aa2',
+    expect(source.open({ nativeRef: '00000000-0000-4000-8000-000000000203', desktopSessionId: null, ofRun: true })).toEqual({
+      url: 'claude://resume?session=00000000-0000-4000-8000-000000000203',
+      resume: 'claude --resume 00000000-0000-4000-8000-000000000203',
     })
     expect(source.open({ nativeRef: 'abc', desktopSessionId: 'local_x', ofRun: true }).url).toBe('claude://code/continue?session=local_x')
     expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null, ofRun: true })).toEqual({ url: null, resume: null })

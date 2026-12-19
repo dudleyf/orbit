@@ -37,6 +37,7 @@ export type PromptView =
        * A ChatGPT dot's confirmation that asks for more than a yes is answered in ChatGPT (declining still answers it).
        */
       acceptBlocked?: string
+      declineDisabled?: boolean
     }
   | { kind: 'question'; questions: QuestionView[] }
 
@@ -134,6 +135,12 @@ function permissionSummary(raw: unknown): DetailLine[] {
   return out
 }
 
+/** Older Codex servers omit the list. When present, only send a decision the provider offered. */
+export function codexCommandDecision(raw: unknown, decision: 'accept' | 'acceptForSession' | 'decline') {
+  if (raw == null || (Array.isArray(raw) && raw.includes(decision))) return decision
+  if (decision === 'decline' && Array.isArray(raw) && raw.includes('cancel')) return 'cancel'
+}
+
 function codexApproval(prompt: Json): PromptView {
   const method = asString(prompt['method'])
   const params = asObject(prompt['params'])
@@ -163,15 +170,50 @@ function codexApproval(prompt: Json): PromptView {
     }
   }
   const command = asString(params['command'])
+  const network = asObject(params['networkApprovalContext'])
+  const host = asString(network['host'])
+  const protocol = asString(network['protocol'])
+  const available = params['availableDecisions']
+  const permissions = permissionSummary(params['additionalPermissions'])
   return {
     kind: 'approval',
-    title: 'Run a command',
-    details: command ? [{ code: command }] : [],
+    title: host ? 'Allow network access' : params['kind'] === 'writeStdin' ? 'Send command input' : 'Run a command',
+    details: [
+      ...(command ? [{ code: command }] : []),
+      ...(host ? [{ label: 'Network access', code: protocol ? `${protocol} ${host}` : host }] : []),
+      ...permissions,
+    ],
     cwd: asString(params['cwd']),
     reason: asString(params['reason']),
     // Probed against the app-server (docs/feasibility.md, Approvals): acceptForSession allows this exact command
     // string again for the thread, and any other command still asks. So the scope is the command itself.
-    sessionScope: command ?? 'This command',
+    sessionScope: codexCommandDecision(available, 'acceptForSession')
+      ? host ?? command ?? 'This command'
+      : null,
+    decisions: ALLOW_DENY,
+    ...(codexCommandDecision(available, 'accept') ? {} : { acceptBlocked: 'Codex did not offer a one-time approval' }),
+    ...(codexCommandDecision(available, 'decline') ? {} : { declineDisabled: true }),
+  }
+}
+
+function connectorApproval(raw: unknown): PromptView {
+  const view = asObject(raw)
+  const connector = asString(view['connector'])
+  const tool = asString(view['tool'])
+  const details: DetailLine[] = tool ? [{ label: 'Tool', code: tool }] : []
+  if (Array.isArray(view['details'])) for (const raw of view['details']) {
+    const row = asObject(raw)
+    const label = asString(row['label'])
+    const code = asString(row['code'])
+    if (label) details.push(code ? { label, code } : { label })
+  }
+  return {
+    kind: 'approval',
+    title: connector ? `Allow ${connector} to run a tool` : 'Allow a connector action',
+    details,
+    cwd: null,
+    reason: asString(view['message']),
+    sessionScope: null,
     decisions: ALLOW_DENY,
   }
 }
@@ -283,6 +325,7 @@ function dotApproval(raw: unknown): PromptView {
 /** Turns a stored pending prompt (dot, Claude, Codex or Gemini shape) into what the card renders. */
 export function describePending(pending: Pick<PendingRequest, 'kind' | 'prompt'>): PromptView {
   const prompt = asObject(pending.prompt)
+  if ('connector' in prompt) return connectorApproval(prompt['connector'])
   // The dot's confirmations first: they are approvals whatever else the prompt carries.
   if ('dot' in prompt) return dotApproval(prompt['dot'])
   // Gemini asks only for approvals; checked first, since Codex prompts carry a method too.

@@ -1,7 +1,5 @@
 # First-run setup: detect installed agents, set defaults
 
-Ticket: TOOL-6.
-
 ## Intent
 
 Orbit drives three agent CLIs: Claude Code (`claude`), Codex (bundled in the ChatGPT app) and Gemini (`agy`). Today it

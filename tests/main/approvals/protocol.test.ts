@@ -10,7 +10,7 @@ const SUGGESTION = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 
 const claudeRequest = (over: Record<string, unknown> = {}) => ({
   session_id: 'abc-123',
   transcript_path: '/Users/me/.claude/projects/-x/abc-123.jsonl',
-  cwd: '/Users/me/work/vale',
+  cwd: '/Users/me/work/harbor',
   permission_mode: 'default',
   hook_event_name: 'PermissionRequest',
   tool_name: 'Bash',
@@ -38,7 +38,7 @@ const describe_ = (request: Record<string, unknown>) => describeRequest(parse(li
 describe('parseForwarded', () => {
   it('reads a Claude request with its suggestions', () => {
     const r = parse(line('claude', claudeRequest(), 1800))!
-    expect(r).toMatchObject({ provider: 'claude', wait: 1800, sessionId: 'abc-123', tool: 'Bash', cwd: '/Users/me/work/vale' })
+    expect(r).toMatchObject({ provider: 'claude', wait: 1800, sessionId: 'abc-123', tool: 'Bash', cwd: '/Users/me/work/harbor' })
     expect(r.transcriptPath).toBe('/Users/me/.claude/projects/-x/abc-123.jsonl')
     expect(r.suggestions).toEqual([SUGGESTION])
   })
@@ -152,7 +152,7 @@ describe('describeRequest', () => {
       tool: 'Bash',
       details: ['rm -rf node_modules'],
       reason: 'Remove node_modules directory',
-      cwd: '~/work/vale',
+      cwd: '~/work/harbor',
       always: 'Bash(rm -rf node_modules) in this project (local settings)',
       cut: null,
       expandable: false,
@@ -256,10 +256,10 @@ describe('decisionOutput', () => {
 describe('parseNotify', () => {
   const notify = (request: Record<string, unknown>, over: Record<string, unknown> = {}) =>
     JSON.stringify({ orbit: 1, provider: 'claude', event: 'notify', request, ...over })
-  const REQ = { session_id: 'fa241ef6-2160', transcript_path: '/Users/me/.claude/projects/-x/fa241ef6-2160.jsonl', hook_event_name: 'Notification', notification_type: 'permission_prompt' }
+  const REQ = { session_id: '00000003-2160', transcript_path: '/Users/me/.claude/projects/-x/00000003-2160.jsonl', hook_event_name: 'Notification', notification_type: 'permission_prompt' }
 
   it('reads a Claude session waiting on Chad', () => {
-    expect(parseNotify(notify(REQ))).toEqual({ sessionId: 'fa241ef6-2160', transcriptPath: REQ.transcript_path })
+    expect(parseNotify(notify(REQ))).toEqual({ sessionId: '00000003-2160', transcriptPath: REQ.transcript_path })
   })
 
   it('rejects anything else, and the approval parser never takes a notify line', () => {

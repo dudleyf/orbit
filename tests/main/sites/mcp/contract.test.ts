@@ -10,7 +10,7 @@ describe('prefixOf', () => {
     expect(prefixOf('list_sites', 'list_sites')).toBe('')
     expect(prefixOf('staff_list_sites', 'list_sites')).toBe('staff')
     expect(prefixOf('customer_portal_list_sites', 'list_sites')).toBe('customer_portal')
-    expect(prefixOf('mcp__claude_ai_Section_Staff_MCP__staff_list_sites', 'list_sites')).toBe('staff')
+    expect(prefixOf('mcp__claude_ai_Fieldnotes_Sites__staff_list_sites', 'list_sites')).toBe('staff')
   })
 
   it('does not match a name that only contains the contract name', () => {

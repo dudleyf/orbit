@@ -11,7 +11,7 @@ export type TicketStateType = (typeof TICKET_STATE_TYPES)[number]
 export const isTicketStateType = (value: unknown): value is TicketStateType => TICKET_STATE_TYPES.includes(value as TicketStateType)
 
 export interface LinearTicket {
-  /** The team-scoped identifier, like INT-2548. */
+  /** The team-scoped identifier, like SAMPLE-7548. */
   id: string
   title: string
   /** Clipped to TICKET_DESCRIPTION_MAX characters; null when it has none. */
@@ -38,7 +38,7 @@ const TICKET_ID_RE = new RegExp(`^${TICKET_ID}$`)
 
 /**
  * `pattern` (a ticket id, or TICKET_ID for any) standing whole in text: no letter or digit right before it, no digit
- * right after, so text naming INT-2426 does not name INT-24.
+ * right after, so a longer issue number cannot match a shorter one with the same prefix.
  */
 export const wholeTicketId = (pattern: string, flags?: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${pattern}(?![0-9])`, flags)
 

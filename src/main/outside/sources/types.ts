@@ -1,3 +1,4 @@
+import type { Subagent, SubagentPage } from '../../../shared/subagents'
 import type { BackgroundJob, Provider, StartedIn } from '../../../shared/types'
 import type { ProviderHistory } from '../../providers/types'
 import type { ExternalSession } from '../../store/external'
@@ -31,6 +32,8 @@ export interface OutsideSession {
 
 /** What the app knows about one session: its desktop metadata plus the latest turn's summary fields. */
 export interface AppState {
+  /** The desktop app knows a parent exists even if its native session id is unavailable. */
+  spawned?: boolean
   title: string | null
   /** The desktop app's own id for the session (local_…), which its claude://code links take; null when absent. */
   desktopSessionId: string | null
@@ -137,6 +140,9 @@ export interface SessionSource {
    * ticket one creates, and the tokens it uses, are the session's. Optional: a provider without it has none.
    */
   subRecords?(recordPath: string, nativeRef: string): Promise<string[]>
+  /** Reads subagents for the requested session view. */
+  subagents?(nativeRef: string, now: number): Promise<Subagent[]>
+  subagentPage?(nativeRef: string, id: string, cursor: string | null): Promise<SubagentPage | null>
   /** A record's lines as the thread view's messages and tool calls; pure. */
   parseThread: ThreadParser
   /**

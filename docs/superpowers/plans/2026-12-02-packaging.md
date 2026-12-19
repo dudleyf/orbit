@@ -1,4 +1,4 @@
-# Orbit as a signed Mac app with auto-update (TOOL-12)
+# Orbit as a signed Mac app with auto-update
 
 > Superseded in part (Chad, 2026-12-03): the two-repo setup below (private `Jinkxed/orbit` source, public
 > `Jinkxed/orbit-releases` for the workflow, releases and update feed, checked out with a deploy key) was replaced.
@@ -13,7 +13,7 @@ Out of scope: Windows (its own ticket later), the Mac App Store, Linux.
 ## Decided (Chad, 2026-12-02)
 
 - Source in private `Jinkxed/orbit` (origin of the main checkout), releases and update feed in public
-  `Jinkxed/orbit-releases`. Never section4-ed.
+  `Jinkxed/orbit-releases`.
 - The release workflow runs on `orbit-releases`, started only by `workflow_dispatch` (from `pnpm release`), never by a
   pull request. It checks out the private repo with a read-only fine-grained token. Public logs are accepted.
 - Mac only. Bundle id `com.jinkxed.orbit`, product name Orbit.
@@ -27,7 +27,7 @@ Out of scope: Windows (its own ticket later), the Mac App Store, Linux.
 
 ## Findings that shape the work
 
-- `@section/design-system` is `link:` to an absolute path in `../section`; CI cannot see it. Orbit uses about 25
+- `@example/design-system` is `link:` to an absolute path in `../example`; CI cannot see it. Orbit uses about 25
   components, the icon barrel (a handful of glyphs), and five CSS files (tokens, styles, base, fonts, legacy tokens).
 - Data root `~/Documents/orbit` holds the live DB (13 MB plus WAL), attachments, hooks, the approval socket, themes,
   backups and bakeoff output. `events.payload` holds 45 absolute attachment paths under it.
@@ -45,15 +45,15 @@ Out of scope: Windows (its own ticket later), the Mac App Store, Linux.
 
 ### A. Orbit's design system module (subagent, own worktree)
 
-1. Inventory every symbol and CSS file Orbit imports from `@section/design-system`, and their transitive imports
+1. Inventory every symbol and CSS file Orbit imports from `@example/design-system`, and their transitive imports
    inside the package.
 2. Copy exactly that into `src/design-system/` (components, hooks, the used icons only, the CSS and the font files the
    CSS references). Keep the source as is apart from import paths.
-3. Import it as `@orbit/design-system` (tsconfig paths and a vite alias). Every `@section/design-system` import in
+3. Import it as `@orbit/design-system` (tsconfig paths and a vite alias). Every `@example/design-system` import in
    `src/` moves to it.
 4. Remove the `link:` dependency, the `dedupe`, `optimizeDeps` and `fs.allow` entries that existed only for the link,
    and add any npm dependencies the copied code needs.
-5. Verify: `pnpm typecheck && pnpm test` green; `grep -r section/design-system src` empty; screenshots of the board, a
+5. Verify: `pnpm typecheck && pnpm test` green; `grep -r @example/design-system src` empty; screenshots of the board, a
    thread and Settings through the renderer fixture preview, compared with the same screens on `main`.
 
 ### B. Main process for a packaged app (subagent, own worktree)

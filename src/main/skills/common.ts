@@ -1,10 +1,11 @@
 const warned = new Set<string>()
 
 /** Logs `message` once per `key` for this process, so a skill read on every turn does not repeat its warning. */
-export function warnOnce(key: string, message: string): void {
+export function warnOnce(key: string, message: string, log: (message: string) => void = console.warn): void {
   if (warned.has(key)) return
+  if (warned.size >= 1_000) warned.clear()
   warned.add(key)
-  console.warn(`[orbit] ${message}`)
+  log(`[orbit] ${message}`)
 }
 
 /** Maps `items` through `fn`, at most `limit` at once, keeping their order. */

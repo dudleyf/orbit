@@ -19,6 +19,8 @@ export interface ProviderTraits {
   shell: boolean
   /** Takes slash commands and skills. */
   commands: boolean
+  /** Orbit can read the provider's subagent conversations. */
+  subagents: boolean
 }
 
 const CLI: ProviderTraits = {
@@ -29,11 +31,12 @@ const CLI: ProviderTraits = {
   stoppable: true,
   shell: true,
   commands: true,
+  subagents: false,
 }
 
 export const PROVIDER_TRAITS: Record<Provider, ProviderTraits> = {
-  claude: CLI,
-  codex: CLI,
+  claude: { ...CLI, subagents: true },
+  codex: { ...CLI, subagents: true },
   // The Antigravity CLI takes no rename over ACP.
   gemini: { ...CLI, renameStaysInOrbit: 'Gemini takes no renames from Orbit' },
   // ChatGPT has Pause for its turn; a shell command's output would post into its conversation; its name is ChatGPT's;
@@ -46,5 +49,6 @@ export const PROVIDER_TRAITS: Record<Provider, ProviderTraits> = {
     stoppable: false,
     shell: false,
     commands: false,
+    subagents: false,
   },
 }

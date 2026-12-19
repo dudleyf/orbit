@@ -26,7 +26,7 @@ const cfg = (over: Partial<RunConfig> = {}): RunConfig & { nativeRef: string } =
 /** Each folder given with --add-dir, in order. */
 const added = (args: string[]): string[] => args.flatMap((a, i) => (a === '--add-dir' ? [args[i + 1]!] : []))
 
-// The TUI Orbit's terminal opens on a Claude session works in the same folders as Orbit's own child (TOOL-377).
+// The TUI Orbit's terminal opens on a Claude session works in the same folders as Orbit's own child.
 describe("Claude's terminal launch", () => {
   it('resumes the session with the injection folder, then each extra folder, as --add-dir', async () => {
     const launch = await adapter().terminalLaunch(cfg({ extraFolders: ['/orbit-test/extra-a', '/orbit-test/extra-b'] }))

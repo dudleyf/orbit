@@ -1,7 +1,7 @@
 import type { ModelInfo } from './models'
 
 /*
- * OpenRouter (TOOL-410): its two router models, Auto and Auto Code, run as Codex sessions whose thread is given a model
+ * OpenRouter: its two router models, Auto and Auto Code, run as Codex sessions whose thread is given a model
  * provider pointed at OpenRouter's Responses endpoint. The session stays a Codex session (provider 'codex'); the model's
  * route says it bills OpenRouter, and Codex cannot move a thread between providers, so a session never switches route.
  */

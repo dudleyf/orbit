@@ -1,4 +1,4 @@
-# Agents tab: design (TOOL-68)
+# Agents tab: design
 
 Research and options: [2026-12-04-agents-view-exploration.md](2026-12-04-agents-view-exploration.md).
 

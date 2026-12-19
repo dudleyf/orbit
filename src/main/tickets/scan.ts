@@ -33,9 +33,10 @@ export const TICKET_WIDE_READ_STEPS = 4
 
 /**
  * What the scan finds in a record, as a number: raised whenever it learns to find something new (1: Claude cloud
- * routines; 2: Claude artifacts), so records it already read are read again for it (rescanForNewFinds).
+ * routines; 2: Claude artifacts; 3: routine create confirmations), so previously scanned records can be read again
+ * (rescanForNewFinds).
  */
-export const RECORD_SCAN_VERSION = 2
+export const RECORD_SCAN_VERSION = 3
 /** The setting holding the RECORD_SCAN_VERSION the stored scans were made with (none: before versions, 0). */
 export const RECORD_SCAN_VERSION_KEY = 'scan.records.version'
 /**
@@ -64,9 +65,7 @@ interface RecordFinds {
 
 const noRecordFinds = (): RecordFinds => ({ tickets: { created: [], seen: [] }, routines: noRoutineFinds(), artifacts: noArtifactFinds() })
 
-/** The providers whose records hold what RECORD_SCAN_VERSION 1 and 2 learned to find: RemoteTrigger and the artifact
- *  tools are Claude Code's, so routines and artifacts appear only in Claude records, and re-reading Codex's would find
- *  nothing new. */
+/** RemoteTrigger and the artifact tools are Claude Code's, so only Claude records are rewound. */
 const RESCAN_PROVIDERS = ['claude'] as const
 
 /**

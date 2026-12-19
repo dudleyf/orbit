@@ -12,7 +12,7 @@ import CoreImage.CIFilterBuiltins
         func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     }
     var body: some Scene {
-        Window("Orbit Mobile", id: "pairing") { PairingWindow() }
+        Window("Pair iPhone", id: "pairing") { PairingWindow() }
             .windowResizability(.contentSize).defaultPosition(UnitPoint(x: 0.23, y: 0.5))
     }
 }
@@ -94,7 +94,7 @@ struct PairingWindow: View {
         VStack(spacing: 18) {
             switch stage {
             case "scan":
-                Text(local ? "Connecting the test phone" : "Scan with Orbit Mobile").font(.title2.bold())
+                Text(local ? "Connecting the test phone" : "Scan with Orbit on your iPhone").font(.title2.bold())
                 if let qr {
                     Image(decorative: qr, scale: 1).resizable().interpolation(.none)
                         .frame(width: 300, height: 300).padding(14).background(.white, in: RoundedRectangle(cornerRadius: 14))
@@ -102,7 +102,7 @@ struct PairingWindow: View {
                 Text("This invitation expires in two minutes.")
             case "code", "retry":
                 Text("Confirm your phone").font(.title2.bold())
-                Text("Enter the six digits shown in Orbit Mobile.")
+                Text("Enter the six digits shown in Orbit on your iPhone.")
                 HStack {
                     PINField(code: $code, attempt: attempt, submit: confirm)
                         .frame(width: 170, height: 36)

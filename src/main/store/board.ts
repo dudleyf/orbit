@@ -1,14 +1,39 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { childPinCardKey, childPinKey, GROUP_KEYS_MAX, groupCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
+import { childPinCardKey, childPinKey, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
 import type { BoardGroup, BoardLayout, Provider } from '../../shared/types'
-import { stmt, transaction } from './db'
+import { afterCommit, stmt, transaction } from './db'
 
-/** The pinned cards' keys in tab order. */
-const pinnedKeys = (db: DatabaseSync): string[] =>
-  (stmt(db, 'SELECT card_key AS key FROM board_cards WHERE pinned_at IS NOT NULL ORDER BY pin_position, card_key').all() as { key: string }[]).map(
-    (r) => r.key,
-  )
+// A read token expires after any committed arrangement change, even if the board later looks identical.
+const revisions = new WeakMap<DatabaseSync, string>()
+
+export function boardRevision(db: DatabaseSync): string {
+  let revision = revisions.get(db)
+  if (!revision) revisions.set(db, revision = randomUUID())
+  return revision
+}
+
+function writeBoard<T>(db: DatabaseSync, write: () => T): T {
+  return transaction(db, () => {
+    const result = write()
+    afterCommit(db, () => revisions.delete(db))
+    return result
+  })
+}
+
+// A scan can discover a parent long after the card was pinned. Resolve the
+// tab on read, retaining the original storage key for reordering older pins.
+function pinnedKeys(db: DatabaseSync): Map<string, string> {
+  const rows = stmt(db, 'SELECT card_key AS key FROM board_cards WHERE pinned_at IS NOT NULL ORDER BY pin_position, card_key')
+    .all() as { key: string }[]
+  const keys = new Set(rows.map(({ key }) => key))
+  const pins = new Map<string, string>()
+  for (const key of keys) {
+    if (isSessionCardKey(key) && keys.has(childPinKey(key))) continue
+    pins.set(pinKey(db, key), key)
+  }
+  return pins
+}
 
 /** Chad's live groups (dissolved ones left out), which live group each session card is in, and the pins in tab order. */
 export function boardLayout(db: DatabaseSync): BoardLayout {
@@ -18,7 +43,7 @@ export function boardLayout(db: DatabaseSync): BoardLayout {
     `SELECT c.card_key AS key, c.group_id AS groupId FROM board_cards c
      JOIN board_groups g ON g.id = c.group_id WHERE g.dissolved_at IS NULL`,
   ).all() as { key: string; groupId: string }[]
-  return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])), pinned: pinnedKeys(db) }
+  return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])), pinned: [...pinnedKeys(db).keys()] }
 }
 
 /**
@@ -36,6 +61,19 @@ function currentKey(db: DatabaseSync, key: string): string {
 export function runCardKey(db: DatabaseSync, runId: string): string | null {
   const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId) as { provider: Provider; native_ref: string | null } | undefined
   return run ? sessionCardKey(run.provider, run.native_ref, runId) : null
+}
+
+/** A side session keeps a direct tab when its standalone card folds back into its parent's family. */
+function pinKey(db: DatabaseSync, key: string): string {
+  const card = parseCardKey(key)
+  if (card?.kind === 'run') {
+    return stmt(db, 'SELECT 1 FROM runs WHERE id = ? AND parent_ref IS NOT NULL').get(card.runId) ? childPinKey(key) : key
+  }
+  if (card?.kind !== 'session') return key
+  const side = stmt(db, `SELECT 1 FROM runs WHERE provider = ? AND native_ref = ? AND parent_ref IS NOT NULL
+    UNION ALL SELECT 1 FROM external_sessions WHERE provider = ? AND native_ref = ? AND parent_ref IS NOT NULL LIMIT 1`)
+    .get(card.provider, card.nativeRef, card.provider, card.nativeRef)
+  return side ? childPinKey(key) : key
 }
 
 const groupOf = (db: DatabaseSync, key: string): string | null =>
@@ -114,6 +152,15 @@ function dissolveIfUnderTwo(db: DatabaseSync, groupId: string, now: number): voi
   if (memberCount(db, groupId) < 2) dissolve(db, groupId, now)
 }
 
+// Explicitly grouping a standalone side card transfers its pin just like a
+// regular card. A direct pin added after grouping stays independent.
+function prepareGroupPin(db: DatabaseSync, key: string): void {
+  const direct = childPinKey(key)
+  if (groupOf(db, key) === null && isPinned(db, direct)) {
+    stmt(db, 'UPDATE OR REPLACE board_cards SET card_key = ? WHERE card_key = ?').run(key, direct)
+  }
+}
+
 /** Moves the card into groupId (null: out of any group); the group it leaves dissolves if under two remain. */
 function move(db: DatabaseSync, key: string, groupId: string | null, now: number): void {
   const old = groupOf(db, key)
@@ -127,11 +174,13 @@ function move(db: DatabaseSync, key: string, groupId: string | null, now: number
  * and an old group left with fewer than two cards dissolves. The cards' pins go to the group (settle).
  */
 export function makeGroup(db: DatabaseSync, keys: string[], label: string, now = Date.now()): BoardGroup {
-  return transaction(db, () => {
+  return writeBoard(db, () => {
     const cards = keys.map((key) => currentKey(db, key))
     if (new Set(cards).size !== cards.length || cards.length < 2) throw new Error('A group needs at least two distinct cards')
     const id = randomUUID()
     stmt(db, 'INSERT INTO board_groups (id, label, created_at) VALUES (?, ?, ?)').run(id, label, now)
+    // Moving a member can dissolve its previous group. Resolve all pins first.
+    for (const key of cards) prepareGroupPin(db, key)
     for (const key of cards) move(db, key, id, now)
     settle(db)
     return { id, label }
@@ -143,10 +192,11 @@ export function makeGroup(db: DatabaseSync, keys: string[], label: string, now =
  * Throws for an unknown or dissolved group, and for a group already holding GROUP_KEYS_MAX cards unless the card is one.
  */
 export function joinGroup(db: DatabaseSync, key: string, groupId: string, now = Date.now()): void {
-  transaction(db, () => {
+  writeBoard(db, () => {
     assertLive(db, groupId)
     const card = currentKey(db, key)
     if (memberCount(db, groupId) >= GROUP_KEYS_MAX && groupOf(db, card) !== groupId) throw new Error('That group is full')
+    prepareGroupPin(db, card)
     move(db, card, groupId, now)
     settle(db)
   })
@@ -154,7 +204,7 @@ export function joinGroup(db: DatabaseSync, key: string, groupId: string, now = 
 
 /** Takes a session card out of its group; the group dissolves if fewer than two cards remain. A card in no group is left as is. */
 export function leaveGroup(db: DatabaseSync, key: string, now = Date.now()): void {
-  transaction(db, () => {
+  writeBoard(db, () => {
     move(db, currentKey(db, key), null, now)
     settle(db)
   })
@@ -165,7 +215,7 @@ export function leaveGroup(db: DatabaseSync, key: string, now = Date.now()): voi
  * cards remain, and unpins it.
  */
 export function dropCard(db: DatabaseSync, key: string, now = Date.now()): void {
-  transaction(db, () => {
+  writeBoard(db, () => {
     move(db, key, null, now)
     unpin(db, key)
     unpin(db, childPinKey(key))
@@ -175,7 +225,7 @@ export function dropCard(db: DatabaseSync, key: string, now = Date.now()): void 
 
 /** Renames a live group. Throws for an unknown or dissolved group. */
 export function renameGroup(db: DatabaseSync, groupId: string, label: string): void {
-  transaction(db, () => {
+  writeBoard(db, () => {
     assertLive(db, groupId)
     stmt(db, 'UPDATE board_groups SET label = ? WHERE id = ?').run(label, groupId)
   })
@@ -183,7 +233,7 @@ export function renameGroup(db: DatabaseSync, groupId: string, label: string): v
 
 /** Dissolves the group outright; its cards are on their own again. Throws for an unknown group; a dissolved one stays as is. */
 export function ungroup(db: DatabaseSync, groupId: string, now = Date.now()): void {
-  transaction(db, () => {
+  writeBoard(db, () => {
     if (!stmt(db, 'SELECT 1 FROM board_groups WHERE id = ?').get(groupId)) throw new Error(`Unknown group ${groupId}`)
     dissolve(db, groupId, now)
     settle(db)
@@ -191,22 +241,25 @@ export function ungroup(db: DatabaseSync, groupId: string, now = Date.now()): vo
 }
 
 /**
- * Pins or unpins a card or child thread. A new pin goes last; a repeated pin keeps its time and place.
+ * Pins or unpins a card or child thread. The standalone card and direct child pin are two ways to pin the same session.
+ * A new pin goes last; a repeated pin keeps its time and place.
  * A group's key must name a live group.
  */
 export function setPinned(db: DatabaseSync, cardKey: string, pinned: boolean, now = Date.now()): void {
-  transaction(db, () => {
+  writeBoard(db, () => {
     const key = currentKey(db, cardKey)
+    const alias = childPinCardKey(key) ?? (isSessionCardKey(key) ? childPinKey(key) : null)
     if (pinned) {
       const card = parseCardKey(key)
       if (card?.kind === 'group') assertLive(db, card.groupId)
       // A group's members carry no pin: the group's pin covers them.
       if (groupOf(db, key) !== null) throw new Error('A card in a group is pinned through its group')
-      if (isPinned(db, key)) return
+      if (isPinned(db, key) || (alias !== null && isPinned(db, alias))) return
       const { last } = stmt(db, 'SELECT COALESCE(MAX(pin_position), 0) AS last FROM board_cards').get() as { last: number }
       setPin(db, key, now, last + 1)
     } else {
       unpin(db, key)
+      if (alias !== null) unpin(db, alias)
       settle(db)
     }
   })
@@ -218,15 +271,17 @@ export function setPinned(db: DatabaseSync, cardKey: string, pinned: boolean, no
  * nothing, when either key is not a pinned card.
  */
 export function movePin(db: DatabaseSync, cardKey: string, beforeCardKey: string | null): void {
-  transaction(db, () => {
-    const key = currentKey(db, cardKey)
-    const beforeKey = beforeCardKey === null ? null : currentKey(db, beforeCardKey)
-    const order = pinnedKeys(db)
+  writeBoard(db, () => {
+    const pins = pinnedKeys(db)
+    const resolve = (key: string) => pinKey(db, currentKey(db, key))
+    const key = resolve(cardKey)
+    const beforeKey = beforeCardKey === null ? null : resolve(beforeCardKey)
+    const order = [...pins.keys()]
     for (const k of [key, beforeKey]) if (k !== null && !order.includes(k)) throw new Error(`${k} is not pinned`)
     if (key === beforeKey) return
     const rest = order.filter((k) => k !== key)
     rest.splice(beforeKey === null ? rest.length : rest.indexOf(beforeKey), 0, key)
-    rest.forEach((k, i) => stmt(db, 'UPDATE board_cards SET pin_position = ? WHERE card_key = ?').run(i + 1, k))
+    rest.forEach((k, i) => stmt(db, 'UPDATE board_cards SET pin_position = ? WHERE card_key = ?').run(i + 1, pins.get(k)!))
   })
 }
 
@@ -238,7 +293,7 @@ export function movePin(db: DatabaseSync, cardKey: string, beforeCardKey: string
  */
 export function rekeyCard(db: DatabaseSync, from: string, to: string, now = Date.now()): boolean {
   if (from === to) return false
-  return transaction(db, () => {
+  return writeBoard(db, () => {
     // Direct child pins have no group. As with card pins, the old key's pin and position win if both exist.
     const childMoved = stmt(db, 'UPDATE OR REPLACE board_cards SET card_key = ? WHERE card_key = ?').run(childPinKey(to), childPinKey(from)).changes
     const old = stmt(db, 'SELECT group_id, pinned_at, pin_position FROM board_cards WHERE card_key = ?').get(from) as

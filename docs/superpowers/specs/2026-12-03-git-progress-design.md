@@ -1,4 +1,4 @@
-# Git progress on session cards (TOOL-22)
+# Git progress on session cards
 
 ## Intent
 

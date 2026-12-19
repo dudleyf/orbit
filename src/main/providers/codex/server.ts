@@ -58,7 +58,7 @@ export interface CodexServerRecord {
   binIdentity?: string
   /**
    * Which OPENROUTER_API_KEY the server was started with (serverEnvKey: a short hash, never the key; empty for none):
-   * Codex reads a shell key from its own environment (OpenRouter's route, TOOL-410), so a server started before the key
+   * Codex reads a shell key from its own environment (OpenRouter's route), so a server started before the key
    * was set or changed is restarted once idle. Absent on a record from before it: as none.
    */
   envKey?: string

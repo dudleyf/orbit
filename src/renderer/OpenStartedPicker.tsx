@@ -24,7 +24,7 @@ export function OpenStartedPicker({ settings, onSaving }: {
   return (
     <>
       <SettingRow label="New sessions" hint="Open the thread after sending or stay where you are while it runs.">
-        <DropdownSelect name="New sessions" options={OPTIONS} value={value} onValueChange={(next) => write(next, [[OPEN_STARTED_KEY, next]])} size="xs" hierarchy="secondary" />
+        <DropdownSelect name="New sessions" options={OPTIONS} value={value} onValueChange={(next) => write(next, [[OPEN_STARTED_KEY, next]])} hierarchy="secondary" />
       </SettingRow>
       {error && <SettingsError error={error} />}
     </>

@@ -6,7 +6,7 @@
 
 **Architecture:** A comparison is a new step with action `second_opinion`, `review` or `adopt`, linked to the run it is about through a `comparisons` row. Pure packet builders in `src/main/context/compare.ts` read one goal's rows and produce an opinion packet (question, constraints, source materials; never the answer or anything derived from it) or a review packet (the answer text or a content-addressed snapshot of the file version, the requirements, Chad's instructions). Comparison runs execute in a fresh folder under the data root, so a second opinion cannot read the first answer's files on disk. The renderer previews the packet (as with handoffs), and a Comparisons section shows original and result side by side.
 
-**Tech Stack:** as plans 1 and 2 (Electron 45, TypeScript strict, `node:sqlite`, React, vitest, `@section/design-system`, Playwright Electron for acceptance).
+**Tech Stack:** as plans 1 and 2 (Electron 45, TypeScript strict, `node:sqlite`, React, vitest, `@example/design-system`, Playwright Electron for acceptance).
 
 **Spec:** `docs/superpowers/specs/2026-11-25-orbit-design.md` (build step 8, "Context builder", "Artifacts and versions"), `docs/brief.md` ("Get a second opinion", "Review this work", acceptance case "Request both a second opinion and a review"), and the rulings files `docs/superpowers/plans/2026-11-25-orbit-core-rulings.md`, `2026-11-25-orbit-context-rulings.md`.
 

@@ -364,6 +364,12 @@ export class TerminalManager {
     return n
   }
 
+  /** Shell builtins and agent background jobs can look idle. A connector restart never hangs up a live terminal. */
+  hasRunningTerminal(): boolean {
+    for (const { info } of this.recs.values()) if (info.running) return true
+    return false
+  }
+
   /**
    * Orbit is quitting: every terminal is hung up, then the host is stopped once they have all exited or `waitMs` has
    * passed, whichever comes first.

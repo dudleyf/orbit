@@ -19,6 +19,7 @@ import { execFileSync } from 'node:child_process'
 import { closeSync, constants, existsSync, ftruncateSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { INTERNAL_TRAILER, summaryProblem } from './changeNotes.mjs'
+import { publicationCheck } from './publicPrivacy.mjs'
 import { pushEnv } from './pushEnv.mjs'
 
 const run = (cmd, args, cwd, opts) => execFileSync(cmd, args, { cwd, encoding: 'utf8', ...opts }).trim()
@@ -52,6 +53,12 @@ const hasOrigin = () => git(['remote']).split('\n').includes('origin')
 /** origin's URL, read once per run. */
 let originUrl
 const origin = () => (originUrl ??= git(['remote', 'get-url', 'origin']))
+
+let inspectPublication
+function checkPublic(tree, summary, env) {
+  inspectPublication ??= publicationCheck(gitDir, [origin(), ...git(['remote', 'get-url', '--push', '--all', 'origin']).split('\n')])
+  inspectPublication(tree, summary, `${env.GIT_AUTHOR_NAME} <${env.GIT_AUTHOR_EMAIL}>`)
+}
 
 /** The public mirror's author and committer, as commit-tree's environment; fails on a malformed ORBIT_PUBLIC_AUTHOR. */
 function publicAuthorEnv() {
@@ -186,6 +193,7 @@ function publish(summary, internal, authorEnv) {
   for (const commit of pending) {
     // A ship that changed nothing (its tree is the one before it) gets no commit, so no release note for nothing.
     if (commit.tree === tree) continue
+    checkPublic(commit.tree, commit.summary, authorEnv)
     const message = ['-m', commit.summary, ...(commit.internal ? ['-m', INTERNAL_TRAILER] : [])] // each -m is a paragraph
     head = git(['commit-tree', commit.tree, ...(head ? ['-p', head] : []), ...message], root, { env: authorEnv })
     tree = commit.tree
@@ -439,6 +447,13 @@ if (command === 'new' && slug) {
   if (behind !== '0') fail(`main has moved: run \`git merge main\` in ${target.path}, re-verify, rerun the gate, then ship`)
   const blocked = blocker(target.path)
   if (blocked) fail(blocked)
+  if (authorEnv) {
+    try {
+      checkPublic(git(['rev-parse', `${branch}^{tree}`]), summary, authorEnv)
+    } catch (err) {
+      fail(err.message)
+    }
+  }
   try {
     // The trailer paragraph records --internal on main too, so a later publish that replays this ship knows (unpublished).
     // --no-log: a user's merge.log would append the branch's commit subjects after the trailer, and publish would read
@@ -510,8 +525,8 @@ if (command === 'new' && slug) {
   lockMain() // released as this run ends
   try {
     publish(slug, internal, authorEnv)
-  } catch {
-    fail('publish failed (its message is above)')
+  } catch (err) {
+    fail(`publish failed: ${err.message}`)
   }
 } else {
   fail('usage: new <slug> | ship <slug> [--internal] "<summary>" | clean | publish [--internal] "<summary>"')

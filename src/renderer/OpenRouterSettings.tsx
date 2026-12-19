@@ -11,7 +11,6 @@ import { ModelsSettings } from './ModelsSettings'
 import { OpenExternal } from './openExternal'
 import { BandHeader, UsageLine } from './ProviderBand'
 import styles from './Settings.module.css'
-import shared from './shared.module.css'
 import { useAgents } from './state/useAgents'
 import { useAction } from './state/useAction'
 import { useOpenRouter } from './state/useOpenRouter'
@@ -103,11 +102,11 @@ export function OpenRouterSettings() {
             {hasKey && !editing ? (
               <div className={styles.keyForm}>
                 <Text variant="body-sm">Key set</Text>
-                <Button hierarchy="link" size="xs" aria-label={`Edit the ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => setEditing(true)}>
+                <Button hierarchy="link" aria-label={`Edit the ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => setEditing(true)}>
                   Edit
                 </Button>
                 {status?.source === 'keychain' && (
-                  <Button hierarchy="link" size="xs" aria-label={`Remove the saved ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => void run(removeKey)}>
+                  <Button hierarchy="link" aria-label={`Remove the saved ${OPENROUTER_NAME} key`} disabled={busy} onClick={() => void run(removeKey)}>
                     Remove
                   </Button>
                 )}
@@ -127,11 +126,11 @@ export function OpenRouterSettings() {
                     disabled={busy}
                     onChange={(e) => setKey(e.target.value)}
                   />
-                  <Button type="submit" hierarchy="secondary" size="xs" disabled={busy || !key.trim()}>
+                  <Button type="submit" hierarchy="secondary" disabled={busy || !key.trim()}>
                     Save
                   </Button>
                   {hasKey && (
-                    <Button hierarchy="link" size="xs" disabled={busy} onClick={closeField}>
+                    <Button hierarchy="link" disabled={busy} onClick={closeField}>
                       Cancel
                     </Button>
                   )}
@@ -160,10 +159,10 @@ export function OpenRouterSettings() {
   )
 }
 
-/** A link out to OpenRouter's site, its words kept as written (Button labels are otherwise title-cased). */
+/** A link out to OpenRouter's site. */
 function ExternalLink({ label, onClick }: { label: string; onClick(): void }) {
   return (
-    <Button hierarchy="link" size="xs" className={`${shared.verbatimControl} ${styles.lineLink}`} endIcon={<ArrowUpRight />} onClick={onClick}>
+    <Button hierarchy="link" className={styles.lineLink} endIcon={<ArrowUpRight />} onClick={onClick}>
       {label}
     </Button>
   )

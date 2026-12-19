@@ -200,7 +200,7 @@ function ItemEditor({
         <EffortPicker model={choice.model} provider={choice.provider} effort={choice.effort} disabled={action.busy} onPick={(effort) => pickModel({ ...choice, effort })} />
         {/* Also for a model of its own no longer offered, which shows as no pick: the way back to the shift model. */}
         {item.model !== null && (
-          <Button hierarchy="ghost" size="xs" disabled={action.busy} onClick={() => void save({ model: null, effort: null })}>
+          <Button hierarchy="ghost" disabled={action.busy} onClick={() => void save({ model: null, effort: null })}>
             Use the shift model
           </Button>
         )}
@@ -222,10 +222,10 @@ function ItemEditor({
           }}
         />
         <span className={styles.editEnd}>
-          <Button hierarchy="ghost" size="xs" disabled={action.busy} onClick={() => void action.run(() => onRemove(item.id))}>
+          <Button hierarchy="ghost" disabled={action.busy} onClick={() => void action.run(() => onRemove(item.id))}>
             Remove
           </Button>
-          <Button hierarchy="secondary" size="xs" onClick={onClose}>
+          <Button hierarchy="secondary" onClick={onClose}>
             Done
           </Button>
         </span>
@@ -257,7 +257,7 @@ export function RunItemRow({ item, onOpenSession }: { item: ShiftRunItem; onOpen
             {folderName(item.folder)}
           </Text>
           {item.runId !== null && onOpenSession && (
-            <Button hierarchy="ghost" size="xs" onClick={() => onOpenSession(item)}>
+            <Button hierarchy="ghost" onClick={() => onOpenSession(item)}>
               Open session
             </Button>
           )}

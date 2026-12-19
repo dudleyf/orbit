@@ -1,5 +1,5 @@
 /**
- * What a live probe may approve (TOOL-29 R13): a read of a probe skill's SKILL.md, or a probe skill's own command, each
+ * What a live probe may approve: a read of a probe skill's SKILL.md, or a probe skill's own command, each
  * checked in the shape its provider asks in, with exactly the arguments that operation takes. Anything else, an edit
  * naming a fixture SKILL.md included, is unexpected. Electron-free, so tests/main checks it without a live CLI.
  */

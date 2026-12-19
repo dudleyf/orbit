@@ -5,11 +5,17 @@ import { isObserved } from '../../shared/outside'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import { isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
+import type { ManagedRuns } from '../managedRuns'
+import { userInput } from '../providers/codex/adapter'
+import type { TurnSteerParams } from '../providers/codex/protocol/v2/TurnSteerParams'
+import type { TurnSteerResponse } from '../providers/codex/protocol/v2/TurnSteerResponse'
 import { heldElsewhere, sendInOrbit, type SessionsDeps } from '../sessions'
-import { stmt } from '../store/db'
-import { getRun, listOpenPendingForRun, openDelivery } from '../store/runs'
+import { stmt, transaction } from '../store/db'
+import { appendEvent, getRun, listOpenPendingForRun, openDelivery } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
+import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, type MobilePrompt } from './controls'
 import { attachmentHashInput, messageDetail, messageExcerpt, mobileAttachmentSupport, mobileMessage, type MessageDetail } from './message'
+import { mobileTheme } from './theme'
 
 export interface Target {
   id: string
@@ -17,10 +23,28 @@ export interface Target {
   folder: string
 }
 
+interface MobileRequestSource {
+  currentRequest(runId: string, providerRequestId: string): { request: unknown; generation: string } | undefined
+}
+
 export interface MobileDeps extends SessionsDeps {
-  supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'>
+  supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'> &
+    Partial<Pick<RunSupervisor, 'currentStopTurn' | 'interruptCurrentTurn' | 'heldFor'>>
   startingChoice?: () => AgentChoice
   claude: Pick<ClaudeAdapter, 'currentRequest'>
+  codex?: MobileRequestSource
+  gemini?: MobileRequestSource
+  interactive?: () => boolean
+  controlRevision?: () => number
+  work?: {
+    managed: Pick<ManagedRuns, 'mobileList' | 'mobileDraft' | 'state' | 'runNow'>
+    todosChanged(): void
+  }
+  /** Codex's strict steer, on Orbit's owning connection. Recheck current immediately before the native RPC write. */
+  steer?: {
+    current(runId: string, nativeRef: string, turnId: string): boolean
+    send(runId: string, params: TurnSteerParams, current: () => boolean): Promise<TurnSteerResponse | undefined>
+  }
 }
 
 export function targetOf(run: Run, home = false): Target | undefined {
@@ -60,14 +84,17 @@ function approval({ db, claude }: MobileDeps, run: Run) {
   return { id: pending.id, generation: live.generation, command, path }
 }
 
-function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean) {
+function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
+  controls?: NonNullable<ReturnType<typeof mobileTurn>>['wire'], prompt?: MobilePrompt) {
   const messages: string[] = []
   const roles: string[] = []
   const details: (MessageDetail | null)[] = []
   const page = {
     status: 'ok' as const, session, title: mobileTitle(run), messages, roles, details,
-    lastMessage: null as string | null, ...mobileAttachmentSupport,
+    lastMessage: null as string | null, ...mobileAttachmentSupport, theme: mobileTheme(db),
     folder: ask?.path ? run.folder + '\nRequested path: ' + ask.path : run.folder,
+    ...(controls ? { controls } : {}),
+    ...(prompt ? { prompt } : {}),
     ...(ask ? { command: ask.command, generation: ask.generation }
       : ask === undefined ? { blocked: 'Review this request on your Mac.' }
       : busy ? { blocked: 'Waiting for the Mac to finish.' } : {}),
@@ -94,13 +121,29 @@ function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<t
   return page
 }
 
+function receiptStatus(db: DatabaseSync, runId: string, id: string, status: unknown) {
+  const queued = queuedFor(db, runId) === id
+  return status === 'queued' && !queued ? 'dropped' : status === 'unknown' && queued ? 'sending' : status
+}
+
+/** Home receipts disclose only an operation status. The caller has already authenticated the current Home grant. */
+export function mobileHomeReceipt(db: DatabaseSync, card: string, operation: unknown) {
+  const match = /^([^:\s]{1,80}):[A-Za-z0-9_-]{43}$/.exec(card)
+  if (!match || typeof operation !== 'string' || !operation || operation.length > 80) return { status: 'denied' }
+  const id = card + ':' + operation
+  const prior = stmt(db, 'SELECT status FROM mobile_receipts WHERE id = ?').get(id)
+  return { status: String(receiptStatus(db, match[1]!, id, prior?.status) ?? 'missing') }
+}
+
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
 // middle of a write, the phone can look it up but never dispatch it again.
 export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean, card?: string) {
   const { db, supervisor } = deps
   const current = () => active() ? selected(deps, target, undefined, !!card) : undefined
+  const interactive = () => !!card && deps.interactive?.() === true
+  const controlledTurn = (run: Run) => mobileTurn(deps, run, !!queuedFor(db, run.id), !!listOpenPendingForRun(db, run.id).length)
   const denied = { status: 'denied' }
-  return async (sender: string, raw: unknown) => {
+  return async (sender: string, raw: unknown): Promise<ReturnType<typeof snapshot> | { status: string }> => {
     if (sender !== peer || !isRecord(raw)) return denied
     const run = current()
     if (!run) return denied
@@ -108,11 +151,81 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const busy = run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || !!openDelivery(db, run.id)
     const ask = approval(deps, run)
     const session = card ?? run.id
-    if (action === 'read') return snapshot(db, run, session, ask, busy)
+    if (action === 'read') return snapshot(db, run, session, ask, busy,
+      interactive() ? controlledTurn(run)?.wire : undefined,
+      interactive() && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined)
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation
     const prior = stmt(db, 'SELECT hash, status FROM mobile_receipts WHERE id = ?').get(id)
-    if (action === 'receipt') return { status: prior ? String(prior.status) : 'missing' }
+    const priorStatus = receiptStatus(db, run.id, id, prior?.status)
+    if (action === 'receipt') return { status: priorStatus ? String(priorStatus) : 'missing' }
+    if (controlActions.has(action)) {
+      if (!interactive()) return denied
+      // A later opt-in must never authorize an earlier pending write.
+      const revision = deps.controlRevision?.()
+      const interactiveRun = () => interactive() && deps.controlRevision?.() === revision ? current() : undefined
+      if (raw.images !== undefined || Buffer.byteLength(JSON.stringify(raw)) >= 8192) return { status: 'invalid' }
+      const field = action === 'stop' ? 'confirmed' : action === 'answer' ? 'answers'
+        : action === 'queue' || action === 'steer' ? 'text' : undefined
+      if (Object.keys(raw).some(key => !['action', 'id', 'session', 'generation'].includes(key) && key !== field)) return { status: 'invalid' }
+      const hash = createHash('sha256').update(JSON.stringify([session, action, generation, text, raw.answers, raw.confirmed])).digest('hex')
+      if (prior) return { status: prior.hash === hash ? String(priorStatus) : 'conflict' }
+      const turn = controlledTurn(run)
+      const prompt = ask === undefined ? mobilePrompt(deps, run) : undefined
+      const control = action === 'queue' || action === 'steer' || action === 'stop'
+      if (typeof generation !== 'string' || generation !== (control ? turn?.wire.generation : prompt?.wire.generation)) {
+        return { status: 'stale' }
+      }
+      const message = action === 'queue' || action === 'steer' ? mobileMessage(text, undefined) : undefined
+      const answer = prompt && mobileAnswer(prompt, action, raw.answers)
+      if ((action === 'stop' && raw.confirmed !== true) || ((action === 'queue' || action === 'steer') && !message) ||
+          (!control && !answer)) return { status: 'invalid' }
+      if (action === 'queue' && (!turn?.wire.queue || supervisor.heldFor?.(run.id).length)) return { status: 'busy' }
+      if (action === 'steer' && !turn?.wire.steer) return { status: 'stale' }
+      stmt(db, 'INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,?)').run(id, hash, action === 'queue' ? 'queued' : 'unknown')
+      if (action === 'queue' && turn && message) {
+        queueFollowUp(deps, run.id, id, turn.start, active, interactiveRun, (next, guard) =>
+          sendInOrbit(deps, next, { text: message.text, images: [] }, Object.assign(guard, { existingSessionOnly: true })))
+        return { status: 'queued' }
+      }
+      const sameTurn = () => {
+        const next = interactiveRun()
+        return next && controlledTurn(next)?.wire.generation === generation ? next : undefined
+      }
+      let status = 'unknown'
+      try {
+        if (action === 'stop') {
+          const stopped = turn?.stopTurn && await supervisor.interruptCurrentTurn?.(run.id, turn.stopTurn, () => !!sameTurn())
+          if (stopped && turn && active()) dropQueuedFollowUp(db, run.id, turn.start)
+          status = stopped ? 'stopRequested' : 'stale'
+        } else if (action === 'steer' && turn?.codexTurn && message && deps.steer) {
+          const stillSteerable = () => {
+            const next = sameTurn()
+            return !!next && controlledTurn(next)?.wire.steer === true
+          }
+          const result = stillSteerable() ? await deps.steer.send(run.id, {
+            threadId: target.nativeRef, expectedTurnId: turn.codexTurn, input: userInput({ text: message.text, images: [] }),
+          }, stillSteerable) : undefined
+          status = !result ? 'stale' : result.turnId === turn.codexTurn ? 'accepted' : 'unknown'
+        } else if (prompt && answer) {
+          const result = await supervisor.answer(prompt.id, answer, {
+            generation: prompt.nativeGeneration,
+            current: () => {
+              const next = interactiveRun()
+              return !!next && mobilePrompt(deps, next)?.wire.generation === generation
+            },
+          })
+          status = result.ok ? 'answered' : 'stale'
+        }
+      } catch { /* A provider may have received the write. Keep the receipt reserved. */ }
+      transaction(db, () => {
+        if (action === 'steer' && status === 'accepted' && message && getRun(db, run.id)?.nativeRef === target.nativeRef) {
+          appendEvent(db, run.id, { type: 'message', role: 'user', text: message.text, final: true, steer: true })
+        }
+        if (active()) stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
+      })
+      return active() ? { status } : denied
+    }
     const message = action === 'reply' ? mobileMessage(text, raw.images) : undefined
     if (action === 'reply' && !message) return { status: 'invalid' }
     const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation,

@@ -61,7 +61,7 @@ async function relay(socket: string, run: string, lines: object[], onLine?: (m: 
   return out
 }
 
-describe('how long one call may take (TOOL-376)', () => {
+describe('how long one call may take', () => {
   it('each layer answers before the one around it: a wait before its relay, the relay before its CLI', () => {
     for (const provider of ['claude', 'codex', 'gemini'] as const) {
       expect(waitBudgetMs(provider)).toBeGreaterThan(0)

@@ -46,6 +46,10 @@ export interface UpdaterDeps {
   onChange(state: UpdateState): void
   /** Quits Orbit the way Cmd+Q does, through the quit guard (app.quit). */
   quit(): void
+  /** A version-specific, user-facing confirmation for a connector request. */
+  confirmRestart(version: string, signal?: AbortSignal): Promise<boolean>
+  /** The quit guard waits for idle after confirmation, and calls cancel if the request is superseded. */
+  restartWhenIdle(cancel: () => void): void
   /**
    * The install failed. It starts only once the quit guard prepared the quit (the runs let go, new starts refused), so
    * Orbit cannot carry on: it says why, then quits.
@@ -58,6 +62,12 @@ export interface UpdaterDeps {
   onRestartAbandoned(): void
   log(message: string): void
 }
+
+interface StagedUpdate {
+  version: string
+  valid: boolean
+}
+type Restart = { kind: 'manual' | 'installing' } | { kind: 'idle'; offer: StagedUpdate }
 
 /**
  * The packaged app's updates: a check at start(), every four hours, when Orbit's window comes to the front (at most once
@@ -74,8 +84,8 @@ export interface UpdaterDeps {
  * check that stages can still restart Orbit through MacUpdater's own listener.
  */
 export class Updater {
-  /** The downloaded version, which the next restart installs; null until one is, or once it failed. */
-  private version: string | null = null
+  /** Only native staging certifies the offer. A subsequent Squirrel error makes an exact restart unsafe. */
+  private staged: StagedUpdate | null = null
   /** The version being downloaded, until Squirrel staged it or it failed; null when none is. */
   private downloading: string | null = null
   /** The version electron-updater finished downloading, which Squirrel is staging; null when none is. */
@@ -87,8 +97,8 @@ export class Updater {
   /** When the last check started (epoch ms). */
   private lastCheck = -Infinity
   private timer: NodeJS.Timeout | null = null
-  /** Chad asked to restart into the update ('asked'), and the quit guard let that quit through ('installing'). */
-  private restart: 'none' | 'asked' | 'installing' = 'none'
+  private restart: Restart | null = null
+  private confirming = false
   private disposed = false
 
   constructor(
@@ -98,7 +108,15 @@ export class Updater {
   ) {}
 
   state(): UpdateState {
-    return { ready: this.version, downloading: this.downloading, failed: this.failed }
+    return { ready: this.staged?.version ?? null, downloading: this.downloading, failed: this.failed }
+  }
+
+  get stagedVersion(): string | null {
+    return this.staged?.valid ? this.staged.version : null
+  }
+
+  get restartRequestedVersion(): string | null {
+    return this.restart?.kind === 'idle' ? this.restart.offer.version : null
   }
 
   start(): void {
@@ -108,15 +126,18 @@ export class Updater {
     })
     this.staging.on('update-downloaded', () => {
       if (this.fetched === null) return
-      this.version = this.fetched
+      const version = this.fetched
       this.fetched = null
-      this.settle(this.version, null)
+      this.staged = { version, valid: true }
+      if (this.restart?.kind === 'idle') this.abandonRestart()
+      this.settle(version, null)
     })
     this.updater.on('error', (err) => this.deps.log(`[orbit] update failed: ${errorMessage(err)}`))
     this.staging.on('error', (err) => {
       const message = errorMessage(err)
       // The install Chad asked for failed: the update and the restart go.
-      if (this.restart === 'installing') return this.dropRestart(message, true)
+      if (this.restart?.kind === 'installing' || this.restart?.kind === 'idle') return this.dropRestart(message)
+      if (this.staged) this.staged = { ...this.staged, valid: false }
       // Squirrel was staging a newer download, fetched in full (its download already resolved): that download failed.
       if (this.fetched !== null) {
         const version = this.fetched
@@ -125,7 +146,7 @@ export class Updater {
       }
       // Squirrel was still fetching one: the download's own rejection settles it. Otherwise the staged update is in doubt:
       // a restart waiting on the quit guard does not go into it (with none asked it stays on offer, as before).
-      if (this.restart === 'asked' && this.downloading === null) this.dropRestart(message, false)
+      if (this.restart?.kind === 'manual' && this.downloading === null) this.dropRestart(message)
     })
     this.checkIfStale()
     this.timer = setInterval(() => this.checkIfStale(), CHECK_INTERVAL_MS)
@@ -134,14 +155,18 @@ export class Updater {
   /** Looks for the newest release now (Chad asked) and starts downloading it. Rejects with why when the check fails. */
   async checkNow(): Promise<UpdateState> {
     // A restart into the downloaded update is under way: nothing newer is fetched over it.
-    if (this.restart !== 'none') return this.state()
+    if (this.restart || this.disposed) return this.state()
     this.lastCheck = Date.now()
     const result = await this.updater.checkForUpdates()
+    if (this.restart || this.disposed) return this.state()
     if (result === null) throw new Error('Updates come only with the packaged app')
     const latest = result.updateInfo.version
-    if (shouldDownload(latest, result.isUpdateAvailable, this.state())) {
+    const state = this.state()
+    // Retry an invalidated offer at the same version without allowing a downgrade.
+    if (this.staged?.valid === false && latest === state.ready) state.ready = null
+    if (shouldDownload(latest, result.isUpdateAvailable, state)) {
       // electron-updater joins a download under way rather than starting another, so a newer one waits for it.
-      if (this.downloading === null) this.download(latest)
+      if (this.downloading === null) void this.download(latest)
       else this.newerSeen = true
     }
     return this.state()
@@ -158,14 +183,44 @@ export class Updater {
 
   /** Chad asked to restart into the update: Orbit quits through the quit guard, and installOnQuit takes it from there. */
   install(): void {
-    if (this.version === null) throw new Error('No update is downloaded yet')
-    this.restart = 'asked'
+    if (this.disposed) throw new Error('Orbit is quitting')
+    if (!this.staged) throw new Error('No update is downloaded yet')
+    this.restart = { kind: 'manual' }
     this.deps.quit()
+  }
+
+  /** An exact, staged release can restart only after local confirmation and the quit guard's idle check. */
+  async requestRestart(version: string, signal?: AbortSignal): Promise<boolean> {
+    const offer = this.staged
+    const requireOffer = () => {
+      if (this.disposed) throw new Error('Orbit is quitting')
+      if (!offer?.valid || offer.version !== version || offer !== this.staged) {
+        throw new Error('The requested version is not the staged update. Read Orbit update status and try again.')
+      }
+      if (this.downloading !== null || this.fetched !== null) throw new Error('An update is downloading or staging. Try again when it settles.')
+      if (this.restart) throw new Error('Orbit already has a restart in progress')
+      return offer
+    }
+    if (signal?.aborted) return false
+    if (this.confirming) throw new Error('Orbit already has an update confirmation open')
+    requireOffer()
+    this.confirming = true
+    try {
+      if (!(await this.deps.confirmRestart(version, signal)) || signal?.aborted) return false
+      const request = { kind: 'idle', offer: requireOffer() } as const
+      this.deps.restartWhenIdle(() => {
+        if (this.restart === request) this.restart = null
+      })
+      this.restart = request
+      return true
+    } finally {
+      this.confirming = false
+    }
   }
 
   /** Chad came back to Orbit before the quit went ahead: it no longer restarts into the update. */
   cancelRestart(): void {
-    if (this.restart === 'asked') this.restart = 'none'
+    if (this.restart?.kind === 'manual') this.restart = null
   }
 
   /**
@@ -174,13 +229,15 @@ export class Updater {
    * quit, while Orbit says why before it quits (onInstallFailed).
    */
   installOnQuit(): boolean {
-    if (this.restart !== 'asked' || this.version === null) return false
-    this.restart = 'installing'
+    const request = this.restart
+    if (!request || request.kind === 'installing' || !this.staged) return false
+    if (request.kind === 'idle' && (request.offer !== this.staged || this.downloading !== null)) return false
+    this.restart = { kind: 'installing' }
     try {
       this.updater.quitAndInstall()
     } catch (err) {
       this.deps.log(`[orbit] restart into the update failed: ${errorMessage(err)}`)
-      this.abandon(errorMessage(err), true)
+      this.abandonRestart(errorMessage(err))
     }
     return true
   }
@@ -190,17 +247,19 @@ export class Updater {
    * prepared, so Chad hears why and Orbit quits (onInstallFailed); a restart still waiting on the quit guard just does
    * not happen, and the guard stands down.
    */
-  private abandon(message: string, installing: boolean): void {
-    this.restart = 'none'
+  private abandonRestart(message = ''): void {
+    const installing = this.restart?.kind === 'installing'
+    this.restart = null
     if (installing) this.deps.onInstallFailed(message)
     else this.deps.onRestartAbandoned()
   }
 
   /** Squirrel failed the update on offer: it goes, with the restart into it. */
-  private dropRestart(message: string, installing: boolean): void {
-    this.version = null
+  private dropRestart(message: string): void {
+    if (this.restart?.kind === 'idle') this.failed = message
+    this.staged = null
     this.changed()
-    this.abandon(message, installing)
+    this.abandonRestart(message)
   }
 
   /** Orbit is quitting: no more looks, timed or on focus. */
@@ -214,17 +273,19 @@ export class Updater {
     this.deps.onChange(this.state())
   }
 
-  private download(version: string): void {
+  private async download(version: string): Promise<void> {
     this.downloading = version
     this.failed = null
     this.changed()
     // Its promise resolves once Squirrel has fetched it, before staging, so success settles on Staging's event. A failure
     // (Squirrel's included) rejects, and is also emitted as 'error', which logs it.
-    this.updater.downloadUpdate().catch((err: unknown) => {
+    try {
+      await this.updater.downloadUpdate()
+    } catch (err) {
       // Nothing failed stays fetched, so a later staging never offers it.
       if (this.fetched === version) this.fetched = null
       this.settle(version, `Orbit ${version} did not download: ${errorMessage(err)}`)
-    })
+    }
   }
 
   /** The download of `version` ended: staged (failure null) or failed. A newer release seen meanwhile is looked for now. */

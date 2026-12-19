@@ -39,7 +39,7 @@ function runningAnswer(items: readonly ThreadItem[]): Extract<ThreadItem, { kind
 }
 
 /**
- * The end of a thread while its session's turn runs (TOOL-395): Working's spinning arc beside what the agent is thinking
+ * The end of a thread while its session's turn runs: Working's spinning arc beside what the agent is thinking
  * about (its headline), the step it is on under that (its newest tool call, else its newest line), and how long the
  * turn has run. Without a headline the step leads alone; with neither, "Working". Each line is cut to fit and named in
  * full on hover, so the thread does not move as the words change. It is a polite live region: a screen reader hears

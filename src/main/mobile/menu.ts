@@ -12,14 +12,14 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   const bin = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'), 'bin')
   if (!existsSync(join(bin, 'orbit-mobile')) || !existsSync(join(bin, 'orbit-pairing'))) return
   const host = new MobileHost(deps, safeStorage, pairing => mobilePipe(bin, pairing), () => {
-    void dialog.showMessageBox({ message: 'Orbit Mobile couldn’t connect', detail: 'Check the network, Keychain and selected session. Try again in Settings → Mobile.' })
+    void dialog.showMessageBox({ message: 'Couldn’t connect to your iPhone', detail: 'Check the network, Keychain and selected session. Try again in Settings → Mobile.' })
   }, changed)
   host.start()
 
   function status(): MobileStatus {
     const { state, revision } = host
     if (state === 'connecting') return { state: host.hasGrant ? 'restoring' : 'pairing', revision }
-    if (state === 'paired') return { state: host.target === 'home' ? 'home' : 'session', revision }
+    if (state === 'paired') return host.target === 'home' ? { state: 'home', revision, interactive: host.interactive, workEnabled: host.workEnabled } : { state: 'session', revision }
     return { state, revision }
   }
 
@@ -51,6 +51,17 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
       ].join('\n\n')
       if (await confirm(shown, 'Give this iPhone access to Orbit Home?', detail, 'Show QR code')) host.start('home')
     }
+    if (state === 'paired' && host.target === 'home') {
+      if (action === 'disableControls') return host.setControls(false)
+      if (action === 'enableControls' && !host.workEnabled) {
+        const detail = [
+          'Your iPhone can pin cards, search conversations, preview changes and receive private status updates.',
+          'It can add and complete tasks, review shifts and start agents on this Mac.',
+          'It can also queue messages, steer or stop sessions, answer questions and approve supported actions once. Agents can change files or run commands.',
+        ].join('\n\n')
+        if (await confirm(shown, 'Allow session controls on this iPhone?', detail, 'Allow controls')) await host.setControls(true)
+      }
+    }
     if (action === 'revoke' && (state === 'offline' || state === 'paired')) {
       const detail = 'This iPhone will lose access to Orbit on this Mac. To connect again, you’ll need a new pairing code.'
       if (await confirm(shown, 'Revoke iPhone access?', detail, 'Revoke access')) host.revoke()
@@ -61,7 +72,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
     const state = host.state
     const shown = host.revision
     const click = (action: MobileAction) => () => {
-      void act(action, shown).catch(() => dialog.showErrorBox('Orbit Mobile', action === 'revoke'
+      void act(action, shown).catch(() => dialog.showErrorBox('iPhone pairing', action === 'revoke'
         ? 'Could not remove the saved pairing. Try revoking access again before restarting Orbit.'
         : 'Could not open pairing. Try again in Settings → Mobile.'))
     }
@@ -101,7 +112,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   }
   return {
     status, act,
-    item: (): MenuItemConstructorOptions => ({ label: 'Orbit Mobile', submenu: submenu() }),
+    item: (): MenuItemConstructorOptions => ({ label: 'Orbit for iPhone', submenu: submenu() }),
     stop: () => host.stop(),
   }
 }

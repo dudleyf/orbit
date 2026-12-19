@@ -1,7 +1,7 @@
 import type { Provider } from './types'
 
 /**
- * The providers whose sessions Orbit can open to their maker's phone app (TOOL-305): Claude (Remote Control, to the
+ * The providers whose sessions Orbit can open to their maker's phone app: Claude (Remote Control, to the
  * Claude app and claude.ai/code) and Codex (remote control, to the ChatGPT app's Codex tab). Gemini has none Orbit can
  * reach: agy's ACP server, which Orbit runs, takes no remote control.
  */

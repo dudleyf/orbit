@@ -55,11 +55,11 @@ export function UpdateSettings({ bridge, onInstall }: { bridge: Pick<OrbitBridge
           {version === null ? 'Version' : `Version ${version}`}
         </Text>
         {state.ready !== null ? (
-          <Button hierarchy="secondary" size="xs" onClick={() => void restart.run(onInstall)} disabled={restart.busy}>
+          <Button hierarchy="secondary" onClick={() => void restart.run(onInstall)} disabled={restart.busy}>
             Restart to update
           </Button>
         ) : (
-          <Button hierarchy="secondary" size="xs" onClick={check} disabled={busy}>
+          <Button hierarchy="secondary" onClick={check} disabled={busy}>
             {busy ? 'Checking…' : 'Check for updates'}
           </Button>
         )}

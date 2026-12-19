@@ -18,7 +18,7 @@ import {
 const fixture = (name: string): string => readFileSync(join(__dirname, '../../fixtures/gemini', name), 'utf8')
 const lines = (name: string): string[] => fixture(name).split('\n').filter(Boolean)
 
-const REF = '9b641ed2-90bc-4c8a-9c84-f84ab0cc8ca4'
+const REF = '00000001-0000-4000-8000-000000000093'
 let home: string
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'orbit-agy-'))
@@ -62,8 +62,8 @@ describe('userRequestText', () => {
 
 describe('readGeminiHistory', () => {
   it('reads a completed turn with its answer, then a turn whose last step is an API error as failed', async () => {
-    write(fixture('full-write-and-run.jsonl'), 'ea73606f-285f-4870-a512-a63f1c9d3aed')
-    const history = await readGeminiHistory('ea73606f-285f-4870-a512-a63f1c9d3aed', home)
+    write(fixture('full-write-and-run.jsonl'), '00000001-0000-4000-8000-0000000000d1')
+    const history = await readGeminiHistory('00000001-0000-4000-8000-0000000000d1', home)
     expect(history).toEqual({
       turns: [
         {
@@ -71,20 +71,20 @@ describe('readGeminiHistory', () => {
           status: 'completed',
           assistantFinal: 'Created [hello.txt](file:///tmp/orbit-acp-probe/ws/hello.txt) and ran `cat hello.txt`, which printed:\n\n```\norbit\n```',
           // Each turn starts at its prompt step.
-          startedAt: '2026-12-02T15:59:01Z',
-          endedAt: '2026-12-02T15:59:19Z',
+          startedAt: '2025-03-19T15:59:01Z',
+          endedAt: '2025-03-19T15:59:19Z',
         },
         {
           userText: 'What word is in hello.txt? Answer from memory, no tools. Then count slowly from 1 to 200, one number per line.',
           status: 'failed',
           assistantFinal: null,
-          startedAt: '2026-12-02T15:59:51Z',
-          endedAt: '2026-12-02T15:59:51Z',
+          startedAt: '2025-03-19T15:59:51Z',
+          endedAt: '2025-03-19T15:59:51Z',
         },
       ],
-      lastActivityAt: '2026-12-02T15:59:51Z',
+      lastActivityAt: '2025-03-19T15:59:51Z',
       precision: 's',
-      startedAt: '2026-12-02T15:59:01Z',
+      startedAt: '2025-03-19T15:59:01Z',
       // Recorded as gemini-4-hydrogen-high: the catalog id, without the thinking level.
       model: 'gemini-4-hydrogen',
     })
@@ -118,14 +118,14 @@ describe('readGeminiHistory', () => {
       [
         'Write notes.txt with lines a, b, c; then edit it to change b to B; then view the first 5 lines of big.txt with your file viewer; then run `ls missing-dir`; then say done.',
         'completed',
-        '2026-12-02T16:36:13Z',
+        '2025-03-19T16:36:13Z',
       ],
-      ['What color is this image? One word.', 'completed', '2026-12-02T16:36:16Z'],
+      ['What color is this image? One word.', 'completed', '2025-03-19T16:36:16Z'],
       ['Count from 1 to 300, one number per line, no tools.', 'in_progress', null],
     ])
     expect(history?.turns[0]!.assistantFinal).toMatch(/^Done\.\n\n- Created and edited \[notes\.txt\]/)
     expect(history?.turns[1]!.assistantFinal).toBe('Red')
-    expect(history?.lastActivityAt).toBe('2026-12-02T16:36:31Z')
+    expect(history?.lastActivityAt).toBe('2025-03-19T16:36:31Z')
   })
 
   it('reads a turn waiting on an approval as in progress', async () => {
@@ -136,7 +136,7 @@ describe('readGeminiHistory', () => {
         userText: expect.stringMatching(/^Write notes\.txt with lines a, b, c;/),
         status: 'in_progress',
         assistantFinal: null,
-        startedAt: '2026-12-02T16:34:37Z',
+        startedAt: '2025-03-19T16:34:37Z',
         endedAt: null,
       },
     ])
@@ -163,7 +163,7 @@ describe('readGeminiHistory', () => {
     expect(failed?.turns.at(-1)?.status).toBe('failed')
     expect(failed?.step).toBeUndefined()
     // A later response with neither a call nor text: the turn still runs, on the step before it.
-    const empty = JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-02T16:34:40Z', model: 'gemini-4-hydrogen-high' })
+    const empty = JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2025-03-19T16:34:40Z', model: 'gemini-4-hydrogen-high' })
     write([waiting, toolCall, empty].join('\n') + '\n')
     const running = await readGeminiHistory(REF, home)
     expect(running?.turns.at(-1)?.status).toBe('in_progress')
@@ -174,7 +174,7 @@ describe('readGeminiHistory', () => {
     const [waiting] = lines('full-awaiting-permission.jsonl')
     let index = 1
     const response = (fields: object) =>
-      JSON.stringify({ step_index: index++, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-02T16:34:40Z', model: 'gemini-4-hydrogen-high', ...fields })
+      JSON.stringify({ step_index: index++, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2025-03-19T16:34:40Z', model: 'gemini-4-hydrogen-high', ...fields })
     const thinkingOnly = response({ thinking: '**Checking the layout constraints**\n\nThe card grows past its column.' })
     const call = { name: 'run_command', args: { CommandLine: 'pnpm test' } }
     const stepOf = async (...steps: string[]) => {
@@ -199,7 +199,7 @@ describe('readGeminiHistory', () => {
     write([waiting, toolCall, nextPrompt].join('\n') + '\n')
     const history = await readGeminiHistory(REF, home)
     expect(history?.turns.map((t) => [t.status, t.endedAt])).toEqual([
-      ['interrupted', '2026-12-02T16:34:37Z'],
+      ['interrupted', '2025-03-19T16:34:37Z'],
       ['in_progress', null],
     ])
   })
@@ -210,7 +210,7 @@ describe('readGeminiHistory', () => {
     write(all.slice(0, 6).join('\n') + '\n' + nextPrompt.slice(0, 80))
     const history = await readGeminiHistory(REF, home)
     expect(history?.turns.map((t) => t.status)).toEqual(['completed'])
-    expect(history?.lastActivityAt).toBe('2026-12-02T15:59:19Z')
+    expect(history?.lastActivityAt).toBe('2025-03-19T15:59:19Z')
   })
 
   it('is null when there is no record, or the ref could not name one', async () => {
@@ -249,7 +249,7 @@ describe('readGeminiHistory', () => {
       const history = await readGeminiHistory(REF, home)
       expect(history?.turns).toHaveLength(1)
       expect(history?.turns[0]).toMatchObject({ userText: expect.stringMatching(/^Create a file hello\.txt/), status: 'completed' })
-      expect(history?.startedAt).toBe('2026-12-02T15:59:01Z')
+      expect(history?.startedAt).toBe('2025-03-19T15:59:01Z')
     })
 
     it('reads further back when the last step alone is larger than the window', async () => {

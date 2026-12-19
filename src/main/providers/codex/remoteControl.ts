@@ -1,5 +1,5 @@
 /**
- * Codex remote control for Orbit's own app-server (TOOL-305): while Chad's `codex.remoteControl` setting is on, the
+ * Codex remote control for Orbit's own app-server: while Chad's `codex.remoteControl` setting is on, the
  * server Orbit's Codex sessions run on holds this Mac's one phone connection, so they show in the ChatGPT app's Codex
  * tab. Codex allows one such connection per Mac: while another app holds it (the ChatGPT app, with Control this Mac on),
  * the server keeps asking on its own and takes it once it is free; Orbit says 'in-use' meanwhile. Electron-free.

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHECK_INTERVAL_MS, FOCUS_CHECK_GAP_MS, Updater, type AutoUpdaterLike } from '../../src/main/updater'
 import { QuitGuard } from '../../src/main/quitGuard'
 import type { UpdateState } from '../../src/shared/types'
+import { deferred } from '../deferred'
 
 /** The running Orbit's version, which a check compares the newest release with. */
 const RUNNING = '0.1.0'
@@ -88,6 +89,7 @@ beforeEach(() => {
   abandoned = 0
   log = vi.fn()
   updater = new Updater(fake, staging, {
+    ...noDeps,
     onChange: (s) => ready.push(s.ready),
     quit: () => quits++,
     onInstallFailed: (m) => failed.push(m),
@@ -102,11 +104,141 @@ const downloaded = (version: string) => {
   staging.emit('update-downloaded')
 }
 
-const noDeps = { onChange: () => {}, quit: () => {}, onInstallFailed: () => {}, onRestartAbandoned: () => {}, log: () => {} }
+const noDeps = {
+  onChange: () => {}, quit: () => {}, onInstallFailed: () => {}, onRestartAbandoned: () => {}, log: () => {},
+  confirmRestart: async () => false, restartWhenIdle: () => {},
+}
 
 afterEach(() => {
   updater.dispose()
   vi.useRealTimers()
+})
+
+describe('connector restarts', () => {
+  function wireConnector() {
+    let busy = true
+    const prepare = vi.fn(async () => {})
+    const ask = vi.fn(async () => 'quit' as const)
+    const confirmRestart = vi.fn<ConstructorParameters<typeof Updater>[2]['confirmRestart']>(async () => true)
+    const quit = vi.fn()
+    const guard = new QuitGuard({ activeTurns: () => 0, prepare, ask, quit, hide: () => {}, quitDropped: () => updater.cancelRestart() })
+    updater = new Updater(fake, staging, {
+      ...noDeps,
+      quit,
+      confirmRestart,
+      restartWhenIdle: (cancel) => guard.restartWhenIdle(() => busy, cancel),
+      onRestartAbandoned: () => guard.standDown(),
+    })
+    updater.start()
+    downloaded('0.2.0')
+    return { guard, prepare, ask, confirmRestart, quit, setBusy: (value: boolean) => { busy = value } }
+  }
+
+  it('only prepares after native approval and idle, then installs the exact staged release through the normal quit', async () => {
+    const { guard, ask, prepare, confirmRestart, quit, setBusy } = wireConnector()
+    await expect(updater.requestRestart('0.2.0')).resolves.toBe(true)
+    expect(confirmRestart).toHaveBeenCalledWith('0.2.0', undefined)
+    expect(updater.restartRequestedVersion).toBe('0.2.0')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(quit).not.toHaveBeenCalled()
+    expect(ask).not.toHaveBeenCalled()
+    setBusy(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(quit).toHaveBeenCalledTimes(1)
+    expect(guard.holds()).toBe(false)
+    expect(updater.installOnQuit()).toBe(true)
+    expect(updater.installOnQuit()).toBe(false)
+    expect(fake.installs).toBe(1)
+  })
+
+  it('decline, aborted relay and stale versions cannot arm or leave a confirmation in progress', async () => {
+    const { prepare, confirmRestart } = wireConnector()
+    await expect(updater.requestRestart('0.1.9')).rejects.toThrow('staged update')
+    expect(confirmRestart).not.toHaveBeenCalled()
+    confirmRestart.mockResolvedValueOnce(false)
+    await expect(updater.requestRestart('0.2.0')).resolves.toBe(false)
+    const controller = new AbortController()
+    const answer = deferred<boolean>()
+    confirmRestart.mockReturnValueOnce(answer.promise)
+    const prompt = updater.requestRestart('0.2.0', controller.signal)
+    await expect(updater.requestRestart('0.2.0')).rejects.toThrow('confirmation open')
+    controller.abort()
+    answer.resolve(true)
+    await expect(prompt).resolves.toBe(false)
+    expect(updater.restartRequestedVersion).toBeNull()
+    expect(prepare).not.toHaveBeenCalled()
+    confirmRestart.mockRejectedValueOnce(new Error('window closed'))
+    await expect(updater.requestRestart('0.2.0')).rejects.toThrow('window closed')
+    await expect(updater.requestRestart('0.2.0')).resolves.toBe(true)
+  })
+
+  it('requires a stable staged release before asking, and revalidates the offer after asking', async () => {
+    const { confirmRestart, prepare } = wireConnector()
+    const answer = deferred<boolean>()
+    confirmRestart.mockReturnValueOnce(answer.promise)
+    const prompt = updater.requestRestart('0.2.0')
+    fake.newest = '0.3.0'
+    await updater.checkNow()
+    fake.fetchDownload()
+    expect(updater.stagedVersion).toBe('0.2.0')
+    staging.emit('update-downloaded')
+    answer.resolve(true)
+    await expect(prompt).rejects.toThrow('staged update')
+    expect(updater.stagedVersion).toBe('0.3.0')
+    expect(updater.restartRequestedVersion).toBeNull()
+
+    fake.newest = '0.4.0'
+    await updater.checkNow()
+    await expect(updater.requestRestart('0.3.0')).rejects.toThrow('downloading or staging')
+    expect(confirmRestart).toHaveBeenCalledTimes(1)
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  it('does not download a newer release from a check that resolves after approval', async () => {
+    const { guard } = wireConnector()
+    const finish = deferred<Check>()
+    fake.nextCheck = () => finish.promise
+    await settle()
+    const check = updater.checkNow()
+    await expect(updater.requestRestart('0.2.0')).resolves.toBe(true)
+    finish.resolve(finds('0.3.0'))
+    expect(await check).toEqual({ ready: '0.2.0', downloading: null, failed: null })
+    expect(fake.downloads).toBe(0)
+    guard.activated()
+    expect(updater.restartRequestedVersion).toBeNull()
+    fake.newest = '0.3.0'
+    fake.nextCheck = async () => finds(fake.newest)
+    await updater.checkNow()
+    expect(fake.downloads).toBe(1)
+  })
+
+  it.each(['reactivation', 'native failure', 'restaging'] as const)('drops the pending restart on %s', async (event) => {
+    const { guard, prepare, setBusy } = wireConnector()
+    await updater.requestRestart('0.2.0')
+    await vi.advanceTimersByTimeAsync(0)
+    if (event === 'reactivation') guard.activated()
+    if (event === 'native failure') staging.emit('error', new Error('staged update removed'))
+    if (event === 'restaging') downloaded('0.3.0')
+    setBusy(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(updater.restartRequestedVersion).toBeNull()
+    expect(updater.installOnQuit()).toBe(false)
+  })
+
+  it('refuses to use a previously staged offer after a native error, until it is staged again', async () => {
+    const { confirmRestart } = wireConnector()
+    fake.newest = '0.2.0'
+    staging.emit('error', new Error('staged update removed'))
+    expect(updater.stagedVersion).toBeNull()
+    await expect(updater.requestRestart('0.2.0')).rejects.toThrow('staged update')
+    expect(confirmRestart).not.toHaveBeenCalled()
+    await updater.checkNow()
+    fake.finishDownload()
+    expect(updater.stagedVersion).toBe('0.2.0')
+  })
 })
 
 describe('Updater', () => {

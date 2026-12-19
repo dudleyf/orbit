@@ -1,3 +1,4 @@
+import { mockClipboard } from './helpers'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
@@ -5,8 +6,7 @@ import { createFixtureBridge, DOT_PREVIEWS, sampleSeed, withDotPreview } from '.
 import { dotDisplayName } from '../../src/shared/dot'
 import { DOT_POLLING } from '../../src/renderer/board/SessionCard'
 import type { ChangeEvent } from '../../src/shared/types'
-import { mockClipboard } from './helpers'
-import { pollUntil, tooltipOf } from './tooltip'
+import { findFamilyPanel, queryFamilyPanel, sessionRow, sideCount, sideRow } from './familyPanel'
 
 /** The board composer, the session cards and the thread view together, on the fixture bridge. */
 describe('Board sessions on the fixture bridge', () => {
@@ -84,7 +84,7 @@ describe('Board sessions on the fixture bridge', () => {
       expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('')
     })
 
-    it("New Child Session starts one under the card and stays on the card's thread, back to replying; the child joins the tabs", async () => {
+    it("New Child Session starts one under the card and stays on the card's thread, back to replying; the child joins the panel", async () => {
       const bridge = openStaying()
       fireEvent.click(await screen.findByRole('button', { name: 'Open Docs site dark mode toggle' }))
       await screen.findByRole('heading', { name: 'Docs site dark mode toggle' })
@@ -93,9 +93,10 @@ describe('Board sessions on the fixture bridge', () => {
       const box = screen.getByRole('combobox', { name: 'Message' })
       fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
       fireEvent.keyDown(box, { key: 'Enter' })
-      const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
-      await pollUntil(() => expect(within(tabs).getAllByRole('tab').map(tooltipOf)).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
-      expect(within(tabs).getByRole('tab', { name: /Docs site dark mode toggle/ })).toHaveAttribute('aria-selected', 'true')
+      const panel = await findFamilyPanel()
+      await waitFor(() => expect(sideRow(panel, 'Add a contrast check for the toggle')).toBeInTheDocument())
+      expect(sideCount(panel)).toBe(1)
+      expect(sessionRow(panel)).toHaveAttribute('aria-current', 'true')
       expect(screen.getByRole('heading', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
       expect(screen.queryByText('New child session in this card')).not.toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Reply')
@@ -105,12 +106,12 @@ describe('Board sessions on the fixture bridge', () => {
     })
   })
 
-  it('New Child Session starts one under the card, joins its tabs and opens; the board folds it under the card', async () => {
+  it("New Child Session starts one under the card, joins the card's panel and opens; the board folds it under the card", async () => {
     const bridge = open()
     fireEvent.click(await screen.findByRole('button', { name: 'Open Docs site dark mode toggle' }))
     await screen.findByRole('heading', { name: 'Docs site dark mode toggle' })
-    // A card with no side sessions shows no tabs yet.
-    expect(screen.queryByRole('tablist', { name: 'Sessions on this card' })).not.toBeInTheDocument()
+    // A card with no side sessions shows no panel of them yet.
+    expect(queryFamilyPanel()).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'New child session' }))
     await screen.findByText('New child session in this card')
     // A Codex session forks natively into Codex: the fork carries its history, then the prompt.
@@ -122,22 +123,24 @@ describe('Board sessions on the fixture bridge', () => {
     expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
     const thread = await screen.findByRole('list', { name: 'Thread' })
     expect(within(thread).getByText('Add a dark mode toggle to the docs site header that remembers the choice.')).toBeInTheDocument()
-    const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
-    expect(within(tabs).getAllByRole('tab').map(tooltipOf)).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
-    expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
+    const panel = await findFamilyPanel()
+    expect(sideCount(panel)).toBe(1)
+    expect(sideRow(panel, 'Add a contrast check for the toggle')).toHaveAttribute('aria-current', 'true')
     const top = (await bridge.sessions.list()).concat(await bridge.outside.list()).find((r) => (r.title ?? r.firstMessage) === 'Docs site dark mode toggle')!
     const child = (await bridge.sessions.list()).find((r) => r.firstMessage === 'Add a contrast check for the toggle')!
     expect(child.parentId).toBe(top.id)
   })
 
-  it('New Child Session stays offered on a card that already has side sessions, from any of its tabs', async () => {
+  it('New Child Session stays offered on a card that already has side sessions, from any of its sessions', async () => {
     open()
     fireEvent.click((await screen.findAllByRole('button', { name: 'Open Orbit: approval signal' }))[0]!)
     await screen.findByRole('heading', { name: 'Orbit: approval signal' })
-    const tabs = screen.getByRole('tablist', { name: 'Sessions on this card' })
-    expect(within(tabs).getAllByRole('tab')).toHaveLength(4)
+    const panel = await findFamilyPanel()
+    // The card opened is a side session of "Orbit: child sessions", the family's top, which is pinned above its three.
+    expect(sideCount(panel)).toBe(3)
+    expect(sideRow(panel, 'Orbit: approval signal')).toHaveAttribute('aria-current', 'true')
     expect(screen.getByRole('button', { name: 'New child session' })).toBeEnabled()
-    fireEvent.click(within(tabs).getByRole('tab', { name: /Orbit: child sessions/ }))
+    fireEvent.click(sessionRow(panel))
     await screen.findByRole('heading', { name: 'Orbit: child sessions' })
     expect(screen.getByRole('button', { name: 'New child session' })).toBeEnabled()
     // Starting a fourth side session from here opens the card's composer, under the top session.
@@ -145,7 +148,7 @@ describe('Board sessions on the fixture bridge', () => {
     expect(await screen.findByText('New child session in this card')).toBeInTheDocument()
   })
 
-  it('until the board lists a new child, its card shows it as a pending tab; then its own tab, nothing else changes', async () => {
+  it("until the board lists a new child, its card's panel shows it as a pending row; then its own row, nothing else changes", async () => {
     const bridge = createFixtureBridge(sampleSeed())
     // The board's list lags the start: hold back the new run until released.
     const list = bridge.sessions.list.bind(bridge.sessions)
@@ -166,17 +169,16 @@ describe('Board sessions on the fixture bridge', () => {
     fireEvent.change(box, { target: { value: 'Add a contrast check for the toggle' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('heading', { name: 'Add a contrast check for the toggle' })).toBeInTheDocument()
-    const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
-    const titles = () => within(tabs).getAllByRole('tab').map(tooltipOf)
-    expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle'])
-    expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
+    const panel = await findFamilyPanel()
+    expect(sideCount(panel)).toBe(1)
+    expect(sideRow(panel, 'Add a contrast check for the toggle')).toHaveAttribute('aria-current', 'true')
     // New Child Session stays offered for the card while the child is pending.
     expect(screen.getByRole('button', { name: 'New child session' })).toBeInTheDocument()
     lag = false
     act(() => listeners.forEach((cb) => cb({ kind: 'sessions' })))
     await waitFor(async () => expect((await bridge.sessions.list()).some((r) => r.firstMessage === 'Add a contrast check for the toggle')).toBe(true))
-    await pollUntil(() => expect(titles()).toEqual(['Docs site dark mode toggle', 'Add a contrast check for the toggle']))
-    expect(within(tabs).getByRole('tab', { name: /Add a contrast check/ })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(sideCount(panel)).toBe(1))
+    expect(sideRow(panel, 'Add a contrast check for the toggle')).toHaveAttribute('aria-current', 'true')
   })
 
   it('replying to a Claude desktop session open in Claude sends into it; the outside card stays', async () => {
@@ -239,14 +241,14 @@ describe('Board sessions on the fixture bridge', () => {
     render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'tasks'))} />)
     fireEvent.click(await screen.findByRole('button', { name: `Open ${name}` }))
     expect(await screen.findByRole('heading', { name })).toBeInTheDocument()
-    // The card's tabs are there (its folded task), so the view is on the card: still no child session under the dot.
-    const tabs = await screen.findByRole('tablist', { name: 'Sessions on this card' })
+    // The card's panel is there (its folded task), so the view is on the card: still no child session under the dot.
+    const panel = await findFamilyPanel()
     expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
     const box = screen.getByRole('combobox', { name: 'Message' })
     fireEvent.change(box, { target: { value: '/cl' } })
     expect(screen.queryByRole('option', { name: /^\/clear/ })).not.toBeInTheDocument()
     fireEvent.change(box, { target: { value: '' } })
-    fireEvent.click(within(tabs).getByRole('tab', { name: /Fix the flaky upload test/ }))
+    fireEvent.click(sideRow(panel, 'Fix the flaky upload test'))
     expect(await screen.findByRole('heading', { name: 'Fix the flaky upload test' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New child session' })).not.toBeInTheDocument()
   })

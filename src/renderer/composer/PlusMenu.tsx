@@ -18,13 +18,14 @@ export interface PlusMenuProps {
   attachments: PendingAttachments
   /** Where the session can take extra folders (useExtraFolders): the Add folder row's. Absent: no Add folder row. */
   folders?: FolderMenu | undefined
+  draftSchedule?: (() => void) | undefined
   disabled?: boolean
   /** Names the box this `+` belongs to, where another composer shares the screen (ComposerShell's `label`). */
   label?: string
 }
 
 /** Every attachment menu offers the last saved screenshot. A copied image has its own one-click shortcut. */
-export function PlusMenu({ focusBox, attachments, folders, disabled, label }: PlusMenuProps) {
+export function PlusMenu({ focusBox, attachments, folders, draftSchedule, disabled, label }: PlusMenuProps) {
   const picker = useFilePicker(attachments)
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
   const [showFolders, setShowFolders] = useState(false)
@@ -45,6 +46,11 @@ export function PlusMenu({ focusBox, attachments, folders, disabled, label }: Pl
     })
   }
   items.push({ label: 'Paste last screenshot', tooltip: 'Attach the latest screenshot saved to your Desktop', onSelect: () => attach(last) })
+  if (draftSchedule) items.push({
+    label: 'Schedule an agent',
+    tooltip: 'Add a message asking this session to draft a managed schedule',
+    onSelect: draftSchedule,
+  })
   const folderPage = showFolders && folders
   return (
     <>
@@ -68,7 +74,7 @@ export function PlusMenu({ focusBox, attachments, folders, disabled, label }: Pl
           iconOnly
           startIcon={<Plus />}
           aria-label={labelled('Add', label)}
-          title={folders ? "Attach files, screenshots or folders" : "Attach files or screenshots"}
+          title={draftSchedule ? "Add to the conversation" : folders ? "Attach files, screenshots or folders" : "Attach files or screenshots"}
           aria-haspopup="menu"
           aria-expanded={open}
           disabled={disabled}

@@ -10,7 +10,7 @@ import { ClaudeAdapter, FAST_COOLDOWN, FAST_DECLINED, FAST_PAUSED, FOLDERS_WAIT,
 import { STOP_LOOP_TAG } from '../../../src/main/providers/claude/stopLoop'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
-import { RequestGoneError, StoppedBeforeSendError } from '../../../src/main/providers/types'
+import { DeliveryCancelledError, RequestGoneError, StoppedBeforeSendError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeClaude, loadClaudeFixture } from './fakeClaude'
 import { noSkills } from './fakeAppServer'
@@ -623,6 +623,21 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(message).not.toContain('stderr line 5\n')
     expect(message.split('\n').filter((l) => l.startsWith('stderr line'))).toHaveLength(20)
     await expect(adapter.send('run-1', msg('more'))).rejects.toThrow(/run-1/)
+  })
+
+  it('rechecks managed access after preparing skills and before spawning a resumed child', async () => {
+    let allowed = true
+    const { adapter, spawned } = setup([], {}, {}, {
+      injectSkills: async () => {
+        allowed = false
+        return noSkills()
+      },
+    })
+    const run = { ...cfg({ endsWithOrbit: true }), nativeRef: SESSION }
+    await expect(adapter.resume(run, undefined, () => {
+      if (!allowed) throw new Error('Project replaced')
+    })).rejects.toThrow('Project replaced')
+    expect(spawned).toHaveLength(0)
   })
 
   it('exit while idle does not fail the run; the next send resumes the session in a new process', async () => {
@@ -1833,6 +1848,31 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(spawned).toHaveLength(1)
     expect(spawned[0]!.child.killed).toBe(false)
     expect(events.filter((x) => x.e.type === 'speed.standard').map((x) => x.e)).toEqual([{ type: 'speed.standard', message: SPEED_WAITS, temporary: true }])
+  })
+
+  it('withholds a guarded send until Claude can replace the child running at the previous effort', async () => {
+    const job = { id: 'j1', command: 'npm run watch', status: 'running' } as unknown as BackgroundJob
+    const jobs = [job]
+    const { adapter, child, spawned, types, waitFor } = setup('two-turns', {}, {}, { pendingJobs: async () => jobs })
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    adapter.setEffort('run-1', 'max')
+
+    const beforeWrite = vi.fn()
+    const message = { ...msg('guarded check'), beforeWrite }
+    await expect(adapter.send('run-1', message)).rejects.toThrow(DeliveryCancelledError)
+    expect(beforeWrite).not.toHaveBeenCalled()
+    expect(child().received.filter((line) => line['type'] === 'user')).toHaveLength(1)
+    expect(child().killed).toBe(false)
+
+    jobs.length = 0
+    await adapter.send('run-1', message)
+    expect(beforeWrite).toHaveBeenCalledOnce()
+    expect(child().killed).toBe(true)
+    expect(spawned).toHaveLength(2)
+    const args = spawned[1]!.args
+    expect(args[args.indexOf('--effort') + 1]).toBe('max')
+    expect(spawned[1]!.child.received.filter((line) => line['type'] === 'user')).toHaveLength(1)
   })
 
   it('an effort changed mid-turn says it waits, keeps the child for the turn, and stops it as the turn ends', async () => {

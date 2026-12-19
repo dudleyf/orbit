@@ -1,3 +1,4 @@
+import type { Subagent, SubagentPage } from '../../shared/subagents'
 /**
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
@@ -28,7 +29,7 @@ import { addDays, todayLocal } from '../../shared/dates'
 import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber, updateNotification } from '../../shared/notifications'
 import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
-import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
+import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingSetting } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
 import { keyFromPaste, NO_OPENROUTER, type OpenRouterStatus } from '../../shared/openrouter'
 import {
@@ -136,6 +137,44 @@ const FIXTURE_JOBS: BackgroundJob[] = [
   { id: 'b9k2m1', kind: 'shell', name: 'codex review', startedAt: new Date(Date.now() - 3 * 60_000).toISOString(), activity: null },
 ]
 
+/**
+ * The subagents a fixture session started, by session id: o14 (a side session) runs FIXTURE_JOBS' agent, has three
+ * finished (one stopped) and one in a workflow, so its view shows the subagents panel; o16 (a top session) has its gate
+ * review workflow's agents.
+ */
+const FIXTURE_SUBAGENTS: Record<string, Subagent[]> = (() => {
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+  const agent = (id: string, name: string, status: Subagent['status'], started: number, last: number, extra: Partial<Subagent> = {}): Subagent => ({
+    id, name, status, startedAt: at(started), lastActiveAt: at(last), step: null, workflowRunId: null, depth: 1, ...extra,
+  })
+  return {
+    o14: [
+      agent('a1f0c2', 'Build approval box', 'working', 7, 0.3, { step: FIXTURE_JOBS[0]!.activity && { tool: FIXTURE_JOBS[0]!.activity.tool, text: null } }),
+      agent('wf_9e2a/a7d3e1', 'Review the approval hook', 'finished', 12, 9, { workflowRunId: 'wf_9e2a' }),
+      agent('a5b8c0', 'Survey the hook settings', 'finished', 20, 16),
+      agent('a3c9d4', 'Find the flaky integration test', 'finished', 34, 25),
+      agent('a2e7f9', 'Try the slow migration path', 'stopped', 40, 38),
+    ],
+    o16: [
+      agent('wf_7c1d/b1e4a0', 'Review the tab for correctness', 'working', 9, 0.5, { workflowRunId: 'wf_7c1d', step: { tool: { name: 'Read', summary: 'src/renderer/agents/Agents.tsx' }, text: null } }),
+      agent('wf_7c1d/b2c7d3', 'Simplify the running list', 'finished', 9, 4, { workflowRunId: 'wf_7c1d' }),
+    ],
+  }
+})()
+
+/** A fixture subagent's conversation: the prompt it was given, a tool call and its answer (or its step while it works). */
+function fixtureSubagentPage(sessionId: string, id: string): SubagentPage | null {
+  const agent = FIXTURE_SUBAGENTS[sessionId]?.find((a) => a.id === id)
+  if (!agent) return null
+  const messages: ThreadItem[] = [
+    { kind: 'user', id: `${id}:prompt`, text: `${agent.name}. Report what you find in a few lines.`, at: agent.startedAt },
+    { kind: 'tools', id: `${id}:tools`, calls: [{ name: 'Read', summary: 'src/main/providers/claude/hooks.ts' }, { name: 'Grep', summary: 'approval' }] },
+  ]
+  if (agent.status === 'working') messages.push({ kind: 'tools', id: `${id}:now`, calls: [agent.step?.tool ?? { name: 'Edit', summary: '' }] })
+  else messages.push({ kind: 'assistant', id: `${id}:answer`, text: agent.status === 'finished' ? 'Done. The hook settings live in one place, and nothing else writes them.' : 'Starting on the migration.', at: agent.lastActiveAt })
+  return { messages, earlier: null }
+}
+
 export type FixtureBridge = OrbitBridge & {
   readonly fixture: true
   /** A new outside session appears, as a watcher scan would list it. */
@@ -202,6 +241,8 @@ export interface FixtureSeed {
   forYouPaused?: string | null
   /** Outside sessions' threads, by outside id; a session without one reads as unreadable. */
   threads?: Record<string, Thread>
+  /** Housekeeping drafts keyed by sessionKey, with the last assistant item's id. */
+  contextualReplies?: Record<string, NonNullable<SessionThread['contextualReply']>>
   /**
    * Orbit runs' threads read from elsewhere than their events, by run id: the ChatGPT dot's room as Orbit mirrors it. They
    * come before the run's events, as a fork's history does.
@@ -314,6 +355,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const events = clone(seed.events ?? [])
   const pending = clone(seed.pending ?? [])
   const settings = new Map(Object.entries(seed.settings ?? {}))
+  const contextualReplies = new Map(Object.entries(seed.contextualReplies ?? {}))
   const agents: DetectedAgents = clone(seed.agents ?? everyAgent('unknown'))
   let claudeAuth: AgentAuth = seed.claudeAuth ?? 'signed-in'
   // As main reads it: before any detection auto-picks a preferred agent.
@@ -894,8 +936,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     }
   }
 
-  /** Where an outside row runs, as a sentence names it: its app, else a terminal. */
-  const placeOf = (o: OutsideRow) => OUTSIDE_PLACE[o.opensIn === 'codex' ? 'codex_app' : o.opensIn === 'claude' ? 'claude' : 'terminal']
+  /** Where an outside row runs: its app, else a terminal. */
+  const startedInOf = (o: OutsideRow) => o.opensIn === 'codex' ? 'codex_app' : o.opensIn === 'claude' ? 'claude' : 'terminal'
+  const placeOf = (o: OutsideRow) => OUTSIDE_PLACE[startedInOf(o)]
 
   /** Replies held until a session's turn ends; the fixture's turns never end, so they stay held. */
   const heldReplies = new Map<string, HeldReply>()
@@ -913,6 +956,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   /** What the thread view shows, built like main's sessions.thread. */
   const sessionThread = (ref: SessionRef): SessionThread => {
+    const contextualReply = !housekeepingOff() && settings.get(SUGGESTED_REPLIES_KEY) !== 'off'
+      ? contextualReplies.get(sessionKey(ref))
+      : undefined
     if (ref.type === 'run') {
       const r = run(ref.id)
       const row = runRow(r)
@@ -929,6 +975,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         extraFolders: row.extraFolders,
         status: runHeader(r, openKinds(open.map((p) => p.kind), approvals.length), Date.now()),
         working: isActive(r.status),
+        ...(contextualReply ? { contextualReply: clone(contextualReply) } : {}),
         stoppable: PROVIDER_TRAITS[r.provider].stoppable,
         shell: PROVIDER_TRAITS[r.provider].shell,
         thread: runThread(r),
@@ -978,6 +1025,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           : { text: `Finished in ${placeOf(o)}`, tone: 'tertiary' },
       working: false,
       answerComplete: o.lastTurn === 'completed',
+      ...(contextualReply ? { contextualReply: clone(contextualReply) } : {}),
       stoppable: PROVIDER_TRAITS[o.provider].stoppable,
       shell: PROVIDER_TRAITS[o.provider].shell,
       thread: clone(threads.get(o.id) ?? null),
@@ -1007,10 +1055,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
    */
   const startBoardRun = (
     input: AgentChoice & { folder: string; extraFolders?: string[]; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string },
-    history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string,
+    history: ThreadItem[] = [], outside: Run['outside'] = null, parent?: string,
     launch?: { requestId: string; target: Target | ProjectReview['target']; body: string },
   ) => {
     const now = new Date().toISOString()
+    const origin = outside ? 'external' : 'orbit'
     const r: Run = {
       id: nextId('run'),
       provider: input.provider,
@@ -1036,7 +1085,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       sessionTitle: null,
       sessionSync: null,
       waitsOnYou: false,
-      outside: null,
+      outside,
     }
     runs.push(r)
     if (parent) runParents.set(r.id, parent)
@@ -1492,6 +1541,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     settings: {
       get: async (key) => settings.get(key) ?? null,
       set: async (key, value) => {
+        if (housekeepingSetting(key) && settings.get(key) !== value) contextualReplies.clear()
         settings.set(key, value)
         emit({ kind: 'settings', key })
         // As main does: hiding or showing a provider reads usage again.
@@ -1543,7 +1593,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (revision !== mobile.revision) return
         const state = action === 'pair' ? 'pairing' : action === 'reconnect' ? 'restoring'
           : action === 'cancel' && mobile.state === 'restoring' ? 'offline' : 'off'
-        mobile = { state, revision: revision + 1 }
+        mobile = action === 'enableControls' || action === 'disableControls'
+          ? { ...mobile, interactive: action === 'enableControls', revision: revision + 1 }
+          : { state, revision: revision + 1 }
         emit({ kind: 'mobile' })
       },
     },
@@ -1912,7 +1964,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const decision = compare(review, fresh.value, acceptMissing)
         if (decision.kind !== 'ready') return { kind: 'ok', value: decision }
         if (!isCliProvider(input.provider) || input.parent || input.command || !input.folder.startsWith('/')) throw new Error('Invalid Linear session')
-        const run = startBoardRun({ ...input, images: saveAttachments(message.images) }, [], 'orbit', undefined, { requestId, target, body: fresh.value.body })
+        const run = startBoardRun({ ...input, images: saveAttachments(message.images) }, [], null, undefined, { requestId, target, body: fresh.value.body })
         return { kind: 'ok', value: { kind: 'created', runId: run.id } }
       },
       startProject: async request => {
@@ -1935,7 +1987,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (fresh.kind !== 'ok') return fresh
         const decision = compareProject(review, fresh.value, acceptMissing)
         if (decision.kind !== 'ready') return { kind: 'ok', value: decision }
-        const run = startBoardRun({ ...input, model: model.id, images: saveAttachments(message.images) }, [], 'orbit', undefined, {
+        const run = startBoardRun({ ...input, model: model.id, images: saveAttachments(message.images) }, [], null, undefined, {
           requestId, target: review.target, body: fresh.value.body,
         })
         return { kind: 'ok', value: { kind: 'created', runId: run.id } }
@@ -2120,6 +2172,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     sessions: {
+      subagents: async (ref) => clone(FIXTURE_SUBAGENTS[ref.id] ?? []),
+      subagentPage: async (ref, id) => clone(fixtureSubagentPage(ref.id, id)),
       clearNotices: async (ref) => clearNotices(ref),
       list: async (ids) =>
         clone(runs.filter((run) => !ids || ids.includes(run.id)).map(runRow)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
@@ -2140,7 +2194,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const native = view !== null && view.provider === input.provider
         const context = view?.thread && !native ? sessionContextOf({ title: view.title, folder: view.folder, thread: view.thread }) : null
         const text = context ? `${input.text.trim()}\n\n${context}` : input.text.trim()
-        const r = startBoardRun({ ...rest, text, images: saveAttachments(images) }, native ? items : [], 'orbit', parent?.ref.id)
+        const r = startBoardRun({ ...rest, text, images: saveAttachments(images) }, native ? items : [], null, parent?.ref.id)
         if (delegation) settings.set(delegationRunKey(r.id), delegation)
         return clone(r)
       },
@@ -2209,7 +2263,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const card = parseCardKey(o.cardKey)
         if (card?.kind !== 'session') throw new Error(`Outside session ${o.id} has no native ref`)
         // A side session stays under the session that started it, as main keeps its parent ref.
-        const r = startBoardRun({ ...base, nativeRef: card.nativeRef }, history, 'external', o.parentId ?? undefined)
+        const r = startBoardRun({ ...base, nativeRef: card.nativeRef }, history, {
+          startedIn: startedInOf(o),
+          driven: true,
+          lastTurn: o.lastTurn,
+          recordActivityAt: o.recordActivityAt,
+          sessionStartedAt: null,
+          processRunning: o.processRunning,
+          jobs: [],
+        }, o.parentId ?? undefined)
         r.title = (o.title ?? o.firstMessage).slice(0, 60)
         if (o.linear) linearRuns.set(r.id, { link: o.linear, instruction: o.firstMessage })
         outside.splice(outside.indexOf(o), 1)
@@ -2279,7 +2341,7 @@ const linearTicket = (id: string, title: string, statusType: TicketStateType, st
   id,
   title,
   description,
-  url: `https://linear.app/sectionai/issue/${id}`,
+  url: `https://linear.app/example-workspace/issue/${id}`,
   status,
   statusType,
   updatedAt: null,
@@ -2418,7 +2480,7 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
     title: 'Fix the flaky upload test',
     sync: null,
     firstMessage: 'Fix the flaky upload test',
-    folder: '~/Documents/github/orbit',
+    folder: '~/work/orbit',
     extraFolders: [],
     lastActivityAt: ago(1),
     lastTurn: 'in_progress',
@@ -2460,7 +2522,7 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
         message: 'Book the Harbor Room for Thursday 2 pm and Friday 9 am, and let Morgan know.',
         details: [
           { label: 'To', value: 'events@harborhotel.example' },
-          { label: 'Cc', value: 'taylor@example.com' },
+          { label: 'Cc', value: 'morgan@example.com' },
           { label: 'Subject', value: 'Harbor Room booking, Thursday and Friday' },
         ],
         fingerprint: preview === 'changed' ? 'fp-2' : 'fp-1',
@@ -2614,7 +2676,7 @@ export function withTasksPreview(seed: FixtureSeed, name: string | null, now = D
       groupOf: { ...board.groupOf, ...Object.fromEntries(runs.map((r) => [sessionCardKey(r.provider, r.nativeRef, r.id), 'group-release'])) },
     },
     taskGroups: [
-      group('tg-release', 'Retry and release', 'housekeeping', { folder: '/Users/chad/work/orbit', boardGroupId: 'group-release' }),
+      group('tg-release', 'Retry and release', 'housekeeping', { folder: '/Users/you/work/orbit', boardGroupId: 'group-release' }),
       group('tg-ios', 'iOS checks', 'chad'),
       group('tg-docs', 'Docs cleanup', 'housekeeping'),
     ],
@@ -2639,10 +2701,10 @@ export function withTasksPreview(seed: FixtureSeed, name: string | null, now = D
       }),
       task('g6', 'Check the flaky watcher test', {
         groupId: 'tg-docs', source: source('fixture-watcher', 'Watcher test timing'),
-        screen: screen('sc6', 'not_needed', 'The source turn shows it fixed in TOOL-66.'),
+        screen: screen('sc6', 'not_needed', 'The source turn shows it fixed in DEMO-16.'),
       }),
       task('g7', 'Remove the old setup section from the README', { groupId: 'tg-docs', source: source('fixture-docs', 'Docs pass after the setup rewrite') }),
-      task('g8', 'Ask Jack about the docs queue', { ...manual, groupId: 'tg-docs' }),
+      task('g8', 'Ask Morgan about the docs queue', { ...manual, groupId: 'tg-docs' }),
       task('g9', 'Book the security review for the release', { ...manual, createdAt: ago(30) }),
     ],
   }
@@ -2913,14 +2975,14 @@ export function sampleSites(now = Date.now()): SiteList {
   const chatgpt = (slug: string, title: string, min: number | null, session: SiteSession | null) =>
     site('chatgpt-sites', slug, title, `https://${slug}.fieldnotes.chatgpt.site`, min, session)
   const all: Site[] = [
-    artifact('3f9c2e71-8a4d-4b6e-9d12-5c7a0e4b1f38', 'Liability cap comparison', 14, onHome('outside', 'o1', 'Check the MSA limitation of liability clause')),
+    artifact('00000000-0000-4000-8000-000000000101', 'Liability cap comparison', 14, onHome('outside', 'o1', 'Check the MSA limitation of liability clause')),
     chatgpt('pricing-tiers', 'Pricing tier comparison', 38, onHome('outside', 'o3', 'Rebuild the tier comparison table from the pricing pages')),
-    artifact('b2e8d4a0-6c1f-4e93-8a57-0d3b9f2c7e64', 'Competitor onboarding teardown', 55, onHome('outside', 'o4', 'Summarize three competitor onboarding flows')),
+    artifact('00000000-0000-4000-8000-000000000102', 'Competitor onboarding teardown', 55, onHome('outside', 'o4', 'Summarize three competitor onboarding flows')),
     chatgpt('docs-dark-mode', 'Docs site dark mode preview', 50, onHome('run', 'l2', 'Docs site dark mode toggle')),
-    artifact('7d1a5c39-2f8e-4a06-b4c1-e96f3d8a2b15', 'Q4 board deck outline', 160, onHome('run', 'd1', 'Draft the Q4 board deck narrative')),
+    artifact('00000000-0000-4000-8000-000000000103', 'Q4 board deck outline', 160, onHome('run', 'd1', 'Draft the Q4 board deck narrative')),
     chatgpt('clause-table', 'Clause comparison table', 60 * 5, onHome('run', 'v2', 'Build the clause comparison table')),
-    artifact('e4c07b92-9d3a-4f58-a1e6-2b8d5c0f7a43', 'Webhook handler rename checklist', 60 * 26, onHome('run', 'l1', 'Rename the billing webhook handlers')),
-    artifact('0a6f3e18-5b7c-4d29-8e40-c1d9a7b2f6e5', 'Team offsite agenda', 60 * 24 * 4, null),
+    artifact('00000000-0000-4000-8000-000000000104', 'Webhook handler rename checklist', 60 * 26, onHome('run', 'l1', 'Rename the billing webhook handlers')),
+    artifact('00000000-0000-4000-8000-000000000105', 'Team offsite agenda', 60 * 24 * 4, null),
     chatgpt('launch-faq', 'Launch FAQ', null, null),
   ]
   // Main's order: newest updated first, the unknown last.
@@ -2939,7 +3001,7 @@ export function sampleCollections(now = Date.now()): SiteCollection[] {
     key: `${key}:${id}`,
     id,
     title,
-    url: name ? `https://${name}.fieldnotes.site/` : null,
+    url: name ? `https://${name}.fieldnotes.example/` : null,
     updatedAt: ago(min),
     name,
     mine: owner === null,
@@ -3077,7 +3139,7 @@ export function sampleReleases(day: string): Release[] {
 }
 
 /**
- * What each CLI listed for Chad's accounts on 2026-12-07 (Claude Code 2.1.319's initialize, Codex's model/list with the
+ * Example model listings (Claude Code's initialize, Codex's model/list with the
  * hidden ones, `agy models`), as main's model service keeps them: one entry per model, current set (markCurrent), and
  * Codex's hidden ones passed in as not current.
  */
@@ -3164,7 +3226,7 @@ export function withLinearPreview(seed: FixtureSeed, name: string | null, now = 
     projectId: quiet.id, url: 'https://linear.app/example/issue/MOB-4', status: 'Todo', statusType: 'unstarted',
   }
   const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
-  const folder = '~/work/section'
+  const folder = '~/work/harbor'
   const session = (id: string, provider: 'codex' | 'claude', title: string, start: number, active: number): OutsideRow => ({
     id, kind: 'outside', provider, title, sync: null, firstMessage: title, folder, extraFolders: [],
     lastActivityAt: ago(active), recordActivityAt: ago(active), lastTurn: 'completed', processRunning: null,
@@ -3237,11 +3299,11 @@ export function withLinearPreview(seed: FixtureSeed, name: string | null, now = 
 /** The sample workspace the fixture app opens with. */
 export function sampleSeed(now = Date.now()): FixtureSeed {
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
-  const valeTree = { name: 'collector', path: '~/work/vale/.claude/worktrees/collector' }
+  const harborTree = { name: 'collector', path: '~/work/harbor/.claude/worktrees/collector' }
   const cardTree = { name: 'card-check', path: '~/work/research/.claude/worktrees/card-check' }
   /** Where a session folder's code stands in git, as main's probe stores it. */
   const gitAt = (over: Pick<GitProgress, 'branch' | 'state'> & Partial<GitProgress>): GitProgress => ({
-    head: '4b067c7',
+    head: '1111111',
     changed: 0,
     ahead: 0,
     base: 'main',
@@ -3395,7 +3457,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         id: `session:${n}`, kind: 'session', title, body, session, link: sessionLink(provider, `fixture-${row}`), at: ago(min), read, needsYou,
       })
       return [
-        fromSession(3, 'o12', 'claude', 'Orbit: todo due dates', 'Needs you', 'Asked in text', 1, true, true),
+        fromSession(3, 'o12', 'claude', 'Orbit: todo due dates', 'Needs you', 'Follow-up', 1, true, true),
         fromSession(2, 'o12', 'claude', 'Orbit: todo due dates', 'Due date editor fixed', 'The picker keeps the day you chose across time zones. Ready for review.', 4, false),
         newest!,
         fromSession(1, 'o5', 'codex', 'Pull the public pricing pages into a table', 'Pricing table ready', '', 24 * 60, true),
@@ -3438,13 +3500,13 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     blockedFolders: { l2: ['~/Documents'] },
     todos: [
       {
-        id: 't1', text: 'Follow up with Elvex', dueOn: day, origin: 'manual', source: null, state: 'open', kind: 'yours',
+        id: 't1', text: 'Follow up with Northwind', dueOn: day, origin: 'manual', source: null, state: 'open', kind: 'yours',
         createdBy: 'chad', createdAt: ago(60 * 20), closedAt: null, closedBy: null, closeWhy: null, lastEvent: { id: 'te1', by: 'chad', kind: 'added' },
         groupId: null, sent: null, screen: null,
       },
       {
         id: 't2', text: 'Separate PR for the retry logic', dueOn: null, origin: 'session',
-        source: { provider: 'claude', nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14', title: 'Rename the billing webhook handlers', runId: 'l1', opens: true },
+        source: { provider: 'claude', nativeRef: '00000000-0000-4000-8000-000000000106', title: 'Rename the billing webhook handlers', runId: 'l1', opens: true },
         state: 'open', kind: 'yours', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, closeWhy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
         groupId: null, sent: null, screen: null,
       },
@@ -3495,20 +3557,20 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       // A detached HEAD: the chip shows the short sha in the branch's place.
       {
         ...o('o5', 'codex', '~/work/pricing-pages', 'Pull the public pricing pages into a table', 200),
-        git: gitAt({ branch: null, head: 'e7d41b0', state: 'clean' }),
+        git: gitAt({ branch: null, head: '2222222', state: 'clean' }),
         cost: { usd: 0, unpriced: ['gpt-5.5-codex-mini'], partial: false },
       },
       // o6 ran in a worktree since shipped and removed, so its chip keeps the last state, merged, dimmed.
       {
         ...o('o6', 'claude', cardTree.path, 'Which of these flows asks for a credit card first?', 260),
         worktree: cardTree,
-        git: gitAt({ branch: 'claude/card-check', head: 'c51a8e3', state: 'merged', gone: true }),
+        git: gitAt({ branch: 'claude/card-check', head: '3333333', state: 'merged', gone: true }),
       },
       { ...o('o7', 'claude', null, 'Quick question about date math', 60 * 30), cost: { usd: 0.003, unpriced: [], partial: false } },
       {
         ...o('o8', 'codex', '~/work/pricing-model', 'Reconcile the seat counts against billing', 75, 'in_progress'),
         step: { tool: { name: 'shell', summary: 'python3 scripts/reconcile_seats.py --month 2026-11 --billing exports/billing.csv' }, text: null, startedAt: ago(0.7) },
-        tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
+        tickets: [linearTicket('DEMO-27', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
         git: pricingGit,
       },
       {
@@ -3528,23 +3590,23 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       // worktree on a branch with commits not yet on main, so its card shows the git chip.
       // It also created the plan's Linear tickets, some finished, so its title leads with their progress chip.
       {
-        ...o('o13', 'claude', valeTree.path, 'Run the review gate on the collector branch', 6),
-        title: 'Vale: review gate',
+        ...o('o13', 'claude', harborTree.path, 'Review the import changes', 6),
+        title: 'Harbor: review gate',
         jobs: [FIXTURE_JOBS[1]!],
         cost: { usd: 5.2, unpriced: [], partial: false },
-        worktree: valeTree,
-        git: gitAt({ branch: 'claude/collector', head: '9d2e5f1', state: 'committed', ahead: 4 }),
+        worktree: harborTree,
+        git: gitAt({ branch: 'claude/collector', head: '4444444', state: 'committed', ahead: 4 }),
         tickets: [
-          linearTicket('INT-2548', 'Move migrations to Kysely', 'completed', 'Done', 'Atlas community edition cannot migrate views, so the vale schema moves to Kysely migrations.'),
-          linearTicket('INT-2549', 'Port the nine vale views', 'completed', 'Done', 'Nine views in the vale schema need hand-written up and down migrations.'),
-          linearTicket('INT-2550', 'Collector writes through the new pool', 'started', 'In Progress', 'The collector still opens its own pool; route it through the shared one.'),
-          linearTicket('INT-2551', 'Drop the Atlas config', 'canceled', 'Canceled', null),
-          linearTicket('INT-2552', 'Review gate on the collector branch', 'unstarted', 'Todo', 'Run simplify and code review on the final diff before merge.'),
+          linearTicket('DEMO-31', 'Make imports resumable', 'completed', 'Done', 'Save the last completed batch so a retry can resume an import.'),
+          linearTicket('DEMO-32', 'Validate the sample records', 'completed', 'Done', 'Reject invalid records and report the row numbers.'),
+          linearTicket('DEMO-33', 'Show import progress', 'started', 'In Progress', 'Report the number of rows processed as each batch finishes.'),
+          linearTicket('DEMO-34', 'Remove the old import command', 'canceled', 'Canceled', null),
+          linearTicket('DEMO-35', 'Review the import changes', 'unstarted', 'Todo', 'Run simplify and code review on the final diff before merge.'),
         ],
       },
       {
-        ...o('o14', 'claude', '~/work/vale', 'Run the integration suite', 4),
-        title: 'Vale: integration suite',
+        ...o('o14', 'claude', '~/work/harbor', 'Run the integration suite', 4),
+        title: 'Harbor: integration suite',
         parentId: 'o13',
         jobs: [FIXTURE_JOBS[0]!],
         cost: { usd: 1.6, unpriced: [], partial: false },
@@ -3685,7 +3747,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
           {
             kind: 'user',
             id: 'o4-8',
-            // A multi-line reply in Chad's style: his own numbering and blank lines, kept as typed.
+            // A multi-line reply with numbering and blank lines, kept as typed.
             text: '1. agree\n2. yes, rerun it on a fresh account\n3. table is fine\n\nAlso check whether Globex asks for a card before export. If it does, that changes the story for the pricing page.',
             at: ago(0),
           },
@@ -3756,14 +3818,14 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       // Runs started from the board's composer: one working and waiting on an approval, one finished.
       r('l1', 'claude', 'Rename the billing webhook handlers', {
         folder: '~/work/ledger',
-        nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14',
+        nativeRef: '00000000-0000-4000-8000-000000000106',
         startedAt: ago(9),
         lastEventAt: ago(0.5),
         status: 'running',
       }),
       r('l2', 'codex', 'Add a dark mode toggle to the docs site', {
         folder: '~/work/docs-site',
-        nativeRef: '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7',
+        nativeRef: '00000000-0000-7000-8000-000000000107',
         startedAt: ago(70),
         lastEventAt: ago(48),
         hasOutput: true,

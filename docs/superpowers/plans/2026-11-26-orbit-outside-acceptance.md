@@ -17,8 +17,8 @@ Run on 2026-11-26 against the built app (`pnpm build`) on branch `build/outside`
 Goals "Outside A" and "Outside B" were created first (their home folders are `<ORBIT_HOME>/projects/outside-a` and `outside-b`, checked against the app's own values). With the app closed, the driver made, outside Orbit:
 
 - a scrubbed Claude transcript whose cwd is Outside A's folder;
-- a real Codex thread `01a2197e-ab2d-...` on its own app-server (`clientInfo.name` "acceptance", Terra, read only sandbox) in Outside B's folder, one turn: "Reply with one short sentence that ends with the word OUTSIDE-CODEX. Do not run any commands.", completed;
-- a second Codex thread `01a2197e-bed3-...` in a scratch folder no goal owns (used in step 16).
+- a real Codex thread `<thread-1>` on its own app-server (`clientInfo.name` "acceptance", Terra, read only sandbox) in Outside B's folder, one turn: "Reply with one short sentence that ends with the word OUTSIDE-CODEX. Do not run any commands.", completed;
+- a second Codex thread `<thread-2>` in a scratch folder no goal owns (used in step 16).
 
 On launch the watcher listed all three. The Board shows "Outside sessions 3": the Claude row "Same folder as Outside A", the Codex row "Same folder as Outside B", the scratch row "No suggestion" with "File under a goal" disabled. External runs in the database before any click: 0.
 

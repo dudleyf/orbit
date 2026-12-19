@@ -18,7 +18,7 @@ const git = (over: Pick<GitProgress, 'state'> & Partial<GitProgress>): GitProgre
   ...over,
 })
 
-const tree: Worktree = { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' }
+const tree: Worktree = { name: 'fix-login', path: '~/work/harbor/.claude/worktrees/fix-login' }
 
 /** The chip's visible words, as drawn (the screen reader's copy is separate). */
 const face = (chip: Element) => chip.querySelector('[data-git-face]')!.textContent
@@ -127,11 +127,11 @@ describe('the session card', () => {
   const NOW = Date.parse('2026-12-03T12:00:00.000Z')
   const at = (min: number) => new Date(NOW - min * 60_000).toISOString()
   const session = (over: Partial<OutsideRow> & Pick<OutsideRow, 'id'>): OutsideRow =>
-    outsideRow({ folder: '~/work/vale', lastActivityAt: at(2), recordActivityAt: at(2), ...over })
+    outsideRow({ folder: '~/work/harbor', lastActivityAt: at(2), recordActivityAt: at(2), ...over })
   const show = (outside: OutsideRow[]) =>
     render(<Board now={NOW} families={sessionFamilies(outside, NOW, pinnedOnBoard(EMPTY_LAYOUT))} />)
   /** The card's foot line: the span that holds the folder. */
-  const footOf = (card: Element) => card.querySelector('[title="~/work/vale"]')!.parentElement!
+  const footOf = (card: Element) => card.querySelector('[title="~/work/harbor"]')!.parentElement!
 
   it('shows the git chip on the foot line after the folder, leaving the title row its worktree badge', () => {
     show([session({ id: 'g', firstMessage: 'Git ask', worktree: tree, git: git({ state: 'uncommitted', changed: 2 }) })])
@@ -142,7 +142,7 @@ describe('the session card', () => {
     const foot = footOf(card)
     expect(foot.tagName).toBe('SPAN')
     expect(chip.parentElement).toBe(foot)
-    expect(foot.textContent).toBe('Claudevale · feature · 2 uncommittedBranch feature, 2 uncommitted · 2m ago')
+    expect(foot.textContent).toBe('Claudeharbor · feature · 2 uncommittedBranch feature, 2 uncommitted · 2m ago')
     // The title row keeps its worktree badge beside the host mark; the chip is not in that corner.
     const badge = card.querySelector('[data-worktree="fix-login"]')!
     expect(badge.nextElementSibling).toBe(card.querySelector('[data-host]'))
@@ -154,10 +154,10 @@ describe('the session card', () => {
     const card = screen.getByRole('listitem', { name: 'Plain ask' })
     const foot = footOf(card)
     // As before git: the provider for screen readers, then folder · age.
-    expect(foot.textContent).toBe('Claudevale · 2m ago')
+    expect(foot.textContent).toBe('Claudeharbor · 2m ago')
     expect(foot).not.toHaveAttribute('title')
-    expect(card.querySelectorAll('[title="~/work/vale"]')).toHaveLength(1)
-    expect(card.querySelector('[title="~/work/vale"]')!.textContent).toBe('vale')
+    expect(card.querySelectorAll('[title="~/work/harbor"]')).toHaveLength(1)
+    expect(card.querySelector('[title="~/work/harbor"]')!.textContent).toBe('harbor')
     expect(card.querySelector('[data-git]')).toBeNull()
   })
 

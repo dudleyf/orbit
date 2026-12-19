@@ -36,10 +36,18 @@ export function readThemeFiles(dir: string): ThemeFiles {
   return result
 }
 
+const watchFolder = (dir: string, changed: () => void) =>
+  watch(dir, { persistent: false }, changed).on('error', (err) => console.warn(`[themes] watching ${dir} stopped: ${errorMessage(err)}`))
+
 /** Calls onChange once per burst whenever a file in `dir` is added, edited or removed. Creates the folder. */
-export function watchThemes(dir: string, onChange: () => void, burstMs = 100): void {
+export function watchThemes(
+  dir: string,
+  onChange: () => void,
+  burstMs = 100,
+  observe: (dir: string, changed: () => void) => { close(): void } = watchFolder,
+) {
   mkdirSync(dir, { recursive: true })
-  watch(dir, { persistent: false }, throttle(onChange, burstMs)).on('error', (err) => console.warn(`[themes] watching ${dir} stopped: ${errorMessage(err)}`))
+  return observe(dir, throttle(onChange, burstMs))
 }
 
 /** The ground the renderer last drew, for a new window; the default dark before any was saved or when unreadable. */

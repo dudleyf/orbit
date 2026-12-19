@@ -18,14 +18,14 @@ import styles from './Settings.module.css'
 export const STRATEGY_HINT: Record<DelegationStrategy, string> = {
   off: 'No worker usage unless you ask for help',
   conservative: 'Keep most usage with your model. Hand off isolated steps',
-  balanced: 'Your model plans. A lower-cost worker builds, tests and fixes. A reviewer checks the work',
+  balanced: 'Your model does the main work and can share independent tasks in parallel',
   economy: 'Shift most work, including fixes, to one lower-cost worker',
 }
 
 const REPORT_EXAMPLE: Record<DelegationStrategy, string> = {
   off: 'Your model researches, writes and checks the report itself.',
   conservative: 'Your model writes the report and might ask a worker to verify the figures.',
-  balanced: 'Your model outlines the report. A worker drafts it, a reviewer checks the facts and the worker revises it.',
+  balanced: 'Your model writes the report while a worker compares sources for an appendix.',
   economy: 'A worker researches, drafts and revises the report. Your model checks the result.',
 }
 
@@ -84,7 +84,7 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
         <div className={styles.row}>
           <Text variant="body-emphasis-sm">Allow cross-provider delegation</Text>
           <DropdownSelect
-            name="Cross-provider delegation" options={ON_OFF_OPTIONS} size="xs" hierarchy="secondary"
+            name="Cross-provider delegation" options={ON_OFF_OPTIONS} hierarchy="secondary"
             value={value.crossProvider ? 'on' : 'off'} onValueChange={(v) => save({ crossProvider: v === 'on' })}
           />
         </div>

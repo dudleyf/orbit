@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { outsideRows } from '../../../src/main/outside/file'
@@ -17,6 +17,11 @@ import { createRun, setNativeRef } from '../../../src/main/store/runs'
 import { renameInOrbit, setSync, tellTitleChanges, titleOf } from '../../../src/main/store/sessionTitles'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import type { ChangeEvent, Provider } from '../../../src/shared/types'
+
+vi.mock('node:fs', async (actual) => {
+  const fs = await actual<typeof import('node:fs')>()
+  return { ...fs, watch: vi.fn(fs.watch) }
+})
 
 const NOW = Date.parse('2026-12-01T12:00:00Z')
 const FOLDER = '/Users/placeholder/fixture/rename'
@@ -351,16 +356,27 @@ describe('app titles reach Orbit (Codex session index)', () => {
     let codexLists = 0
     const [claude, codex] = sources()
     const counted: SessionSource = { ...codex!, list: async (since, ctx) => (codexLists++, codex!.list(since, ctx)) }
-    const { w } = watcher({ sources: [claude!, counted], watch: () => ({ close: () => {} }) })
+    const timers: (() => void)[] = []
+    const { w } = watcher({
+      sources: [claude!, counted],
+      watch: () => ({ close: () => {} }),
+      setTimeout: (fn) => (timers.push(fn), 0 as unknown as NodeJS.Timeout),
+      clearTimeout: () => {},
+    })
+    vi.mocked(watch).mockClear()
     w.watchFolders()
     try {
-      // Another file in $CODEX_HOME (its logs, databases) changing scans nothing.
-      writeFileSync(join(root, 'codex-home', 'logs_2.sqlite'), 'placeholder')
-      await new Promise((r) => setTimeout(r, 600))
+      // Drive the real folder watcher's events directly. A quiet interval cannot tell us whether
+      // macOS filtered a sibling write or simply hasn't delivered either notification yet.
+      expect(watch).toHaveBeenCalledWith(dirname(index()), { persistent: false }, expect.any(Function))
+      const folder = vi.mocked(watch).mock.results[0]!.value
+      folder.emit('change', 'change', 'logs_2.sqlite')
+      expect(timers).toHaveLength(0)
       expect(codexLists).toBe(0)
-      // The index created after the watch started is followed.
-      writeFileSync(index(), naming(CODEX_REF, 'Watched'))
-      await vi.waitFor(() => expect(codexLists).toBeGreaterThanOrEqual(1), { timeout: 3_000 })
+      folder.emit('change', 'rename', basename(index()))
+      expect(timers).toHaveLength(1)
+      timers.shift()!()
+      await vi.waitFor(() => expect(codexLists).toBe(1))
     } finally {
       w.stop()
     }

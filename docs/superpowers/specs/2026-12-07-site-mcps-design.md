@@ -1,13 +1,12 @@
-# Site MCPs on the Sites page: design (TOOL-89)
+# Site MCPs on the Sites page: design
 
-Parent: TOOL-87. Builds on the Sites page from TOOL-88 (Claude artifacts and ChatGPT Sites). Server-side change for
-Section: TOOL-90.
+Builds on the Sites page for Claude artifacts and ChatGPT Sites. Server prerequisites are listed below.
 
 **Decision (Chad, 2026-12-07): (b) and (a).** Orbit may ask an agent CLI to call an installed MCP tool on the CLI's
 own sign-in (Claude Code `mcp_call`, Codex `mcpServer/tool/call`), even when no session made that call. Orbit still
 holds no OAuth or tokens of its own; option (c) stays out.
 
-**Built (TOOL-89).** Found live while building, and now in the code: Claude's first `mcp_status` comes before the
+**Built.** Found live while building, and now in the code: Claude's first `mcp_status` comes before the
 claude.ai connectors load (they arrive about 1.5s later with `commands_changed`), so detection waits for the list to
 settle; and the tool-call child runs in `default` permission mode, since in the user's `auto` mode the classifier judged
 an Orbit-initiated change with no context and refused it. A server that needs sign-in lists no tools, so Orbit can say
@@ -16,13 +15,12 @@ an Orbit-initiated change with no context and refused it. A server that needs si
 ## What it is
 
 Any MCP server the user has installed that hosts sites gets its own section on the Sites page, under the provider
-sections TOOL-88 adds. A section shows that server's sites (title, address, last updated, whose it is) with open and
+sections for Claude artifacts and ChatGPT Sites. A section shows that server's sites (title, address, last updated, whose it is) with open and
 copy, plus change title and change address when the server offers them. With no such server installed, nothing
 shows.
 
 Orbit holds nothing specific to any vendor. It defines a small site contract (tool-name suffixes plus a result
-shape), and a server that implements it appears. Section's Staff MCP is the first server; TOOL-90 adds the fields it
-lacks, with no renames.
+shape), and a server that implements it appears. The Fieldnotes example below illustrates which fields a server needs to add.
 
 Out of scope: creating or publishing sites (that stays in a session, where the agent writes the page), passwords,
 archiving, reclaiming a taken name, and anything a server offers beyond the contract.
@@ -65,13 +63,13 @@ Version 1. A collection conforms when it has `list_sites`. The other two tools a
 
 A tool matches when its name is the contract name or ends in `_` plus it: `list_sites`, `staff_list_sites` and
 `customer_list_sites` all match. Servers namespace their tools on purpose: an agent sees every server's tools in one
-flat list, and one vendor may ship several servers (Section will run a staff MCP and a customer MCP side by side) whose
+flat list, and one vendor may ship several servers (an example vendor can run separate staff and customer MCPs) whose
 bare names would collide. The agent CLI's own namespace (`mcp__<server>__` in Claude) is stripped first.
 
 The prefix (`staff`, `customer`, or none) names a **collection**. `update_site_title` and `update_site_name` count only
 with the same prefix as the `list_sites` they belong to. One server can expose several collections; each is its own
 section on the page (see section 4). A collection's label is its `list_sites` tool's `title` (MCP `Tool.title`, or
-`annotations.title`) when it has one, else the server's name with the prefix ("Section Staff MCP · staff"), and just
+`annotations.title`) when it has one, else the server's name with the prefix ("Fieldnotes Sites · staff"), and just
 the server's name when the server has a single collection.
 
 ### `Site`
@@ -92,7 +90,7 @@ Unknown fields are ignored, so a server keeps its own (`slug`, `version`, `archi
 
 - **Structured results only.** Every contract tool returns `structuredContent` (MCP structured tool output) and
   should declare an `outputSchema`. Orbit never parses text content. A result that doesn't match the shape is an error
-  for that collection ("Couldn't read Section Staff MCP: its list_sites result isn't a site list"), never a silently
+  for that collection ("Couldn't read Fieldnotes Sites: its list_sites result isn't a site list"), never a silently
   empty section. This is also what keeps an unrelated server's `list_sites` from showing junk.
 - **Envelope.** A result may be wrapped as `{ data: <result> }`; Orbit reads `data` when present.
 - **Paging.** Orbit asks with `offset` (and no `limit`, so the server picks its page size) and keeps paging until it
@@ -131,10 +129,10 @@ do. Four ways to make the calls:
 |---|---|---|---|---|
 | How | `mcpServer/tool/call { threadId, server, tool, arguments }` → `{ content, structuredContent?, isError? }`. Needs a thread: an `ephemeral` one in Orbit's scratch folder. | A host control request on a Claude Code process Orbit runs in its scratch folder: `{ subtype: "mcp_call", tool: "mcp__<server>__<tool>", arguments, result_not_for_model: true, check_permissions: true }` → `{ content, structuredContent }`. No model turn. | Orbit speaks MCP over HTTP itself, with OAuth 2.1 per server (dynamic client registration, PKCE, loopback redirect, refresh tokens in the Keychain). | Read `list_sites` and update results out of session records with the existing tool-call scan (`src/main/tickets/parse.ts:291-440`), as the Agents tab does for cloud routines. |
 | Whose sign-in | Codex's, for servers in `~/.codex/config.toml` (Codex runs the server's OAuth itself: `mcpServer/oauth/login`, DCR supported). | Claude Code's, for user-scope servers and **claude.ai connectors** (on the claude.ai login). | Orbit's: the user signs in to each server again, in Orbit. | Whatever session made the call. |
-| Reaches Chad's Section Staff MCP today | No: it's a claude.ai connector, not in Codex. He would add it to Codex once and sign in there. | **Yes**, as installed. | Only after Orbit learns the server's URL and he signs in again. | Only after some session lists sites, and only as of then. |
+| Reaches the example Fieldnotes Sites connector | No: it's a claude.ai connector, not in Codex. He would add it to Codex once and sign in there. | **Yes**, as installed. | Only after Orbit learns the server's URL and he signs in again. | Only after some session lists sites, and only as of then. |
 | Change title / address | Yes, live. | Yes, live. | Yes, live. | No (or by starting a session to do it). |
 | What breaks | Users without Codex, or with the server only in Claude. Ephemeral threads must stay out of the Codex app (the `codex:tidy` concern). | Documented only in the Agent SDK's type definitions (`SDKControlMcpCallRequest`, `@anthropic-ai/claude-agent-sdk` 0.3.337), not on the docs pages, and the SDK's `Query` doesn't expose it, so it can change without notice. Connectors exist only under a claude.ai subscription login. A Claude process at startup connects every user server (stdio ones are process starts under the endpoint agent). | Breaks the no-connectors rule. Orbit stores refresh tokens and becomes an OAuth client in a public repo. A second sign-in per server. Can't reuse claude.ai connectors at all. | Stale, often empty, read-only. |
-| Precedent in Orbit | TOOL-88 already plans this call for ChatGPT Sites (`search_sites`). Orbit already calls the app-server for `mcpServerStatus/list` and `account/rateLimits/read`. | Orbit already drives Claude over stream-json and sends `initialize` and `interrupt` control requests (`adapter.ts:713`, `1049`). Usage reads already run `claude -p /usage` on the user's login. | None. | Cloud routines on the Agents tab. |
+| Precedent in Orbit | The Sites page already uses this call for ChatGPT Sites (`search_sites`). Orbit already calls the app-server for `mcpServerStatus/list` and `account/rateLimits/read`. | Orbit already drives Claude over stream-json and sends `initialize` and `interrupt` control requests (`adapter.ts:713`, `1049`). Usage reads already run `claude -p /usage` on the user's login. | None. | Cloud routines on the Agents tab. |
 
 **Verified, not guessed.** (a): `codex app-server generate-ts` from codex-cli 0.173.0-alpha.4.1 into a temp folder;
 `McpServerToolCallParams` requires `threadId`, `server` and `tool`. (b): the installed Claude Code 2.1.319 binary
@@ -150,7 +148,7 @@ first build step proves it inside Orbit's own process handling.
 **Recommendation: (b) and (a), and the system decides per collection.** Each collection is called through the CLI that
 has its server installed and connected: Claude first, Codex when only Codex has it. Neither holds a credential in
 Orbit, both call the tool directly with no model turn, and together they cover every server either CLI has, including
-claude.ai connectors. (a) costs little because TOOL-88 builds the same app-server call for ChatGPT Sites. Not (c): it
+claude.ai connectors. (a) costs little because the Sites page uses the same app-server call for ChatGPT Sites. Not (c): it
 is the connector Orbit's rule forbids, and it still can't see claude.ai connectors. Not (d) alone: stale and
 read-only.
 
@@ -167,7 +165,7 @@ with the CLI.
 
 ## 4. The section on the Sites page
 
-One section per collection, below TOOL-88's provider sections, at the altitude of the Agents tab's rows
+One section per collection, below the provider sections, at the altitude of the Agents tab's rows
 (`src/renderer/agents/AgentRow.tsx`).
 
 - **Header.** The server's icon (MCP `serverInfo.icons` when given, else a neutral globe mark), the collection's
@@ -178,7 +176,7 @@ One section per collection, below TOOL-88's provider sections, at the altitude o
   - the address, shown as the URL's host and path without `https://`;
   - the owner, only on rows that aren't the caller's;
   - "Updated 2h ago";
-  - **Open** (the default browser) and **Copy link**, as on TOOL-88's rows;
+  - **Open** (the default browser) and **Copy link**, as on the provider rows;
   - a `⋯` menu with **Change title** and **Change address**, holding only the actions the collection offers (and
     Change address only on rows with a `name`). With neither, no menu.
 - **Change title.** Edits in place: the title becomes a text field, Enter saves, Escape cancels. While saving, the
@@ -191,14 +189,14 @@ One section per collection, below TOOL-88's provider sections, at the altitude o
 - **Empty and errors.** A collection with no sites shows one line ("No sites yet"). A collection that can't be read
   shows "Couldn't read <collection>: <why>" in place of rows, the way the Agents tab reports a store it can't read.
   With no site collection installed, nothing shows.
-- **No vendor code.** Nothing in the page branches on a server's name. Section's collection looks and behaves like
+- **No vendor code.** Nothing in the page branches on a server's name. The example collection looks and behaves like
   any other.
 
-How it plugs into TOOL-88: each collection is one source on the Sites page, keyed `mcp:<cli>:<server>:<prefix>`.
+Each collection is one source on the Sites page, keyed `mcp:<cli>:<server>:<prefix>`.
 The renderer never holds a link or calls a tool; it asks main to list, open, copy or change by site key, and main
 calls the tool through the chosen CLI. Main holds no credentials.
 
-## What TOOL-90 needs from the Section server
+## Fields the example server needs to expose
 
 No renames. The `staff_` prefix stays and is the collection; `staff_list_sites`, `staff_update_site_title` and
 `staff_update_site_name` already match by suffix. What's missing:

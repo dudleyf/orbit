@@ -42,6 +42,11 @@ export const run = (over: Record<string, unknown> = {}) => ({
 
 export const http = (body: unknown, status = 200) => `HTTP ${status}\n${JSON.stringify(body)}`
 
+export const createConfirmation = (item: ReturnType<typeof trigger>) =>
+  `\n\n→ Scheduled: next run (cron ${item.cron_expression}) in 1d (2026-12-04T09:00:00Z UTC)\n` +
+  `→ View/manage: https://claude.ai/code/routines/${item.id}\n` +
+  '→ Connectors: Calendar, Notes'
+
 export const listBody = (items: unknown[], hasMore = false) => ({ data: items, has_more: hasMore })
 export const listRunsBody = (runs: unknown[], triggerId: string | null = TRIGGER_ID) => ({
   ...(triggerId ? { trigger_id: triggerId } : {}),

@@ -25,7 +25,7 @@ Chad wants voice in Orbit that feels native in both Claude and Codex sessions, w
 One round mic button sits beside Send in every composer.
 
 - **Reply composer (a thread view):** the button starts voice for that session. While voice is on, the button shows it is listening, a line under the box says which engine is running ("Live voice" or "Turn by turn") and what it is doing, and pressing the button again ends voice.
-- **New-session box (the board, and New Child Session in a thread):** voice starts the conversation (Chad, 2026-12-02, TOOL-8). The first utterance, after anything typed and with the attached files, starts the session on the picked model, folder and permission, the way Send would. Its thread always opens (whatever Settings say about opening new sessions), and voice carries on there by itself: live on a Codex session, turn by turn otherwise, speaking the answer to what was said. When the session cannot start now (no folder, another send out) or the start fails, the words wait in the box. A typed Send is unchanged.
+- **New-session box (the board, and New Child Session in a thread):** voice starts the conversation (Chad, 2026-12-02). The first utterance, after anything typed and with the attached files, starts the session on the picked model, folder and permission, the way Send would. Its thread always opens (whatever Settings say about opening new sessions), and voice carries on there by itself: live on a Codex session, turn by turn otherwise, speaking the answer to what was said. When the session cannot start now (no folder, another send out) or the start fails, the words wait in the box. A typed Send is unchanged.
 
 ### Which engine a session gets
 

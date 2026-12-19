@@ -1,17 +1,18 @@
 /*
- * The pill controls: Button and Dropdown. Both carry `data-hierarchy` and `data-size`, and color themselves only through
+ * The action controls: Button and Dropdown. Both carry `data-hierarchy` and `data-size`, and color themselves only through
  * tokens, so a parent can restyle them by redefining a token on them (the composer does).
  */
 .control {
   box-sizing: border-box;
   display: inline-flex;
   flex-shrink: 0;
+  max-width: 100%;
   align-items: center;
   justify-content: center;
   margin: 0;
   border: var(--border-width-control) solid transparent;
-  border-radius: var(--border-radius-rounded);
-  background: transparent;
+  border-radius: var(--border-radius-xs);
+  background-color: transparent;
   color: var(--fg-primary);
   white-space: nowrap;
   cursor: pointer;
@@ -37,8 +38,8 @@
 
 /* Sizes */
 .control[data-size='xs'] {
-  height: var(--size-height-standard-xs);
-  gap: var(--gap-xs);
+  min-height: 30px;
+  gap: var(--gap-sm);
   font-family: var(--type-body-title-xs-font-family);
   font-weight: var(--type-body-title-xs-weight);
   font-size: var(--type-body-title-xs-size);
@@ -47,8 +48,8 @@
 }
 
 .control[data-size='sm'] {
-  height: var(--size-height-standard-sm);
-  gap: var(--gap-sm);
+  min-height: var(--size-height-standard-sm);
+  gap: var(--gap-md);
   font-family: var(--type-body-title-sm-font-family);
   font-weight: var(--type-body-title-sm-weight);
   font-size: var(--type-body-title-sm-size);
@@ -58,57 +59,65 @@
 
 /* Fills */
 .control[data-hierarchy='primary'] {
-  background: var(--bg-interactive-primary-enabled);
+  background-color: var(--bg-interactive-primary-enabled);
   color: var(--fg-inverse-primary);
 }
 
 .control[data-hierarchy='primary']:hover:not(:disabled) {
-  background: var(--bg-interactive-primary-hover);
+  background-color: var(--bg-interactive-primary-hover);
 }
 
 .control[data-hierarchy='destructive'] {
-  background: var(--bg-interactive-destructive-enabled);
+  background-color: var(--bg-interactive-destructive-enabled);
   color: var(--fg-inverse-primary);
 }
 
 .control[data-hierarchy='destructive']:hover:not(:disabled) {
-  background: var(--bg-interactive-destructive-hover);
+  background-color: var(--bg-interactive-destructive-hover);
 }
 
 .control[data-hierarchy='tertiary'] {
-  background: var(--bg-interactive-tertiary-enabled);
+  background-color: var(--bg-interactive-tertiary-enabled);
 }
 
 .control[data-hierarchy='tertiary']:hover:not(:disabled) {
-  background: var(--bg-interactive-tertiary-hover);
+  background-color: var(--bg-interactive-tertiary-hover);
 }
 
 .control[data-hierarchy='ghost']:hover:not(:disabled) {
-  background: var(--bg-interactive-ghost-hover);
+  background-color: var(--bg-interactive-ghost-hover);
 }
 
 .control:is([data-hierarchy='primary'], [data-hierarchy='destructive'], [data-hierarchy='tertiary'], [data-hierarchy='ghost']):disabled {
-  background: var(--bg-disabled);
+  background-color: var(--bg-disabled);
   color: var(--fg-disabled);
 }
 
-/* Outlined */
+/* A faint surface gives secondary actions some weight against both panels and cards. */
 .control[data-hierarchy='secondary'] {
-  border-color: var(--border-interactive-secondary-enabled);
+  border-color: color-mix(in srgb, var(--border-input-controls-primary-enabled) 85%, var(--border-interactive-secondary-enabled));
+  background-color: color-mix(in srgb, var(--fg-primary) 5%, transparent);
 }
 
 .control[data-hierarchy='secondary']:hover:not(:disabled) {
   border-color: var(--border-interactive-secondary-hover);
+  background-color: color-mix(in srgb, var(--fg-primary) 9%, transparent);
 }
 
 .control[data-hierarchy='secondary']:disabled {
   border-color: var(--border-disabled);
+  background-color: var(--bg-disabled);
   color: var(--fg-disabled);
+}
+
+.control:not([data-hierarchy='link'], [data-icon-only], :disabled):active {
+  --pressed: color-mix(in srgb, currentColor 8%, transparent);
+  background-image: linear-gradient(var(--pressed), var(--pressed));
 }
 
 /* Text only: no box at all. */
 .control[data-hierarchy='link'] {
-  height: auto;
+  min-height: 0;
   padding: 0;
   border: none;
 }

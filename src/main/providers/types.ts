@@ -9,10 +9,19 @@ export type { NormalizedEvent, Provider, RequestAnswer }
 // Recheck at preparation boundaries. Reserve the one allowed correction only on dispatch.
 export interface DeliveryGuard {
   (dispatch?: boolean): void
-  /** A refused file handoff must be sent anew. Replaying its prompt alone loses the staged inputs. */
+  /** Replaying recorded text would lose required staged inputs or authorization. */
   requiresFreshInputs?: boolean
   existingSessionOnly?: boolean
+  /** Revalidate project access after preparation, before launching a provider in the folder. */
+  beforeResume?: () => void
+  /** The provider passed the creation guard and is about to create its native session. */
+  onNativeCreate?: () => void
+  /** Record which stored prompt this dispatch owns, after the guard accepts it. */
+  onDispatch?: (runId: string, messageSeq: number) => void
 }
+
+/** An explicit withdrawal of authorization before dispatch. The recorded message must stay unsent. */
+export class DeliveryCancelledError extends Error {}
 
 // Only the provider receives this hook. Call after asynchronous preparation, immediately before dispatch.
 export interface OutgoingMessage extends UserMessage {
@@ -27,8 +36,8 @@ export interface RunConfig {
   model: string
   effort?: string
   /**
-   * Fast mode: Claude's fastMode setting, Codex's priority service tier. Absent for a session Orbit did not start: its
-   * speed is left to the app that made it (Claude: standard for this launch; Codex: the thread keeps its tier).
+   * Fast mode: Claude's fastMode setting, Codex's priority service tier. When omitted, Claude uses standard speed
+   * for this launch and Codex keeps the thread’s tier.
    */
   fast?: boolean
   permissionProfile: PermissionProfile
@@ -95,8 +104,12 @@ export interface ProviderHistoryTurn {
    * window); absent for providers that do not read it.
    */
   turnId?: string | null
+  /** The client ID of the prompt that began the turn, when the provider reports it. */
+  requestId?: string
   /** The prompt; null when the record no longer shows it (outside the read window, or items not loaded). */
   userText: string | null
+  /** Latest reply delivered into this already running turn, when recorded separately from its opening prompt. */
+  steeredText?: string
   status: 'completed' | 'in_progress' | 'interrupted' | 'failed'
   /** The final assistant answer of a completed turn; null otherwise. */
   assistantFinal: string | null
@@ -300,7 +313,9 @@ export interface ProviderAdapter {
    * (for example after interrupt(), when the CLI process is still alive). `signal` is the send's it resumes for (as
    * for send): an adapter that starts a process for the session refuses (StoppedBeforeSendError) once it aborted.
    */
-  resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void>
+  resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, beforeResume?: () => void): Promise<void>
+  /** The live session's speed when its provider can identify it as Fast or Standard. */
+  reportedFast?(runId: string): boolean | undefined
   /**
    * Stops the run's turn (Stop). Resolves to what the Stop left (StopOutcome); a bare string is only its shortfall, and
    * nothing is nothing to say. `loopCfg` is given when the run's record shows a loop scheduled (Claude's /loop), or its
@@ -308,6 +323,9 @@ export interface ProviderAdapter {
    * for the run.
    */
   interrupt(runId: string, loopCfg?: RunConfig & { nativeRef: string }): Promise<StopOutcome | string | void>
+  /** A turn the adapter can interrupt without sending a Stop to a successor. */
+  currentStopTurn?(runId: string, nativeRef: string): string | undefined
+  interruptCurrentTurn?(runId: string, nativeRef: string, turnId: string, beforeWrite: () => void): Promise<boolean>
   /** Answers an open request. */
   answer(runId: string, providerRequestId: string, answer: RequestAnswer, generation?: string): Promise<void>
   stop(runId: string): Promise<void>
@@ -432,7 +450,11 @@ export interface ProviderAdapter {
  * can never be delivered, so the caller expires the request instead of offering it again.
  */
 export class RequestGoneError extends Error {
-  override readonly name = 'RequestGoneError'
+  override readonly name: string = 'RequestGoneError'
+}
+
+export class RequestChangedError extends RequestGoneError {
+  override readonly name = 'RequestChangedError'
 }
 
 /** How the Codex app-server refuses a thread another process (the Codex app) holds open. */

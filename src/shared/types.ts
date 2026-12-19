@@ -1,3 +1,4 @@
+import type { Subagent, SubagentPage } from './subagents'
 import type { PluginSurfaceBridge } from './plugins/surface'
 import type { PluginAccess, PluginSettingsBridge } from './plugins/install'
 import type { ListHits } from './search'
@@ -36,8 +37,8 @@ import type { OrbitNotification, ReleaseNotes, ShownThrough } from './notificati
 export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
 
 /**
- * Why a card in Needs you waits on Chad: a tool approval, a question card, or a question housekeeping judged its last
- * message to ask in text. When several apply the most explicit wins (needsYouReason).
+ * Why a card in Needs you waits on Chad: a tool approval, a question card, or a follow-up in text that housekeeping
+ * identified in its latest answer. When several apply the most explicit wins (needsYouReason).
  */
 export type NeedsYouReason = 'approval' | 'question' | 'text'
 
@@ -72,8 +73,8 @@ export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string 
 
 // Pairing material stays in the Mac helper. The renderer only sees the grant's state.
 export type MobileState = 'unavailable' | 'off' | 'pairing' | 'restoring' | 'offline' | 'home' | 'session'
-export interface MobileStatus { state: MobileState; revision: number }
-export type MobileAction = 'pair' | 'cancel' | 'reconnect' | 'revoke'
+export interface MobileStatus { state: MobileState; revision: number; interactive?: boolean; workEnabled?: boolean }
+export type MobileAction = 'enableControls' | 'disableControls' | 'pair' | 'cancel' | 'reconnect' | 'revoke'
 
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
 
@@ -113,7 +114,9 @@ export type ChangeEvent =
   | { kind: 'models' }
   /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
   | { kind: 'standing' }
-  | { kind: 'portable' }
+  | { kind: 'portable'; archivedId?: string }
+  | { kind: 'managed' }
+  | { kind: 'managed-request'; runId: string }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
   /** Chad's groups of sites changed (sites.layout); the list itself did not. */
@@ -442,8 +445,8 @@ export interface OutsideRow {
   /** The command that resumes it in a terminal; null when its id is not a plain one. */
   resumeCommand: string | null
   /**
-   * It waits on Chad: a tool approval open in Orbit, a question card or open request, a last turn judged to ask in
-   * text, or Claude desktop saying it waits.
+   * It waits on Chad: a tool approval open in Orbit, a question card or open request, a follow-up in text from the
+   * latest turn, or Claude desktop saying it waits.
    */
   needsYou: boolean
   /** Why it waits, while needsYou and the reason is known; absent otherwise (Claude desktop's own flag names none). */
@@ -567,12 +570,12 @@ export interface OrbitBridge {
     /** `command`: the `/` menu command the text calls, when a row completed it; main refuses it if it has gone since. */
     continue(runId: string, text: string, images?: Attachment[], command?: string): Promise<void>
     interrupt(runId: string): Promise<void>
-    /** Turns fast mode on or off for the run's next messages (an Orbit run on a model that offers it). */
+    /** Turns fast mode on or off for the next messages of a run Orbit drives on a model that offers it. */
     setFast(runId: string, fast: boolean): Promise<void>
-    /** Sets the effort of the run's next messages (an Orbit run on a catalog model; one of effortsFor(model)). */
+    /** Sets the effort of the next messages of a run Orbit drives (one of effortsFor(model)). */
     setEffort(runId: string, effort: string): Promise<void>
     /**
-     * Switches the run's next messages to another model of its provider (an Orbit run on a catalog model; one of
+     * Switches the next messages of a run Orbit drives to another model of its provider (one of
      * switchableModels(run)). Its effort and speed follow (choiceForModel): a level or Fast the new model lacks resets.
      */
     setModel(runId: string, model: string): Promise<void>
@@ -780,6 +783,10 @@ export interface OrbitBridge {
     thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
     /** A live view can ask for only the rows changed since its last read. Null starts with a full snapshot. */
     threadUpdate?(ref: SessionRef, base: number | null, opts?: { opened?: boolean }): Promise<ThreadUpdate>
+    /** Subagents, newest started first. Null on a read failure so the view can keep its last list. */
+    subagents(ref: SessionRef): Promise<Subagent[] | null>
+    /** A read-only transcript page, oldest first within the page. Null cursor requests the newest page. */
+    subagentPage(ref: SessionRef, id: string, cursor: string | null): Promise<SubagentPage | null>
     /** An explicit visit clears this session's existing bell entries, including ones already marked read. */
     clearNotices(ref: SessionRef): Promise<void>
     /** What a new session under this card's top session starts with (provider, model, folder, Fork); rejects when unknown. */
@@ -1094,6 +1101,8 @@ export interface Run {
   effort: string | null
   /** Started in fast mode (only ever true on a model that offers it). */
   fast: boolean
+  /** For an imported Codex session, whether its speed has been reported or picked in Orbit. */
+  fastKnown?: boolean
   permissionProfile: PermissionProfile
   folder: string
   /** Folders it works in beside its main one (absolute, validated in main); empty when none. */
@@ -1133,8 +1142,8 @@ export interface Run {
    */
   stopUnfinished?: true
   /**
-   * Housekeeping judged its latest completed turn to end on a question or choice written as text (no question card
-   * records it); false once a later turn ends, and never set while housekeeping is off. For a filed session Orbit only
+   * Housekeeping judged its latest completed turn to leave a follow-up in text.
+   * False once a later turn ends, and never set while housekeeping is off. For a filed session Orbit only
    * observes, only its record's judgment counts (RUN_WAITS_ON_YOU_SQL). It counts only while no turn runs and the run
    * did not fail (waitsOnYou in status.ts).
    */
@@ -1224,6 +1233,8 @@ export type NormalizedEvent = (
       role: 'assistant' | 'user'
       text: string
       final: boolean
+      /** Original Mac composer text captured by Orbit, before shell history or other context was added. */
+      composerRequest?: string
       /** Images sent with a user message, as main saved them under Orbit's attachments folder. */
       images?: StoredAttachment[]
       /** Read from the provider's own record after a restart: the turn finished while Orbit was closed. */
@@ -1238,6 +1249,8 @@ export type NormalizedEvent = (
       steer?: true
       /** A guarded worker correction must not be included in a later fresh start. */
       automaticCorrection?: true
+      /** An automated send needs fresh authorization and cannot be replayed from its recorded text. */
+      requiresFreshInputs?: true
       /** The slash command a user message called, as Chad typed it (Send again sends it the same way). */
       command?: SlashCall
       /**
@@ -1264,6 +1277,8 @@ export type NormalizedEvent = (
   | { type: 'files.written'; paths: string[] }
   | { type: 'request.opened'; providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown }
   | { type: 'request.closed'; providerRequestId: string }
+  /** A new Codex attachment cannot identify the previous attachment's connector approvals. Never stored. */
+  | { type: 'request.connectorReset' }
   /**
    * turnId: the Codex turn it began, so a reattach knows which turns Orbit already stored. startedAt: when the provider
    * began the turn (ISO), on a start a reattach replays at launch for a turn that began while Orbit was closed (a Codex
@@ -1278,9 +1293,9 @@ export type NormalizedEvent = (
    * week's agent hours end the turn there and not when Orbit stored it. A replayed end with no completedAt has no time
    * of its own: the turn ended at some point before the launch.
    */
-  | { type: 'turn.completed'; hadFinal?: true; completedAt?: string }
+  | { type: 'turn.completed'; hadFinal?: true; completedAt?: string; turnId?: string; requestId?: string; interrupted?: true }
   /** completedAt: as on turn.completed, for a failed turn's end. */
-  | { type: 'run.failed'; message: string; completedAt?: string }
+  | { type: 'run.failed'; message: string; completedAt?: string; turnId?: string; requestId?: string }
   /**
    * The run asked for fast mode and the CLI runs it at standard speed instead (usage credits off, an organization
    * that has not enabled it, a tier the account cannot use): the run is then recorded as standard speed. temporary:

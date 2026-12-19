@@ -32,7 +32,7 @@ async function setup() {
   const target = { ...scope, projectId: projects[0]!.id, issueId: linear.issues.find(i => i.key === 'ENG-12')!.id }
   const bridge = createFixtureBridge({ linear, dot: DOT_PREVIEWS.ready, settings: {
     'agent.preferred': 'claude', 'ui.selected': 'linear', 'composer.openStarted': 'open',
-    'composer.folder': '/home', 'linear.folder': '/section',
+    'composer.folder': '/home', 'linear.folder': '/harbor',
   } })
   vi.spyOn(bridge.sessions, 'folders').mockResolvedValue(['/home', '/override', '/notes'])
   const deliver = bridge.linear.start
@@ -65,7 +65,7 @@ describe('Start a session in Linear', () => {
     await click('View context')
     expect(screen.getByText(/session history/)).toHaveTextContent('Codex')
     expect(screen.getByText((_, el) => el?.textContent === preview.body)).toBeVisible()
-    await click('Folder: section')
+    await click('Folder: harbor')
     await pick('override')
     await click('Permissions: Auto')
     await pickPermission('Full access')
@@ -94,11 +94,11 @@ describe('Start a session in Linear', () => {
     await open()
     expect(box()).toHaveValue('')
     expect(attachedFiles()).toEqual([])
-    expect(button('Folder: section')).toBeVisible()
-    await click('Folder: section')
+    expect(button('Folder: harbor')).toBeVisible()
+    await click('Folder: harbor')
     await pick('override')
     await click('Folder: override')
-    await pick('section')
+    await pick('harbor')
     type()
     await click('Send')
     expect(start.mock.calls[1]![0].requestId).not.toBe(first.requestId)
@@ -195,7 +195,7 @@ describe('Start a session in Linear', () => {
     expect(start).not.toHaveBeenCalled()
     await click('Start in override')
     expect(start.mock.calls[0]![0]).toMatchObject({ acceptMissing: false, input: { folder: '/override' } })
-    expect(await bridge.settings.get('linear.folder')).toBe('/section')
+    expect(await bridge.settings.get('linear.folder')).toBe('/harbor')
   })
 
   it('keeps the draft through a failed read and a partial send, and retries only with the reviewed hashes', async () => {
@@ -224,10 +224,10 @@ describe('Start a session in Linear', () => {
     await open()
     type()
     await click('Send with available context')
-    expect(button('Keep section')).toBeVisible()
+    expect(button('Keep harbor')).toBeVisible()
     await click('Retry context')
     expect(screen.getByText(/links/)).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Keep section' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Keep harbor' })).toBeNull()
     expect(start).not.toHaveBeenCalled()
   })
 
@@ -243,7 +243,7 @@ describe('Start a session in Linear', () => {
     await open()
     expect(button('Send with available context')).toBeDisabled()
     await act(async () => check.resolve(suggestion))
-    expect(screen.queryByRole('button', { name: 'Keep section' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Keep harbor' })).toBeNull()
     expect(start).not.toHaveBeenCalled()
     await click('Send with available context')
     expect(start.mock.calls[0]![0]).toMatchObject({ review, acceptMissing: true })
@@ -251,14 +251,14 @@ describe('Start a session in Linear', () => {
 
   it('requires an explicit replacement for a missing root and remembers it across projects separately from Home', async () => {
     const { bridge, target } = await setup()
-    vi.spyOn(bridge.sessions, 'goneFolders').mockResolvedValueOnce(['/section'])
+    vi.spyOn(bridge.sessions, 'goneFolders').mockResolvedValueOnce(['/harbor'])
     await open()
     type()
     expect(button('Send')).toBeDisabled()
     await click('Folder: Choose folder')
     expect(screen.queryByRole('menuitem', { name: 'Scratch' })).toBeNull()
     await pick('override')
-    expect(await bridge.settings.get('linear.folder')).toBe('/section')
+    expect(await bridge.settings.get('linear.folder')).toBe('/harbor')
     await click('Use as default')
     expect(await bridge.settings.get('composer.folder')).toBe('/home')
     expect(await bridge.settings.get('linear.folder')).toBe('/override')
@@ -318,7 +318,7 @@ describe('Start a session in Linear', () => {
     const lost = deferred<Read<Outcome>>()
     start.mockImplementationOnce(async request => { await deliver(request); return lost.promise })
     await open()
-    await click('Folder: section')
+    await click('Folder: harbor')
     await pick('override')
     await click('Permissions: Auto')
     await pickPermission('Full access')
@@ -335,7 +335,7 @@ describe('Start a session in Linear', () => {
     type('Next session')
     await click('Permissions: Full access')
     await pickPermission('Auto')
-    expect(button('Folder: section')).toBeVisible()
+    expect(button('Folder: harbor')).toBeVisible()
     expect(screen.getByRole('alert')).toHaveTextContent(/Claude.*\/override.*Full access/)
     expect(button('Send')).toBeDisabled()
     await click('Retry send')

@@ -3,7 +3,7 @@
 > For agentic workers: REQUIRED SUB-SKILL: superpowers:subagent-driven-development. Steps use checkbox syntax.
 
 **Goal:** Claude and Codex turns Orbit starts keep running when Orbit quits, crashes or is rebuilt, and Orbit reattaches
-to them on launch. Spec: `docs/superpowers/specs/2026-12-02-detached-runs-design.md` (read it first). Ticket: TOOL-5.
+to them on launch. Spec: `docs/superpowers/specs/2026-12-02-detached-runs-design.md` (read it first).
 
 **Worktree:** `.claude/worktrees/detached-runs`, branch `claude/detached-runs`. Every task works only here.
 Verification floor per task: `pnpm typecheck` and the task's tests green; full `pnpm test` before the gate.

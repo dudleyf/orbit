@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -14,7 +14,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
-it('reopens conversation drafts offline and guards history and removal against stale editors', () => {
+it('reopens conversation drafts offline and guards history and archive against stale editors', () => {
   expect(store.list().drafts).toEqual([])
   const { name, instructions, examples } = REVIEWER
   const first = store.save(reviewer({ name, instructions, examples }))
@@ -26,18 +26,22 @@ it('reopens conversation drafts offline and guards history and removal against s
   const edit = reopened.save({ ...first.definition, name: 'A change' }, first)
   expect(store.history(first.id)).toEqual([edit, first])
   expect(() => store.save(REVIEWER, first)).toThrow(/changed/)
-  expect(() => store.remove(first)).toThrow(/changed/)
+  expect(() => store.archive(first)).toThrow(/changed/)
   const path = join(home, 'export.json')
   writeFileSync(path, JSON.stringify(edit.definition, null, 2))
   const copy = store.save(readAgentJson(path))
   expect(copy.id).not.toBe(first.id)
   expect(copy.definition).toEqual(edit.definition)
   expect(copy.revision).toBe(1)
-  store.remove(edit)
+  store.archive(edit)
+  const archived = join(home, 'agents', 'archived-' + first.id)
+  expect(readAgentJson(join(archived, 'definition.json'))).toEqual(edit)
+  expect(readAgentJson(join(archived, '1.json'))).toEqual(first)
+  expect(() => store.history(first.id)).toThrow()
   expect(store.list().drafts).toEqual([copy])
 })
 
-it('isolates damaged drafts, refuses links, invalid IDs and unexpected files on deletion', () => {
+it('isolates damaged drafts, refuses invalid IDs and archives unexpected links without following them', () => {
   const bad = store.save(REVIEWER)
   const good = store.save(REVIEWER)
   writeFileSync(join(home, 'agents', bad.id, 'definition.json'), '{')
@@ -47,8 +51,8 @@ it('isolates damaged drafts, refuses links, invalid IDs and unexpected files on 
   const path = join(home, 'agents', good.id, 'other')
   symlinkSync(join(home, 'agents', good.id, 'definition.json'), path)
   expect(() => readAgentJson(path)).toThrow(/regular/)
-  expect(() => store.remove(good)).toThrow()
-  expect(readFileSync(path, 'utf8')).toContain(REVIEWER.name)
+  store.archive(good)
+  expect(() => readAgentJson(join(home, 'agents', 'archived-' + good.id, 'other'))).toThrow(/regular/)
 })
 
 it('rejects binding metadata, oversized or credential-shaped content, broader actions and untrusted model keys', () => {

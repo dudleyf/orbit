@@ -32,7 +32,8 @@ import type { StoredAttachment } from '../../src/shared/attachments'
 import { catalog, DEFAULT_MODEL, findModel, pickerRows, setDiscovered } from '../../src/shared/models'
 import { msg, typed } from './helpers'
 import { waitUntil } from '../processes'
-import { markContinuedElsewhere, setOwnRecord, trackOrbitSession } from '../../src/main/store/external'
+import { deferred } from '../deferred'
+import { markContinuedElsewhere, markFiled, setOwnRecord, trackOrbitSession, upsertExternalSession } from '../../src/main/store/external'
 import type { SlashCommand } from '../../src/shared/commands'
 import { RUN_FOLDERS_DAMAGED } from '../../src/shared/extraFolders'
 
@@ -892,6 +893,54 @@ describe('RunSupervisor', () => {
     await expect(sup.continueRun(run.id, msg('continue'))).rejects.toThrow()
     await stopping
     expect(claude.callsOf('start')).toHaveLength(1)
+  })
+
+  it.each(['quit', 'Stop'] as const)('counts a direct send during its record check and refuses it after a %s', async (action) => {
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
+    claude.emit(run.id, { type: 'run.failed', message: 'Could not start' })
+    const entered = deferred()
+    const recordExists = deferred<boolean>()
+    claude.hasRecord = () => {
+      entered.resolve()
+      return recordExists.promise
+    }
+
+    const result = expect(sup.continueRun(run.id, msg('Try again'))).rejects.toThrow(action === 'quit' ? QUITTING : STOP_UNDER_WAY)
+    await entered.promise
+    expect(sup.heldCount()).toBe(0)
+    expect(sup.hasPendingOperations).toBe(true)
+    if (action === 'quit') sup.closeForQuit()
+    else await sup.interrupt(run.id)
+    // Finding the record makes neverStarted return null, and the send still has to stop here.
+    recordExists.resolve(true)
+    await result
+    expect(sup.hasPendingOperations).toBe(false)
+    expect(claude.callsOf('send')).toEqual([])
+    expect(claude.callsOf('resume')).toEqual([])
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'message' && e.role === 'user')).toHaveLength(1)
+  })
+
+  it('undoes an outside takeover when a quit supersedes delivery after the run is taken back', async () => {
+    const nativeRef = 'outside-session'
+    const ended = new Date(1_000).toISOString()
+    const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef, folder: root, title: null, firstMessage: 'Review', lastActivityAt: 1_000 })
+    const run = createRun(db, {
+      instruction: 'Review', provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder: root,
+      origin: 'external', nativeRef, status: 'completed',
+    })
+    markFiled(db, id, run.id)
+    claude.history.set(nativeRef, {
+      lastActivityAt: ended,
+      turns: [{ status: 'completed', userText: 'Review', assistantFinal: 'Done', startedAt: null, endedAt: ended }],
+    })
+
+    await expect(sup.continueRun(run.id, msg('Continue'), () => {
+      if (getRun(db, run.id)?.outside?.driven) sup.closeForQuit()
+    })).rejects.toThrow(QUITTING)
+    expect(getRun(db, run.id)).toMatchObject({ model: 'unknown', outside: { driven: false } })
+    expect(claude.callsOf('resume')).toEqual([])
+    expect(claude.callsOf('send')).toEqual([])
+    expect(sup.hasPendingOperations).toBe(false)
   })
 
   it('a command to a never-started run is refused before anything is recorded, so the request that never arrived is not lost', async () => {
@@ -2311,7 +2360,7 @@ describe('slash commands', () => {
     expect(codex.callsOf('start')[0]).toMatchObject({ firstMessage: '/compact', command: { name: 'compact', args: '' } })
     expect(listEventsForRun(db, run.id)[0]).toMatchObject({ type: 'message', role: 'user', text: '/compact', command: { name: 'compact', args: '' } })
     // A path, or a word no list has, goes as text.
-    await cmd.startRun('codex', t('/Users/chad/notes.md has the list'), { folder: root })
+    await cmd.startRun('codex', t('/Users/example/notes.md has the list'), { folder: root })
     await cmd.startRun('codex', t('/nope'), { folder: root })
     expect(codex.callsOf('start').slice(1).map((c) => 'command' in c)).toEqual([false, false])
   })
@@ -2530,6 +2579,24 @@ describe('slash commands', () => {
     const loop = { id: '2ba80af3', kind: 'loop', name: 'say LOOP-TICK', startedAt: null, activity: null, until: new Date(Date.now() + 3_600_000).toISOString() }
     setOwnRecord(db, runId, { lastTurn: 'completed', recordActivityAt: Date.now(), jobsText: JSON.stringify([loop]) })
   }
+
+  it('holds a connector restart through a loop cancellation between turns', async () => {
+    const run = await cmd.startRun('claude', msg('/loop 1m say LOOP-TICK'), { folder: root })
+    claude.emit(run.id, { type: 'run.failed', message: 'boom' })
+    recordLoop(run.id)
+    const entered = deferred()
+    const finish = deferred()
+    vi.spyOn(claude, 'interrupt').mockImplementationOnce(() => {
+      entered.resolve()
+      return finish.promise
+    })
+    const stopping = cmd.interrupt(run.id)
+    await entered.promise
+    expect(cmd.hasPendingOperations).toBe(true)
+    finish.resolve()
+    await stopping
+    expect(cmd.hasPendingOperations).toBe(false)
+  })
 
   it('Stop on a failed run whose record shows a loop reaches the adapter to cancel it (B4)', async () => {
     const run = await cmd.startRun('claude', msg('/loop 1m say LOOP-TICK'), { folder: root })

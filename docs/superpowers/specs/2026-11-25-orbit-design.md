@@ -19,7 +19,7 @@ Goals (v1):
 - Second opinion and review actions.
 - Restart recovery without duplicate runs.
 
-Non-goals (v1): ChatGPT chat, Claude chat, Claude Cowork, ChatGPT dots (Kora); Windows/Linux; multi-user or sync; cloud Codex tasks; mobile.
+Non-goals (v1): ChatGPT chat, Claude chat, Claude Cowork, ChatGPT dots (Mira); Windows/Linux; multi-user or sync; cloud Codex tasks; mobile.
 
 Anti-goals (failure even if it works):
 - A handoff carries another goal's files or decisions.
@@ -33,7 +33,7 @@ Anti-goals (failure even if it works):
 - Drive the installed CLIs directly: `claude` (headless stream-json) and `codex app-server` (JSON-RPC over stdio). No Agent SDK (its docs bar third-party products from offering claude.ai login), no API keys, no embedded terminals in v1.
 - Use the codex binary bundled in ChatGPT.app (`/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`); the Homebrew 0.163 build sent a model the ChatGPT account rejects. Choose models from `model/list`.
 - Never write to the official apps' private stores (`~/Library/Application Support/Claude/**`, `~/.codex/*.sqlite`). Orbit reads them; it writes only through the CLIs.
-- Stack: TypeScript everywhere, Electron, SQLite, React with Chad's design system (`@section/design-system` in `../section/packages/design-system`, React 18/19 + Radix + lucide). No Express.
+- Stack: TypeScript everywhere, Electron, SQLite, React with Chad's design system (`@example/design-system` in `../example/packages/design-system`, React 18/19 + Radix + lucide). No Express.
 - Personal project, pre-launch, single user: no migration ceremony, no compat layers.
 
 ## 4. Verified integration surface
@@ -82,7 +82,7 @@ Electron main process
   Status engine (pure function: events -> goal status)
   Context builder (handoff / second opinion / review packets)
         │ typed IPC
-Renderer (React + @section/design-system)
+Renderer (React + @example/design-system)
   Tabs (top strip | left rail) · Board · Open goal · Composer · Approval cards
 ```
 
@@ -105,7 +105,7 @@ Renderer (React + @section/design-system)
 
 ## 8. Data model (SQLite)
 
-`goals` (id, title, slug, icon, color, tab_position, tab_open, layout prefs, done_at, home_folder) · `steps` (id, goal_id, instruction, action kind, parent_step_id) · `runs` (id, step_id, provider, model, effort, permission_profile, folder, native_ref, origin orbit|external, status, started_at, last_event_at, ended_at, output_seen_at) · `events` (run_id, seq, type, payload) · `decisions` (goal_id, text, state candidate|confirmed|dismissed, made_by chad|generated, source run/event, evidence links) · `artifacts` + `artifact_versions` (path, sha256, run_id) · `approvals` (id, run_id, provider_request_id unique, action, state, answered_at) · `handoffs` (step_id, packet json, removed items) · `external_sessions` (provider, native_ref, folder, suggested_goal_id, state). Full-text search over goal titles, decisions and filenames via SQLite FTS5.
+`goals` (id, title, slug, icon, color, tab_position, tab_open, layout prefs, done_at, home_folder) · `steps` (id, goal_id, instruction, action kind, parent_step_id) · `runs` (id, step_id, provider, model, effort, permission_profile, folder, native_ref, origin orbit|external, status, started_at, last_event_at, ended_at, output_seen_at) · `events` (run_id, seq, type, payload) · `decisions` (goal_id, text, state candidate|confirmed|dismissed, made_by user|generated, source run/event, evidence links) · `artifacts` + `artifact_versions` (path, sha256, run_id) · `approvals` (id, run_id, provider_request_id unique, action, state, answered_at) · `handoffs` (step_id, packet json, removed items) · `external_sessions` (provider, native_ref, folder, suggested_goal_id, state). Full-text search over goal titles, decisions and filenames via SQLite FTS5.
 
 ## 9. Build order
 
@@ -134,4 +134,4 @@ Renderer (React + @section/design-system)
 
 ## 11. Left to the builder
 
-Electron scaffolding tool, IPC library, SQLite binding, how the design system package is consumed from `../section` (workspace link vs copied tokens), event retention, exact heartbeat timeout, goal slug rules, icon set (lucide is in the design system).
+Electron scaffolding tool, IPC library, SQLite binding, how the design system package is consumed from `../example` (workspace link vs copied tokens), event retention, exact heartbeat timeout, goal slug rules, icon set (lucide is in the design system).

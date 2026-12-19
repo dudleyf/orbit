@@ -53,8 +53,8 @@ const events = (todoId: string) =>
 
 describe('todos store', () => {
   it('create, close, reopen round trip with one event each', () => {
-    const t = manual('Follow up with Elvex', { dueOn: '2026-12-04' })
-    expect(t).toMatchObject({ text: 'Follow up with Elvex', dueOn: '2026-12-04', origin: 'manual', state: 'open', createdBy: 'chad', source: null })
+    const t = manual('Follow up with Northwind', { dueOn: '2026-12-04' })
+    expect(t).toMatchObject({ text: 'Follow up with Northwind', dueOn: '2026-12-04', origin: 'manual', state: 'open', createdBy: 'chad', source: null })
     expect(events(t.id)).toEqual([{ kind: 'added', by: 'chad' }])
 
     closeTodo(db, t.id, 'chad', 'closed')
@@ -173,9 +173,9 @@ describe('todos store', () => {
   })
 
   it('merge dismisses the dropped rows', () => {
-    const keep = manual('Follow up with Elvex')
-    const a = manual('Ping Elvex')
-    const b = manual('Email Elvex')
+    const keep = manual('Follow up with Northwind')
+    const a = manual('Ping Northwind')
+    const b = manual('Email Northwind')
     mergeTodos(db, keep.id, [a.id, b.id], 'for_you', 'batch-1')
     const todos = listTodos(db, Date.now(), []).todos
     expect(todos.find((t) => t.id === keep.id)).toMatchObject({ state: 'open' })
@@ -260,26 +260,26 @@ describe('todos store', () => {
 
   it('a todo from a session carries its source with the session title and whether it opens', () => {
     const ref = '00000000-0000-4000-8000-00000000cd01'
-    upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: 'Vale dashboard', firstMessage: 'Placeholder', lastActivityAt: 1 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: 'Harbor dashboard', firstMessage: 'Placeholder', lastActivityAt: 1 })
     setAppStates(db, 'claude', new Map([[ref, { desktopSessionId: 'local_placeholder-desktop', lastFocusedAt: null, awaitingPerson: false, parentRef: null }]]))
     const terminalRef = '00000000-0000-4000-8000-00000000cd02'
     upsertExternalSession(db, { provider: 'claude', nativeRef: terminalRef, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 })
 
     const t = createTodo(db, {
-      text: 'Check the Vale dashboard on iOS', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: ref }, sourceTurn: 'abcd1234abcd1234', batchId: 'b1',
+      text: 'Check the Harbor dashboard on iOS', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: ref }, sourceTurn: 'abcd1234abcd1234', batchId: 'b1',
     })
     createTodo(db, { text: 'From a terminal', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: terminalRef } })
     createTodo(db, { text: 'From an unlisted thread', by: 'for_you', origin: 'session', source: { provider: 'codex', nativeRef: 'unlisted' } })
 
     const byText = (s: typeof sources) => Object.fromEntries(listTodos(db, Date.now(), s).todos.map((x) => [x.text, x]))
     const todos = byText(sources)
-    expect(todos['Check the Vale dashboard on iOS']).toMatchObject({
-      id: t.id, origin: 'session', createdBy: 'for_you', source: { provider: 'claude', nativeRef: ref, title: 'Vale dashboard', runId: null, opens: true },
+    expect(todos['Check the Harbor dashboard on iOS']).toMatchObject({
+      id: t.id, origin: 'session', createdBy: 'for_you', source: { provider: 'claude', nativeRef: ref, title: 'Harbor dashboard', runId: null, opens: true },
     })
     expect(todos['From a terminal']!.source).toEqual({ provider: 'claude', nativeRef: terminalRef, title: null, runId: null, opens: false })
     expect(todos['From an unlisted thread']!.source).toEqual({ provider: 'codex', nativeRef: 'unlisted', title: null, runId: null, opens: true })
     // With no sources registered nothing opens.
-    expect(byText([])['Check the Vale dashboard on iOS']!.source!.opens).toBe(false)
+    expect(byText([])['Check the Harbor dashboard on iOS']!.source!.opens).toBe(false)
   })
 
   it('falls back to the filed run title when the session has none', () => {

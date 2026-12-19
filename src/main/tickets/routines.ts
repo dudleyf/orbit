@@ -1,8 +1,9 @@
 /**
  * Claude cloud routines as a session's own RemoteTrigger calls returned them (Orbit holds no claude.ai login of its
  * own). The tool's result is `HTTP <status>` on its first line and the API's JSON after it: `list` gives every routine,
- * `get`, `create` and `update` one (`{trigger}`), and `list_runs` one routine's recent runs. Only what a row shows is
- * kept: never the routine's prompt, its connectors or its failure text.
+ * `get`, `create` and `update` one (`{trigger}`), and `list_runs` one routine's recent runs. A scheduled create can
+ * append a confirmation after the JSON. Only what a row shows is kept: never the routine's prompt, its connectors
+ * or its failure text.
  */
 import { isRecord } from '../../shared/guards'
 import { STANDING_RUNS_MAX } from '../../shared/standing'
@@ -95,12 +96,29 @@ export function routineUrl(raw: unknown): string | null {
   return url?.protocol === 'https:' && url.hostname === 'claude.ai' ? url.href : null
 }
 
+/** A create can end with a blank line and Claude's confirmation. The timing prose can vary. */
+function confirmedCreate(raw: string): Record<string, unknown> | null {
+  const lines = raw.trimEnd().split('\n')
+  if (/^→\s*Connectors:\s*\S/.test(lines.at(-1)?.trim() ?? '')) lines.pop()
+  const manage = lines.pop()?.trim() ?? ''
+  const scheduled = lines.pop()?.trim() ?? ''
+  const id = /^→\s*View\/manage:\s*https:\/\/claude\.ai\/code\/routines\/([^\s/?#]+)$/.exec(manage)?.[1]
+  const cron = /^→\s*Scheduled:\s*next\s+run\s*\(cron\s+([^\s)][^)]*)\)/.exec(scheduled)?.[1].trimEnd()
+  if (!id || !cron || lines.pop()?.trim() !== '') return null
+
+  const body = parseJsonObject<unknown>(lines.join('\n'))
+  if (!isRecord(body) || body.outcome !== 'CREATE_TRIGGER_OUTCOME_CREATED' || !isRecord(body.trigger)) return null
+  return body.trigger.cron_expression === cron && body.trigger.id === id ? body : null
+}
+
 /** The JSON of a successful result (`HTTP 2xx`, then the body); null for an error, a refusal or another shape. */
-function resultBody(text: string): Record<string, unknown> | null {
+function resultBody(text: string, action: RoutineAction): Record<string, unknown> | null {
   const head = /^HTTP (\d{3})\b[^\n]*\n/.exec(text)
   if (!head || !head[1].startsWith('2')) return null
-  const body = parseJsonObject<unknown>(text.slice(head[0].length))
-  return isRecord(body) ? body : null
+  const raw = text.slice(head[0].length)
+  const body = parseJsonObject<unknown>(raw)
+  if (isRecord(body)) return body
+  return action === 'create' ? confirmedCreate(raw) : null
 }
 
 function toLastRun(v: unknown): RoutineLastRun | null {
@@ -141,7 +159,7 @@ export const newestRuns = <T extends RoutineRun>(runs: T[]): T[] =>
 
 /** Adds what one RemoteTrigger result (its text pieces) showed, at its line's time `at`, to `finds`. */
 export function addRoutineResult(call: RoutineCall, texts: string[], at: number, finds: RoutineFinds): void {
-  const body = resultBody(texts.join(''))
+  const body = resultBody(texts.join(''), call.action)
   if (!body) return
   if (call.action === 'list_runs') {
     const routineId = str(body.trigger_id) ?? call.routineId

@@ -3,7 +3,7 @@
 # release runs go out together in the next one, and a run that never got a macOS runner is started again when it ends.
 # `node scripts/release-version.mjs tick` decides and starts it; the `due` function there says when a release is due.
 #
-# Pushes and release ends start it because GitHub never fired its schedule here (TOOL-308): not one schedule event from
+# Pushes and release ends start it because GitHub never fired its schedule here: not one schedule event from
 # 2026-12-07 16:34 UTC, when it reached main, to 20:30 UTC, with the workflow active on the default branch, a valid cron
 # and Jinkxed as its actor, while push and workflow_dispatch events ran throughout. Nothing depends on the schedule
 # now: a run that never gets a macOS runner still ends (on 2026-12-07 GitHub cancelled such a job 15 minutes after its

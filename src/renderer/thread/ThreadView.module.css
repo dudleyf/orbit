@@ -279,12 +279,6 @@
   scroll-margin-top: var(--padding-md);
 }
 
-.dock {
-  flex: none;
-  padding: var(--padding-md) 0 var(--padding-xl);
-  background: var(--bg-base);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .chevron,
   .chevronOpen {
@@ -292,15 +286,15 @@
   }
 }
 
-/* Back to the board on the left, New Child Session and Mark done on the right. */
 .topRow {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--padding-sm);
 }
 
-.topRow > :first-child {
-  margin-right: auto;
+.scroll.unbarred > .measure {
+  padding-top: var(--padding-2xl);
 }
 
 /* Approvals the session waits on where it runs sit right above the composer, a step apart from it. */
@@ -395,6 +389,11 @@
 /* Anchor a visible message when earlier pages are inserted below these controls. */
 .scroll[data-partial-history] .header,
 .history {
+  overflow-anchor: none;
+}
+
+/* While following the end, keep Chromium from anchoring a row at the top of the viewport. */
+.scroll[data-follow-end] {
   overflow-anchor: none;
 }
 

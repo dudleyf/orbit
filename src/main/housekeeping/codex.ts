@@ -45,18 +45,18 @@ export class CodexHousekeeper implements Housekeeper {
     this.calls.dispose()
   }
 
-  async run<T>(task: HousekeepingTask, input: string): Promise<HousekeepingResult<T>> {
+  async run<T>(task: HousekeepingTask, input: string, atSend?: () => string): Promise<HousekeepingResult<T>> {
     if (usesConnectors(task)) throw new Error(`housekeeping ${task}: the Codex backend has no connectors; ${task} runs on Claude`)
     const started = Date.now()
     const bin = this.deps.binPath ?? codexBinPath()
     const value = await runCall(this.calls, task, this.deps.timeoutMs ?? HOUSEKEEPING_TIMEOUT_MS, {
       spawn: () => (this.deps.spawn ? this.deps.spawn(bin, ['app-server']) : defaultSpawn(bin)),
-      parse: (child, cwd) => this.turn(task, input, cwd, child),
+      parse: (child, cwd) => this.turn(task, atSend ?? (() => input), cwd, child),
     })
     return { value: value as T, model: HOUSEKEEPING_MODELS.codex, backend: 'codex', ms: Date.now() - started }
   }
 
-  private async turn(task: HousekeepingTask, input: string, cwd: string, child: ChildLike): Promise<unknown> {
+  private async turn(task: HousekeepingTask, input: () => string, cwd: string, child: ChildLike): Promise<unknown> {
     const stderr = collectStderr(child.stderr)
     const rpc = new JsonRpcClient(child.stdout, child.stdin, 'codex app-server')
     let finalText: string | null = null
@@ -83,7 +83,7 @@ export class CodexHousekeeper implements Housekeeper {
     const { thread } = (await rpc.request('thread/start', threadParams)) as ThreadStartResponse
     const turnParams: TurnStartParams = {
       threadId: thread.id,
-      input: [{ type: 'text', text: TASKS[task].prompt(input), text_elements: [] }],
+      input: [{ type: 'text', text: TASKS[task].prompt(input()), text_elements: [] }],
       outputSchema: TASKS[task].schema as TurnStartParams['outputSchema'],
     }
     await rpc.request('turn/start', turnParams)

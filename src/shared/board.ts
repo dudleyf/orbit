@@ -181,7 +181,7 @@ export function arrangeBoard(families: SessionFamily[], layout: BoardLayout): Bo
     // The dot's card leads its column, on its own (groupIdOf: out of any group it was put in before).
     const lead = PROVIDER_TRAITS[family.row.provider].oneConversation
     const group = groupIdOf(layout, key)
-    if (group === null) cards.push({ ...family.placement, kind: 'session', family, key, at: family.at, pinned: pinned.has(key), ...(lead && { lead }) })
+    if (group === null) cards.push({ ...family.placement, kind: 'session', family, key, at: family.at, pinned: pinned.has(key) || pinned.has(childPinKey(key)), ...(lead && { lead }) })
     else membersOf.set(group, [...(membersOf.get(group) ?? []), family])
   }
   for (const group of layout.groups) {

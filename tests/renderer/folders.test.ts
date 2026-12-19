@@ -10,8 +10,8 @@ describe('folderName', () => {
   })
 
   it('is the last name otherwise, including names that only look like scratch', () => {
-    expect(folderName('/Users/me/work/vale')).toBe('vale')
-    expect(folderName('/Users/me/work/vale/')).toBe('vale')
+    expect(folderName('/Users/me/work/harbor')).toBe('harbor')
+    expect(folderName('/Users/me/work/harbor/')).toBe('harbor')
     expect(folderName('/Users/me/scratch')).toBe('scratch')
     expect(folderName('/x/scratch-2026-12-04-A1B2C3')).toBe('scratch-2026-12-04-A1B2C3')
     expect(folderName('/x/scratch-2026-12-04-a1b2c')).toBe('scratch-2026-12-04-a1b2c')
@@ -31,8 +31,8 @@ describe('isScratchName', () => {
 
 describe('folderSummary', () => {
   it('is the folder name with +N for the extra folders, and every folder in the title', () => {
-    expect(folderSummary('~/orbit', ['~/section'])).toEqual({ label: 'orbit +1', title: '~/orbit\n~/section' })
-    expect(folderSummary('~/orbit', ['~/section', '~/profai'])).toEqual({ label: 'orbit +2', title: '~/orbit\n~/section\n~/profai' })
+    expect(folderSummary('~/orbit', ['~/cypress'])).toEqual({ label: 'orbit +1', title: '~/orbit\n~/cypress' })
+    expect(folderSummary('~/orbit', ['~/cypress', '~/orchard'])).toEqual({ label: 'orbit +2', title: '~/orbit\n~/cypress\n~/orchard' })
   })
 
   it('is the plain name and path without extras', () => {

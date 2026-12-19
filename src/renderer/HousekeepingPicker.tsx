@@ -11,14 +11,7 @@ import { useSettingsChoice } from './state/useSettingsChoice'
 
 const readStored = (settings: OrbitBridge['settings']) => settings.get(HOUSEKEEPING_KEY)
 
-/**
- * The Housekeeping row: which model writes generated titles and judges whether a
- * finished turn ends on a question written as text, or none. It shows the setting as main reads it
- * (housekeepingChoice), offers the backends that can run (any not found missing) and Off, and a stored one whose agent
- * is missing stays shown and says what runs instead. Off says what that costs: new questions in text are not detected
- * (judgments already made still count), so only question cards and approvals newly put a session in Needs you. A
- * failed write shows the setting as it still is, with why.
- */
+/** Shows the stored choice and its fallback, as determined by housekeepingChoice. */
 export function HousekeepingPicker({ settings, onSaving }: {
   settings: OrbitBridge['settings']
   onSaving?(saving: boolean): void
@@ -29,12 +22,12 @@ export function HousekeepingPicker({ settings, onSaving }: {
   const options = [...runnable(HOUSEKEEPING_BACKENDS, shown, detected).map((b) => ({ value: b, label: MODEL_NAME[b] })), { value: OFF, label: 'Off' }]
   return (
     <>
-      <SettingRow label="Housekeeping" hint="This model writes session titles and spots questions for Needs you.">
-        <DropdownSelect name="Housekeeping" options={options} value={shown} onValueChange={(next) => write(next, [[HOUSEKEEPING_KEY, next]])} size="xs" hierarchy="secondary" />
+      <SettingRow label="Housekeeping" hint="This model writes titles, spots follow-ups for Needs you, and may suggest a reply after a turn.">
+        <DropdownSelect name="Housekeeping" options={options} value={shown} onValueChange={(next) => write(next, [[HOUSEKEEPING_KEY, next]])} hierarchy="secondary" />
       </SettingRow>
       {shown === OFF && (
         <Text variant="body-sm" tone="tertiary">
-          New questions asked in plain text are not detected, so those sessions stay in Recent. Question cards and approvals still show in Needs you.
+          Suggested replies are off. New follow-ups in plain text stay in Recent. Question cards and approvals still show in Needs you.
         </Text>
       )}
       {stale && <StaleNote stale={stale} using={preferred} />}

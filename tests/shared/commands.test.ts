@@ -12,7 +12,7 @@ describe('commandCall', () => {
   })
 
   it('leaves paths and unknown words as text', () => {
-    for (const text of ['/Users/chad/a.png is broken', '/reviewer x', 'please /review', '']) {
+    for (const text of ['/Users/example/a.png is broken', '/reviewer x', 'please /review', '']) {
       expect(commandCall(text, commands)).toBeNull()
     }
   })

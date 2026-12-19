@@ -205,6 +205,7 @@ export interface Thread {
 export interface ParsedThread {
   /** Whether the last visible assistant message is a completed answer, when the record says. */
   answerComplete?: boolean
+  completedTurnId?: string
   items: ThreadItem[]
   taskCalls: TaskCall[]
   /** Ids of tool calls whose result was an error: those of them that are task-list calls change nothing. */
@@ -236,7 +237,14 @@ export interface SessionTasks {
  * live process that holds it), hold the reply until the session is quiet where it runs (`message` says so), or not at
  * all (`message` says why).
  */
-export type ReplyMode = { mode: 'blocked' | 'hold'; message: string } | { mode: 'continue'; message: string | null }
+export type ReplyMode =
+  | { mode: 'blocked' | 'hold'; message: string }
+  | {
+      mode: 'continue'
+      message: string | null
+      /** A reply was posted into the live session and has yet to appear in its record. */
+      unconfirmedLiveReply?: true
+    }
 
 /** A reply from the thread view: Chad's message, and the shell commands he ran since his last one, which go ahead of it (withShellContext). */
 export type Reply = UserMessage & { shells?: ShellRun[] }
@@ -298,6 +306,8 @@ export interface SessionThread {
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
   /** The session's last assistant message is final. Absent when only Orbit's run status is known. */
   answerComplete?: boolean
+  /** A housekeeping draft tied to the last visible answer's item id. */
+  contextualReply?: { id: string; text: string }
   /** Working right now: the composer shows Stop (for a run Orbit drives). */
   working: boolean
   /**

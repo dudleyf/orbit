@@ -64,7 +64,7 @@ export function ExportSettings({ storage }: { storage: OrbitBridge['storage'] })
             <Text variant="body-emphasis-sm">
               {ABOUT[kind].label}
             </Text>
-            <Button hierarchy="secondary" size="xs" onClick={() => reveal(kind)} aria-label={`Show ${ABOUT[kind].label} in Finder`}>
+            <Button hierarchy="secondary" onClick={() => reveal(kind)} aria-label={`Show ${ABOUT[kind].label} in Finder`}>
               Show in Finder
             </Button>
           </div>

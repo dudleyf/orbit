@@ -16,10 +16,10 @@ import { setAppStates, upsertExternalSession } from '../../../src/main/store/ext
 import { observeAppTitle, renameInOrbit, setSync, titleOf } from '../../../src/main/store/sessionTitles'
 import type { ChangeEvent, Provider } from '../../../src/shared/types'
 
-const REF = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
+const REF = '00000003-0000-4000-8000-000000000001'
 const OTHER = '6c1f0b2e-93d4-4a57-9e1c-0b5f7a2d8c31'
 const DESKTOP = 'local_8d0c2f4e-5b6a-4c3d-9e2f-1a0b3c4d5e6f'
-const THREAD = '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7'
+const THREAD = '00000000-0000-7000-8000-000000000107'
 const SOCKET = '/tmp/placeholder/inbox.sock'
 const START = 'Tue Dec 1 10:00:00 2026'
 
@@ -64,8 +64,8 @@ function pusher(over: Partial<RenamePushDeps> = {}) {
 
 describe('the rename message', () => {
   it('is the plan text, with the title as a JSON string', () => {
-    expect(renameRequestText('Vale "release" notes')).toBe(
-      'Orbit rename request: call mcp__ccd_session_mgmt__set_session_title with session_id "self" and title "Vale \\"release\\" notes". Do nothing else, and reply with only: Renamed.',
+    expect(renameRequestText('Harbor "release" notes')).toBe(
+      'Orbit rename request: call mcp__ccd_session_mgmt__set_session_title with session_id "self" and title "Harbor \\"release\\" notes". Do nothing else, and reply with only: Renamed.',
     )
   })
 })
@@ -136,31 +136,31 @@ describe('pushing to Claude', () => {
 
   it("records the request as Orbit's own post before posting it, so the thread view can hide the rename turn", async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const order: string[] = []
     const remember = vi.fn((text: string) => void order.push(`remember ${text}`))
     const post = vi.fn(async (_socket: string, line: string) => void order.push(`post ${line}`))
     await pusher({ remember, post }).push.push('claude', REF)
-    const text = renameRequestText('Vale release notes')
+    const text = renameRequestText('Harbor release notes')
     expect(order).toEqual([`remember ${text}`, `post ${inboxLine(REF, text)}`])
   })
 
   it('a running session is asked through its inbox, exactly once, and the rename is sending', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const liveness = live(holder())
     const { push, post } = pusher({ liveness })
     expect(await push.push('claude', REF)).toEqual({ orbitOnly: false })
     expect(liveness.refresh).toHaveBeenCalledWith([DESKTOP])
     expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith(SOCKET, inboxLine(REF, renameRequestText('Vale release notes')))
+    expect(post).toHaveBeenCalledWith(SOCKET, inboxLine(REF, renameRequestText('Harbor release notes')))
     expect(row()).toMatchObject({ sync: { state: 'sending', error: null } })
   })
 
   it('no landing within 120 s fails it with "Claude did not confirm the rename"', async () => {
     vi.useFakeTimers()
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push, events } = pusher()
     await push.push('claude', REF)
     vi.advanceTimersByTime(RENAME_CONFIRM_MS - 1)
@@ -175,30 +175,30 @@ describe('pushing to Claude', () => {
   it('a landing within 120 s stands: the timer changes nothing', async () => {
     vi.useFakeTimers()
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push } = pusher()
     await push.push('claude', REF)
-    expect(observeAppTitle(db, 'claude', REF, 'Vale release notes', true)).toBe('landed')
+    expect(observeAppTitle(db, 'claude', REF, 'Harbor release notes', true)).toBe('landed')
     vi.advanceTimersByTime(RENAME_CONFIRM_MS)
-    expect(row()).toMatchObject({ appTitle: 'Vale release notes', sync: null })
+    expect(row()).toMatchObject({ appTitle: 'Harbor release notes', sync: null })
   })
 
   it('keeps one confirmation timer per session: a newer push replaces it, landing clears it, and so does dispose', async () => {
     vi.useFakeTimers()
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push } = pusher()
     await push.push('claude', REF)
     expect(vi.getTimerCount()).toBe(1)
-    renameInOrbit(db, 'claude', REF, 'Vale release notes, take two')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes, take two')
     await push.push('claude', REF)
     expect(vi.getTimerCount()).toBe(1)
-    expect(observeAppTitle(db, 'claude', REF, 'Vale release notes, take two', true)).toBe('landed')
+    expect(observeAppTitle(db, 'claude', REF, 'Harbor release notes, take two', true)).toBe('landed')
     push.landed('claude', REF)
     expect(vi.getTimerCount()).toBe(0)
     // Nothing fires later to touch the landed name.
     vi.advanceTimersByTime(RENAME_CONFIRM_MS)
-    expect(row()).toMatchObject({ title: 'Vale release notes, take two', sync: null })
+    expect(row()).toMatchObject({ title: 'Harbor release notes, take two', sync: null })
     renameInOrbit(db, 'claude', REF, 'Third name')
     await push.push('claude', REF)
     expect(vi.getTimerCount()).toBe(1)
@@ -208,7 +208,7 @@ describe('pushing to Claude', () => {
 
   it('a session no process holds is queued, and nothing is posted', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push, post } = pusher({ liveness: live() })
     expect(await push.push('claude', REF)).toEqual({ orbitOnly: false })
     expect(post).not.toHaveBeenCalled()
@@ -217,7 +217,7 @@ describe('pushing to Claude', () => {
 
   it('a post that throws fails it with the reason, never leaving it sending, and expects no approval', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push } = pusher({ post: async () => Promise.reject(new Error('the inbox did not take it: connect ECONNREFUSED')) })
     await push.push('claude', REF)
     expect(row()).toMatchObject({ sync: { state: 'failed', error: 'the inbox did not take it: connect ECONNREFUSED' } })
@@ -226,7 +226,7 @@ describe('pushing to Claude', () => {
 
   it('a liveness read that throws fails it too', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push, post } = pusher({ liveness: { refresh: async () => Promise.reject(new Error('placeholder read failure')) } })
     await push.push('claude', REF)
     expect(post).not.toHaveBeenCalled()
@@ -235,7 +235,7 @@ describe('pushing to Claude', () => {
 
   it('a holder whose inbox may not take it fails with why; an unreadable registry fails too', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const noInbox = pusher({ liveness: live(holder({ socketPath: null })) })
     await noInbox.push.push('claude', REF)
     expect(noInbox.post).not.toHaveBeenCalled()
@@ -255,7 +255,7 @@ describe('draining queued renames', () => {
   it('sends a queued rename when its session starts, one at a time per session, and only for sessions that started', async () => {
     claudeSession()
     claudeSession(OTHER)
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     renameInOrbit(db, 'claude', OTHER, 'Other session')
     setSync(db, 'claude', REF, 'queued')
     setSync(db, 'claude', OTHER, 'queued')
@@ -269,7 +269,7 @@ describe('draining queued renames', () => {
     release()
     await Promise.all([a, b])
     expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith(SOCKET, inboxLine(REF, renameRequestText('Vale release notes')))
+    expect(post).toHaveBeenCalledWith(SOCKET, inboxLine(REF, renameRequestText('Harbor release notes')))
     expect(row()).toMatchObject({ sync: { state: 'sending', error: null } })
     expect(row('claude', OTHER)).toMatchObject({ sync: { state: 'queued', error: null } })
     // Sent already: a second start sends nothing more.
@@ -281,7 +281,7 @@ describe('draining queued renames', () => {
 
   it('at Orbit start the first liveness read reports sessions already running, and their queued renames go out', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     setSync(db, 'claude', REF, 'queued')
     const drains: Promise<void>[] = []
     const liveness = new ClaudeLiveness({
@@ -296,7 +296,7 @@ describe('draining queued renames', () => {
     await liveness.refresh()
     await Promise.all(drains)
     expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith(SOCKET, inboxLine(REF, renameRequestText('Vale release notes')))
+    expect(post).toHaveBeenCalledWith(SOCKET, inboxLine(REF, renameRequestText('Harbor release notes')))
     expect(row()).toMatchObject({ sync: { state: 'sending', error: null } })
   })
 
@@ -304,7 +304,7 @@ describe('draining queued renames', () => {
     claudeSession()
     // Orbit has read the desktop's name before the rename, as every scan of a listed session does.
     expect(observeAppTitle(db, 'claude', REF, 'Old desktop title', true)).toBe('changed')
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     setSync(db, 'claude', REF, 'queued')
     expect(observeAppTitle(db, 'claude', REF, 'Renamed in Claude', true)).toBe('changed')
     const { push, post } = pusher()
@@ -319,7 +319,7 @@ describe('a just-started session whose inbox is not listening yet', () => {
 
   it('a queued rename tries again until the inbox listens, then is sending', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     setSync(db, 'claude', REF, 'queued')
     const post = vi.fn(async (_socket: string, _line: string) => {}).mockImplementationOnce(refused).mockImplementationOnce(refused)
     const { push } = pusher({ post, retryMs: 0 })
@@ -331,7 +331,7 @@ describe('a just-started session whose inbox is not listening yet', () => {
   it(`a queued rename fails with the reason after ${INBOX_TRIES} tries, and a failure other than not listening fails at once`, async () => {
     claudeSession()
     claudeSession(OTHER)
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     setSync(db, 'claude', REF, 'queued')
     const never = vi.fn(async (_socket: string, _line: string) => refused())
     await pusher({ post: never, retryMs: 0 }).push.drain([holder()])
@@ -347,7 +347,7 @@ describe('a just-started session whose inbox is not listening yet', () => {
 
   it('a rename Chad makes on a running session is not tried again', async () => {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const post = vi.fn(async (_socket: string, _line: string) => refused())
     await pusher({ post, retryMs: 0 }).push.push('claude', REF)
     expect(post).toHaveBeenCalledTimes(1)
@@ -360,15 +360,15 @@ describe('a rename that lands while its post goes out', () => {
     vi.useFakeTimers()
     claudeSession()
     observeAppTitle(db, 'claude', REF, 'Old desktop title', true)
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     let push!: RenamePush
     const post = vi.fn(async (_socket: string, _line: string) => {
-      expect(observeAppTitle(db, 'claude', REF, 'Vale release notes', true)).toBe('landed')
+      expect(observeAppTitle(db, 'claude', REF, 'Harbor release notes', true)).toBe('landed')
       push.landed('claude', REF)
     })
     push = pusher({ post }).push
     await push.push('claude', REF)
-    expect(row()).toMatchObject({ title: 'Vale release notes', sync: null })
+    expect(row()).toMatchObject({ title: 'Harbor release notes', sync: null })
     expect(vi.getTimerCount()).toBe(0)
   })
 })
@@ -382,7 +382,7 @@ function renameRequest(over: { session?: string; tool?: string; input?: Record<s
     transcriptPath: null,
     cwd: null,
     tool: over.tool ?? RENAME_TOOL,
-    input: over.input ?? { session_id: 'self', title: 'Vale release notes' },
+    input: over.input ?? { session_id: 'self', title: 'Harbor release notes' },
     suggestions: [],
   }
 }
@@ -412,7 +412,7 @@ describe('allowing the rename Orbit sent', () => {
 
   async function setup(now = () => 1_000_000) {
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const { push } = pusher({ now })
     await push.push('claude', REF)
     expect(row()).toMatchObject({ sync: { state: 'sending', error: null } })
@@ -452,10 +452,10 @@ describe('allowing the rename Orbit sent', () => {
         envelope({ input: { session_id: 'self', title: 'Something else' } }),
         envelope({ session: OTHER }),
         envelope({ tool: 'mcp__ccd_session_mgmt__archive_session' }),
-        envelope({ tool: 'Bash', input: { command: 'echo Vale release notes' } }),
-        envelope({ input: { session_id: OTHER, title: 'Vale release notes' } }),
-        envelope({ input: { session_id: 'self', title: 'Vale release notes', extra: true } }),
-        envelope({ input: { title: 'Vale release notes' } }),
+        envelope({ tool: 'Bash', input: { command: 'echo Harbor release notes' } }),
+        envelope({ input: { session_id: OTHER, title: 'Harbor release notes' } }),
+        envelope({ input: { session_id: 'self', title: 'Harbor release notes', extra: true } }),
+        envelope({ input: { title: 'Harbor release notes' } }),
       ]) {
         const reply = send(socketPath, line)
         await shown()
@@ -496,7 +496,7 @@ describe('allowing the rename Orbit sent', () => {
     claudeSession()
     // Orbit has read the desktop's name before the rename, as every scan of a listed session does.
     observeAppTitle(db, 'claude', REF, 'Old desktop title', true)
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     await push.push('claude', REF)
     expect(observeAppTitle(db, 'claude', REF, 'Renamed in Claude', true)).toBe('changed')
     expect(push.autoAllow(renameRequest())).toBe(false)
@@ -505,7 +505,7 @@ describe('allowing the rename Orbit sent', () => {
   it('a Codex request is never allowed unseen', async () => {
     const { push } = pusher()
     claudeSession()
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     await push.push('claude', REF)
     expect(push.autoAllow({ ...renameRequest(), provider: 'codex' })).toBe(false)
     expect(push.autoAllow(renameRequest())).toBe(true)

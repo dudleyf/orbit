@@ -28,6 +28,16 @@ export const quitDialog = (n: number): MessageBoxOptions => ({
   cancelId: quitButton('hide'),
 })
 
+/** Only the explicit restart button authorizes a connector restart. */
+export const restartDialog = (version: string): MessageBoxOptions => ({
+  type: 'question',
+  message: `Restart into Orbit ${version} when idle?`,
+  detail: 'Orbit will wait for active work to finish and for terminals in Orbit to exit. Switching back to Orbit while it waits cancels the restart.',
+  buttons: ['Cancel', 'Restart When Idle'],
+  defaultId: 0,
+  cancelId: 0,
+})
+
 export interface QuitGuardDeps {
   /** How many background tasks that end with Orbit run right now. */
   activeTurns(): number
@@ -53,6 +63,13 @@ export interface QuitGuardDeps {
  */
 type QuitPhase = 'open' | 'lettingGo' | 'done'
 
+const IDLE_RESTART_RECHECK_MS = 1_000
+
+interface IdleRestart {
+  busy(): boolean
+  cancel(): void
+}
+
 /**
  * Holds a quit while background tasks that end with Orbit run (Tasks batches, shell commands, the turns of providers
  * whose runs end with Orbit), so Chad chooses to quit anyway, quit by itself once the last one ends, or hide and keep
@@ -63,6 +80,8 @@ export class QuitGuard {
   private allowed = false
   private asking = false
   private idleQuit = false
+  private idleRestart: IdleRestart | null = null
+  private idleRestartTimer: NodeJS.Timeout | null = null
   private phase: QuitPhase = 'open'
   /** Bumped by standDown: a dialog asked before it answers for a quit that no longer stands. */
   private generation = 0
@@ -74,9 +93,19 @@ export class QuitGuard {
     return this.phase !== 'open'
   }
 
+  /** Arms an already confirmed connector restart. It never opens the manual quit dialog or allows a busy quit. */
+  restartWhenIdle(busy: () => boolean, cancel: () => void): void {
+    if (this.quitting || this.asking || this.allowed || this.idleQuit || this.idleRestart) {
+      throw new Error('Orbit already has a quit or restart in progress')
+    }
+    this.idleRestart = { busy, cancel }
+    this.checkIdleRestart(0)
+  }
+
   /** Called from `before-quit`: true when the quit is held (the caller prevents it and does nothing else). */
   holds(): boolean {
     if (this.phase !== 'open') return this.phase === 'lettingGo'
+    this.dropIdleRestart()
     if (this.asking) return true
     const n = this.allowed ? 0 : this.deps.activeTurns()
     if (n === 0) {
@@ -99,6 +128,7 @@ export class QuitGuard {
 
   /** The system is shutting down or restarting: never hold it. The quit is prepared now, without waiting for it. */
   allow(): void {
+    this.dropIdleRestart()
     if (this.phase === 'open') this.prepare()
     this.phase = 'done'
   }
@@ -116,6 +146,7 @@ export class QuitGuard {
    */
   activated(): void {
     if (this.asking || this.phase !== 'open') return
+    this.dropIdleRestart()
     this.idleQuit = false
     this.deps.quitDropped()
   }
@@ -128,6 +159,7 @@ export class QuitGuard {
    * restart's quit is being prepared, or a system shutdown took the quit over.
    */
   standDown(): void {
+    this.dropIdleRestart()
     if (this.phase !== 'open') return
     this.allowed = false
     this.idleQuit = false
@@ -150,6 +182,32 @@ export class QuitGuard {
     this.idleQuit = false
     this.allowed = true
     this.deps.quit()
+  }
+
+  private checkIdleRestart(delay: number): void {
+    // Defer the first check until after the request returns. Installs and other work may end without a turn-end hook.
+    this.idleRestartTimer = setTimeout(() => {
+      this.idleRestartTimer = null
+      if (!this.idleRestart) return
+      let busy: boolean
+      try {
+        busy = this.idleRestart.busy()
+      } catch (err) {
+        this.dropIdleRestart()
+        console.error(`[orbit] checking whether Orbit can restart failed: ${errorMessage(err)}`)
+        return
+      }
+      if (busy) this.checkIdleRestart(IDLE_RESTART_RECHECK_MS)
+      else this.prepare()
+    }, delay)
+  }
+
+  private dropIdleRestart(): void {
+    if (this.idleRestartTimer !== null) clearTimeout(this.idleRestartTimer)
+    this.idleRestartTimer = null
+    const request = this.idleRestart
+    this.idleRestart = null
+    request?.cancel()
   }
 
   /** Prepares the quit, then quits again for the teardown, unless a system shutdown took the quit over meanwhile. */

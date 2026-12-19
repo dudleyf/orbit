@@ -1,4 +1,4 @@
-# Task kinds: Yours, Agent work and Check, each in its own place (TOOL-368)
+# Task kinds: Yours, Agent work and Check, each in its own place
 
 ## Why
 

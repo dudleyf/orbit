@@ -1,9 +1,15 @@
-import { agentFor, type DetectedAgents } from './agents'
+import { AGENT_PREFERRED_KEY, HIDDEN_KEY, agentFor, type DetectedAgents } from './agents'
 import { CLI_PROVIDERS, type CliProvider, isCliProvider } from './types'
 
 /** The setting main reads per housekeeping job: a backend name, or 'off'. Unset means the preferred agent. */
 export const HOUSEKEEPING_KEY = 'housekeeping.backend'
 export const HOUSEKEEPING_OFF = 'off'
+/** Suggested replies are on unless explicitly turned off, and require housekeeping. */
+export const SUGGESTED_REPLIES_KEY = 'housekeeping.suggestedReplies'
+/** Settings that can change which housekeeper handles a turn. */
+export const housekeepingSetting = (key: string): boolean =>
+  key === HOUSEKEEPING_KEY || key === SUGGESTED_REPLIES_KEY || key === AGENT_PREFERRED_KEY || key === HIDDEN_KEY
+
 /** The providers housekeeping runs on: every agent CLI (never the dot). */
 export const HOUSEKEEPING_BACKENDS = CLI_PROVIDERS
 export type HousekeepingBackend = (typeof HOUSEKEEPING_BACKENDS)[number]

@@ -135,7 +135,7 @@ describe('spokenSummary', () => {
   })
 
   it('a Codex file citation is said as the file name', () => {
-    expect(spokenSummary('Saved :codex-file-citation{path="/out/Marsh Responses.xlsx" purpose="output"}.')).toBe('Saved Marsh Responses.xlsx.')
+    expect(spokenSummary('Saved :codex-file-citation{path="/out/Northwind Responses.xlsx" purpose="output"}.')).toBe('Saved Northwind Responses.xlsx.')
   })
 })
 

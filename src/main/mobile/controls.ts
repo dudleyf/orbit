@@ -1,0 +1,204 @@
+import { createHash } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { toUSVString } from 'node:util'
+import { isRecord } from '../../shared/guards'
+import { codexCommandDecision, describePending, GEMINI_PERMISSION_METHOD } from '../../shared/pendingPrompt'
+import { type Run, type RequestAnswer } from '../../shared/types'
+import { QUESTION_METHOD, requestKey } from '../providers/codex/requests'
+import { stmt } from '../store/db'
+import { listOpenPendingForRun, openDelivery } from '../store/runs'
+import type { MobileDeps } from './run'
+
+export const controlActions: ReadonlySet<unknown> = new Set(['queue', 'steer', 'stop', 'allowOnce', 'denyRequest', 'answer'])
+const questionKey = (key: string) => !['__proto__', 'constructor', 'prototype'].includes(key)
+const displayText = (value: string) => toUSVString(value) === value && !/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)
+const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+
+type Question = { text: string; header: string; options: { label: string; description: string }[]; freeText: boolean; multiSelect: boolean }
+type PromptBody =
+  | { kind: 'approval'; title: string; details: string; allow: boolean; deny: boolean }
+  | { kind: 'question'; questions: Question[] }
+export type MobilePrompt = PromptBody & { generation: string }
+
+function turnEvents(db: DatabaseSync, id: string) {
+  const latest = (type: string) => stmt(db, `SELECT seq, payload FROM events WHERE run_id = ? AND type = ?
+    AND json_extract(payload, '$.historical') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, type)
+  const started = latest('turn.started')
+  const ended = latest('turn.completed')
+  const failed = latest('run.failed')
+  const user = stmt(db, `SELECT seq FROM events WHERE run_id = ? AND type = 'message'
+    AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL
+    AND json_extract(payload, '$.steer') IS NULL ORDER BY seq DESC LIMIT 1`).get(id)
+  return { start: Number(started?.seq ?? 0), end: Number(ended?.seq ?? 0), failed: Number(failed?.seq ?? 0),
+    sent: Number(user?.seq ?? 0), turnId: started ? JSON.parse(String(started.payload)).turnId as unknown : undefined }
+}
+
+export function mobileTurn(deps: MobileDeps, run: Run, queued: boolean, waits: boolean) {
+  if (run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id) || openDelivery(deps.db, run.id)) return
+  const { start, end, failed, sent, turnId } = turnEvents(deps.db, run.id)
+  if (start <= Math.max(end, failed) || start < sent) return
+  const codexTurn = run.provider === 'codex' && typeof turnId === 'string' && turnId ? turnId : undefined
+  // The Codex adapter can verify the named turn at the native write. Desktop send can fall back to a new turn.
+  const steer = !waits && !!codexTurn && deps.steer?.current(run.id, run.nativeRef!, codexTurn) === true
+  const liveStop = deps.supervisor.interruptCurrentTurn ? deps.supervisor.currentStopTurn?.(run.id, run.nativeRef!) : undefined
+  const stopTurn = liveStop === turnId ? liveStop : undefined
+  return { start, codexTurn, stopTurn, wire: {
+    generation: digest([run.id, run.nativeRef, start, stopTurn]), queue: !!deps.supervisor.heldFor && !queued && !waits,
+    steer, stop: !!stopTurn, queued,
+  } }
+}
+
+function approvalView(run: Run, prompt: Record<string, unknown>): Extract<PromptBody, { kind: 'approval' }> | undefined {
+  const params = isRecord(prompt.params) ? prompt.params : undefined
+  if (run.provider === 'codex' && params) {
+    if (prompt.method === 'item/commandExecution/requestApproval') {
+      const decisions = params.availableDecisions
+      const allow = !!codexCommandDecision(decisions, 'accept') &&
+        (params.kind == null || params.kind === 'command') && typeof params.command === 'string' && !!params.command.trim() &&
+        typeof params.cwd === 'string' && !!params.cwd && params.additionalPermissions == null && params.networkApprovalContext == null
+      const deny = !!codexCommandDecision(decisions, 'decline')
+      return { kind: 'approval', title: 'Run a command', details: JSON.stringify(params, null, 2), allow, deny }
+    }
+    if (prompt.method === 'item/fileChange/requestApproval') {
+      const allow = params.grantRoot == null && Array.isArray(prompt.paths) && prompt.paths.length > 0 &&
+        prompt.paths.every(path => typeof path === 'string' && !!path)
+      return { kind: 'approval', title: 'Change files', details: JSON.stringify({ ...params, paths: prompt.paths }, null, 2), allow, deny: true }
+    }
+  }
+  if (run.provider === 'gemini' && prompt.method === GEMINI_PERMISSION_METHOD && params && isRecord(params.toolCall)) {
+    const call = params.toolCall
+    const rawInput = isRecord(call.rawInput) ? call.rawInput : undefined
+    const exact = call.kind === 'execute' && typeof rawInput?.CommandLine === 'string' && !!rawInput.CommandLine.trim()
+    const options = Array.isArray(params.options) ? params.options : []
+    const allow = exact && options.some(o => isRecord(o) && o.kind === 'allow_once' && typeof o.optionId === 'string')
+    return { kind: 'approval', title: 'Tool approval', details: JSON.stringify(call, null, 2), allow, deny: true }
+  }
+  if (run.provider === 'claude' && ['Read', 'Edit', 'Write'].includes(String(prompt.tool_name)) && isRecord(prompt.input) &&
+      typeof prompt.input.file_path === 'string' && prompt.input.file_path && (!prompt.cwd || prompt.cwd === run.folder)) {
+    const { tool_name: tool, input, cwd, blocked_path: path } = prompt
+    return { kind: 'approval', title: String(tool), details: JSON.stringify({ input, cwd, path }, null, 2), allow: true, deny: true }
+  }
+}
+
+export function mobilePrompt(deps: MobileDeps, run: Run) {
+  const requests = listOpenPendingForRun(deps.db, run.id)
+  const pending = requests[0]
+  if (requests.length !== 1 || !pending || run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id)) return
+  const { start, end, failed, sent, turnId } = turnEvents(deps.db, run.id)
+  const event = stmt(deps.db, `SELECT seq, payload FROM events WHERE run_id = ? AND type = 'request.opened'
+    AND json_extract(payload, '$.providerRequestId') = ? ORDER BY seq DESC LIMIT 1`).get(run.id, pending.providerRequestId)
+  if (!event) return
+  const opened = JSON.parse(String(event.payload))
+  if (opened.kind !== pending.kind) return
+  const provider = run.provider === 'claude' ? deps.claude
+    : run.provider === 'codex' ? deps.codex : run.provider === 'gemini' ? deps.gemini : undefined
+  const live = provider?.currentRequest(run.id, pending.providerRequestId)
+  const prompt: unknown = live?.request
+  if (!live || !isRecord(prompt)) return
+  if (run.provider !== 'claude' && (start <= Math.max(end, failed) || start < sent || Number(event.seq) <= start)) return
+  if (run.provider === 'codex' && (!isRecord(prompt.params) || !turnId || prompt.params.turnId !== turnId ||
+      prompt.params.threadId !== run.nativeRef || requestKey(prompt.params) !== pending.providerRequestId)) return
+  if (run.provider === 'gemini' && (!isRecord(prompt.params) || prompt.params.sessionId !== run.nativeRef)) return
+  const finish = (body: PromptBody, keys: string[] = []) => {
+    const wire: MobilePrompt = { ...body, generation: digest([run.id, run.nativeRef, start, pending.id, live.generation, body, keys]) }
+    if (Buffer.byteLength(JSON.stringify(wire)) <= 12_000) return { id: pending.id, nativeGeneration: live.generation, wire, keys }
+  }
+  if (pending.kind === 'approval') {
+    const approval = approvalView(run, prompt)
+    if (approval && (approval.allow || approval.deny) && displayText(approval.details)) return finish(approval)
+  } else if ((run.provider === 'claude' && prompt.tool_name === 'AskUserQuestion') ||
+             (run.provider === 'codex' && prompt.method === QUESTION_METHOD)) {
+    const question = describePending({ kind: 'question', prompt })
+    const input = run.provider === 'claude' ? prompt.input : prompt.params
+    if (question.kind !== 'question' || !isRecord(input) || !Array.isArray(input.questions) ||
+        question.questions.length !== input.questions.length || !question.questions.length || question.questions.length > 6) return
+    const keys = question.questions.map(q => q.key)
+    if (new Set(keys).size !== keys.length || keys.some(key => !questionKey(key)) || question.questions.some(q =>
+      q.secret || !displayText(q.text) || !displayText(q.header) || q.options.length > 10 ||
+      new Set(q.options.map(o => o.label)).size !== q.options.length ||
+      q.options.some(o => !o.label.trim() || !displayText(o.label) || !displayText(o.description)))) return
+    return finish({ kind: 'question', questions: question.questions.map(
+      ({ text, header, options, freeText, multiSelect }) => ({ text, header, options, freeText, multiSelect })) }, keys)
+  }
+}
+
+export function mobileAnswer(prompt: NonNullable<ReturnType<typeof mobilePrompt>>, action: unknown, raw: unknown): RequestAnswer | undefined {
+  const { wire, keys } = prompt
+  if (wire.kind === 'approval') {
+    if (action === 'allowOnce' && wire.allow) return { kind: 'approval', decision: 'accept' }
+    if (action === 'denyRequest' && wire.deny) return { kind: 'approval', decision: 'decline' }
+  } else if (action === 'answer' && Array.isArray(raw) && raw.length === keys.length) {
+    const values: [string, string][] = []
+    for (const [index, question] of wire.questions.entries()) {
+      const value: unknown = raw[index]
+      if (!isRecord(value) || !Array.isArray(value.choices) || typeof value.text !== 'string' ||
+          Object.keys(value).some(key => key !== 'choices' && key !== 'text')) return
+      const typed = value.text.trim()
+      const choices = value.choices.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < question.options.length)
+      if (choices.length !== value.choices.length || new Set(choices).size !== choices.length ||
+          (!question.multiSelect && choices.length + Number(!!typed) > 1) ||
+          (typed && !question.freeText) || value.text.length > 500 || !displayText(typed) || (!typed && !choices.length)) return
+      values.push([keys[index]!, [...choices.map(i => question.options[i]!.label), ...(typed ? [typed] : [])].join(', ')])
+    }
+    return { kind: 'question', answers: Object.fromEntries(values) }
+  }
+}
+
+type QueuedFollowUp = { receipt: string; start: number }
+const queues = new WeakMap<DatabaseSync, Map<string, QueuedFollowUp>>()
+export const queuedFor = (db: DatabaseSync, runId: string) => queues.get(db)?.get(runId)?.receipt
+
+export function dropQueuedFollowUp(db: DatabaseSync, runId: string, start: number) {
+  const waiting = queues.get(db)
+  const queued = waiting?.get(runId)
+  if (queued?.start !== start) return
+  const dropped = stmt(db, "UPDATE mobile_receipts SET status = 'dropped' WHERE id = ? AND status = 'queued'").run(queued.receipt)
+  if (dropped.changes) waiting?.delete(runId)
+}
+
+export function dropWaitingFollowUps(db: DatabaseSync) {
+  for (const [id, entry] of queues.get(db) ?? []) dropQueuedFollowUp(db, id, entry.start)
+}
+
+export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, start: number,
+  active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: () => void) => Promise<void>) {
+  const { db, supervisor } = deps
+  const waiting = queues.get(db) ?? new Map<string, QueuedFollowUp>()
+  queues.set(db, waiting)
+  const entry = { receipt, start }
+  waiting.set(runId, entry)
+  const deadline = Date.now() + 30 * 60_000
+  const update = (status: string) => stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, receipt)
+  const finish = (status: string) => {
+    waiting.delete(runId)
+    if (active()) update(status)
+  }
+  const tick = async () => {
+    if (waiting.get(runId) !== entry) return
+    try {
+      const run = current()
+      if (!run || Date.now() >= deadline) return finish('dropped')
+      const events = turnEvents(db, runId)
+      if (events.start !== start || events.sent > start || events.failed > start ||
+          (run.status !== 'running' && run.status !== 'idle')) return finish('dropped')
+      if (run.status !== 'idle' || events.end <= start || supervisor.folderChangeBusy(runId) ||
+          openDelivery(db, runId) || listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) {
+        setTimeout(() => void tick(), 500).unref()
+        return
+      }
+      const guard = () => {
+        if (!current()) throw new Error('Mobile access changed')
+        const latest = turnEvents(db, runId)
+        if (latest.start !== start || latest.end !== events.end || listOpenPendingForRun(db, runId).length) {
+          throw new Error('Queued follow-up no longer available')
+        }
+      }
+      update('unknown')
+      await send(run, guard)
+      finish('accepted')
+    } catch {
+      waiting.delete(runId) // The reserved receipt stays unknown if delivery was attempted.
+    }
+  }
+  setTimeout(() => void tick(), 500).unref()
+}

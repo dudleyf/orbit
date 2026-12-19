@@ -98,7 +98,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
   })
 
   // Orbit's auto is agy's own auto mode, as Claude's auto is its classifier: a harmless command in the run's folder
-  // runs without coming to Chad (TOOL-386).
+  // runs without coming to Chad.
   it('runs a harmless command under auto without asking', async () => {
     const folder = temp('orbit-live-gemini-')
     const token = `ORBIT-AUTO-${randomUUID()}`
@@ -121,7 +121,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
     expect(answer.trim()).toBe('42')
   })
 
-  // Gemini's thought chunks (TOOL-395) reach the run as a headline of what it is thinking about.
+  // Gemini's thought chunks reach the run as a headline of what it is thinking about.
   it('reports what it is thinking about as a thought headline', async () => {
     const folder = temp('orbit-live-gemini-')
     const events: NormalizedEvent[] = []
@@ -160,7 +160,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
     expect(answer.trim()).toBe('9')
   })
 
-  // agy's ACP session/fork (TOOL-310). The source learns a codeword in one folder, with no session tools; the fork, in
+  // agy's ACP session/fork. The source learns a codeword in one folder, with no session tools; the fork, in
   // a new folder with them, must say the codeword and quote a sentence said only in Orbit's appended instructions,
   // calling no tool. So it carries the source's context, agy reads the instructions sent on session/fork (the source
   // never had them), and the source's record is byte for byte what it was before the fork.
@@ -210,7 +210,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
     expect(readFileSync(geminiRecordPath(source.nativeRef), 'utf8')).toBe(sourceRecord)
   })
 
-  // Extra folders (TOOL-377). Each file is named, never given a path, so agy finds it only in a folder it was handed as
+  // Extra folders. Each file is named, never given a path, so agy finds it only in a folder it was handed as
   // part of its workspace (additionalDirectories); under auto a read it had to ask for would open a card, which fails.
   // The second folder is added to the live session between turns, as Orbit's supervisor does: foldersChanged, then the
   // send's resume with the new list, then the send.

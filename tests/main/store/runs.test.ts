@@ -35,6 +35,22 @@ const open = (runId: string, id = 'r1') => openPending(db, runId, { providerRequ
 /** Every stored request's state, open or not, in the order they were opened. */
 const states = () => (db.prepare('SELECT state FROM pending_requests ORDER BY rowid').all() as { state: string }[]).map((p) => p.state)
 
+it.each([
+  [{ connector: { tool: 'Update demo ticket' } }, false],
+  [{ method: 'item/commandExecution/requestApproval', params: { command: 'ls', availableDecisions: ['cancel'] } }, false],
+  [{ method: 'item/commandExecution/requestApproval', params: { command: 'ls', availableDecisions: ['accept', 'cancel'] } }, true],
+] as const)('keeps Codex approvals in Needs you and offers a quick action only when appropriate', (prompt, quick) => {
+  const run = createRun(db, {
+    instruction: 'Do it', provider: 'codex', model: 'gpt-6.1-terra', effort: null,
+    permissionProfile: 'auto', folder: '/tmp',
+  })
+  setRunStatus(db, run.id, 'running')
+  openPending(db, run.id, { providerRequestId: 'r1', kind: 'approval', prompt })
+  const [board] = listBoardRuns(db)
+  expect(board?.waitingReason).toBe('approval')
+  expect(!!board?.approvalId).toBe(quick)
+})
+
 describe('setRunStatus transition guard', () => {
   for (const terminal of ['failed', 'completed', 'interrupted'] as RunStatus[]) {
     it(`a ${terminal} run never moves without allowTerminal`, () => {

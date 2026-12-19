@@ -6,6 +6,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseCodexThread } from '../../src/main/outside/thread/codex'
+import { HousekeeperJobs } from '../../src/main/housekeeper-jobs'
+import type { Housekeeper, HousekeepingTask } from '../../src/main/housekeeping'
 import { COMPRESSED_SUFFIX } from '../../src/main/outside/thread/tail'
 import { acceptMessage, savedIds } from '../../src/main/attachments'
 import { sweepAttachments } from '../../src/main/retention'
@@ -13,7 +15,7 @@ import { attachmentRefsAmong, getOrSetAttachmentRefsSince } from '../../src/main
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { macOSBlocks, type FolderChecks } from '../../src/main/folderGrant'
 import { fileOutsideSession, runOpenWays, runRows, outsideRows } from '../../src/main/outside/file'
-import { exclusionReason, orbitNativeRefs } from '../../src/main/outside/watcher'
+import { exclusionReason, orbitNativeRefs, SessionWatcher } from '../../src/main/outside/watcher'
 import { setPinned } from '../../src/main/store/board'
 import { sessionCardKey } from '../../src/shared/board'
 import { addRecordUsage } from '../../src/main/store/costs'
@@ -56,6 +58,8 @@ import {
   resolveSession,
   FOLDER_CHECK_WAIT_MS,
   sessionFolder,
+  sessionSubagentPage,
+  sessionSubagents,
   sessionThread,
   SessionWatches,
   setSessionExtraFolders,
@@ -204,7 +208,7 @@ const linearTicket = (id: string): LinearTicket => ({
   id,
   title: `Ticket ${id}`,
   description: null,
-  url: `https://linear.app/sectionai/issue/${id}/ticket`,
+  url: `https://linear.app/example-workspace/issue/${id}/ticket`,
   status: 'Todo',
   statusType: 'unstarted',
   updatedAt: null,
@@ -650,6 +654,104 @@ describe('extra folders', () => {
 })
 
 describe('sessionThread', () => {
+  it('loads the housekeeping reply for an Orbit turn and drops it on delivery of another prompt', async () => {
+    const text = 'The rollback path remains untested.'
+    const reply = 'What rollback cases should we verify?'
+    const runCall = vi.fn(async (_task: HousekeepingTask, _input: string) => ({ value: { waiting: false, reply } as never, model: 'fixture', backend: 'codex' as const, ms: 1 }))
+    const hk: Housekeeper = { run: runCall }
+    // The model source returns the same configured backend across reads.
+    const jobs = new HousekeeperJobs(db, () => hk, () => {})
+    const adapter = new FakeAdapter('claude')
+    const supervisor = new RunSupervisor(db, { claude: adapter, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, jobs)
+    const run = await supervisor.startRun('claude', msg('Review the release plan'), { folder })
+    const ref = { type: 'run', id: run.id } as const
+    adapter.emit(run.id, { type: 'message', role: 'assistant', text, final: true })
+    adapter.emit(run.id, { type: 'turn.completed' })
+    await jobs.idle()
+    setThread(run.nativeRef!, { items: [{ kind: 'assistant', id: 'answer', text, at: getRun(db, run.id)!.lastEventAt }] })
+    const view = { ...deps, supervisor, contextualReplies: jobs.replies }
+    expect((await sessionThread(view, ref)).contextualReply).toEqual({ id: 'answer', text: reply })
+    expect(runCall).toHaveBeenCalledOnce()
+    expect(getRun(db, run.id)?.waitsOnYou).toBe(false)
+    expect((await sessionThread({ ...view, contextualReplies: new HousekeeperJobs(db, () => hk, () => {}).replies }, ref)).contextualReply).toBeUndefined()
+    await supervisor.continueRun(run.id, msg('Check interrupted rollbacks'))
+    expect((await sessionThread(view, ref)).contextualReply).toBeUndefined()
+  })
+
+  it('matches a Codex draft to the clean answer through token counts until a new turn with identical text', async () => {
+    const ref = '019a0000-0000-7000-8000-0000000000bc'
+    const target = { type: 'outside' as const, id: outsideSession('codex', ref, { quietMs: 0 }) }
+    const hk: Housekeeper = { run: vi.fn() }
+    const { replies } = new HousekeeperJobs(db, () => hk, () => {})
+    const sources = deps.sources.map((s) => s.provider === 'codex' ? { ...s, parseThread: parseCodexThread } : s)
+    const read = () => sessionThread({ ...deps, sources, contextualReplies: replies }, target)
+    const text = 'Two migrations remain.'
+    const recorded = `${text}<oai-mem-citation><citation_entries></citation_entries><rollout_ids></rollout_ids></oai-mem-citation>`
+    const event = (type: string, turn_id: string) => ({ type: 'event_msg', payload: { type, turn_id } })
+    const turn = (id: string) => [
+      event('task_started', id),
+      { type: 'response_item', timestamp: new Date(NOW).toISOString(),
+        payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: recorded }] } },
+      event('task_complete', id),
+    ]
+    const lines = [...turn('first'), event('token_count', 'first')]
+    const write = () => writeFileSync(recordOf(ref), lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+    replies.scope()
+    replies.keep(target, { recordRevision: 'before-token-count', turnId: 'first' }, recorded, 'Which migrations?')
+    write()
+    const first = await read()
+    expect(first.thread?.items).toEqual([expect.objectContaining({ kind: 'assistant', text })])
+    expect(first.contextualReply).toMatchObject({ text: 'Which migrations?' })
+    lines.push(...turn('second'))
+    write()
+    expect((await read()).contextualReply).toBeUndefined()
+  })
+
+  it('refreshes a non-waiting outside thread and binds the reply to the same file revision', async () => {
+    const nativeRef = '00000000-0000-4000-8000-000000000099'
+    const { id } = upsertExternalSession(db, {
+      provider: 'claude', nativeRef, folder: null, title: null, firstMessage: 'Review the migration', lastActivityAt: NOW, startedIn: 'claude',
+    })
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW, awaitingUser: false, jobsText: null, stepText: null, sig: 's' })
+    const ref = { type: 'outside', id } as const
+    const at = new Date(NOW).toISOString()
+    const answer = { kind: 'assistant', id: 'a', text: 'There are two open migration questions.', at } as const
+    setThread(nativeRef, { items: [answer] })
+    const reply = 'Can you explain the two migration questions?'
+    const runCall = vi.fn(async (_task: HousekeepingTask, _input: string) => ({ value: { waiting: false, reply } as never, model: 'fixture', backend: 'gemini' as const, ms: 1 }))
+    const hk: Housekeeper = { run: runCall }
+    const jobs = new HousekeeperJobs(db, () => hk, () => {})
+    const sources = deps.sources.map((source) => ({
+      ...source,
+      readHistory: async () => ({
+        lastActivityAt: at,
+        precision: 'ms' as const,
+        turns: [{
+          status: 'completed' as const, userText: 'Review the migration', steeredText: 'Focus on the rollback',
+          assistantFinal: answer.text, startedAt: at, endedAt: at,
+        }],
+      }),
+    }))
+    const view = { ...deps, contextualReplies: jobs.replies }
+    const changed = vi.fn(async () => (await sessionThread(view, ref)).contextualReply)
+    const watcher = new SessionWatcher(db, {
+      sources, now: () => NOW, housekeeper: () => hk, replies: jobs.replies, onChange: () => void changed(),
+    })
+    await watcher.scan()
+    await watcher.waitingSettled()
+    expect(runCall).toHaveBeenCalledExactlyOnceWith('waiting', expect.stringContaining('<user_request>\nFocus on the rollback\n</user_request>'), expect.any(Function))
+    expect(runCall.mock.calls[0]![1]).not.toContain('Review the migration')
+    expect(getExternalSession(db, id)?.waitsOnYou).toBe(false)
+    expect(await changed.mock.results.at(-1)?.value).toEqual({ id: 'a', text: reply })
+    const filed = await fileOutsideSession(db, id, { readHistory: sources[0]!.readHistory })
+    const filedRef = { type: 'run', id: filed.id } as const
+    expect((await sessionThread(view, filedRef)).contextualReply).toEqual({ id: 'a', text: reply })
+    // A provider can write another turn in the same activity tick, with the same answer text.
+    setThread(nativeRef, { items: [answer, { kind: 'user', id: 'u', text: 'Try again', at }, { ...answer, id: 'b' }] })
+    expect((await sessionThread(view, filedRef)).contextualReply).toBeUndefined()
+    watcher.dispose()
+  })
+
   it('carries the tool approvals its session waits on where it runs, and then reads Waiting for you', async () => {
     const ref = '00000000-0000-4000-8000-0000000000f1'
     const id = outsideSession('claude', ref)
@@ -747,12 +849,12 @@ describe('sessionThread', () => {
     const ref = '00000000-0000-4000-8000-0000000000fb'
     const id = outsideSession('claude', ref)
     expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('tickets')
-    recordTickets(db, 'claude', ref, { created: found(linearTicket('INT-1'), linearTicket('INT-2')), seen: [] }, NOW)
+    recordTickets(db, 'claude', ref, { created: found(linearTicket('SAMPLE-5001'), linearTicket('SAMPLE-5002')), seen: [] }, NOW)
     // Another session's tickets are not this one's.
-    recordTickets(db, 'claude', '00000000-0000-4000-8000-0000000000fc', { created: found(linearTicket('INT-9')), seen: [] }, NOW)
-    expect((await sessionThread(deps, { type: 'outside', id })).tickets).toEqual([linearTicket('INT-1'), linearTicket('INT-2')])
+    recordTickets(db, 'claude', '00000000-0000-4000-8000-0000000000fc', { created: found(linearTicket('SAMPLE-5009')), seen: [] }, NOW)
+    expect((await sessionThread(deps, { type: 'outside', id })).tickets).toEqual([linearTicket('SAMPLE-5001'), linearTicket('SAMPLE-5002')])
     const run = await fileOutsideSession(db, id, { readHistory: async () => null })
-    expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-1', 'INT-2'])
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['SAMPLE-5001', 'SAMPLE-5002'])
   })
 
   it("leaves its checks to its board row: the thread carries none, as an outside session or once filed as a run", async () => {
@@ -1011,11 +1113,11 @@ describe('sessionThread', () => {
   it('a run Orbit started carries its tickets on its thread and its board row; one with none carries no field', async () => {
     const run = await startSession(deps, valid())
     const plain = await startSession(deps, valid())
-    recordTickets(db, 'claude', run.nativeRef!, { created: found(linearTicket('INT-3')), seen: [] }, NOW)
-    expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-3'])
+    recordTickets(db, 'claude', run.nativeRef!, { created: found(linearTicket('SAMPLE-5003')), seen: [] }, NOW)
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['SAMPLE-5003'])
     expect(await sessionThread(deps, { type: 'run', id: plain.id })).not.toHaveProperty('tickets')
     const rows = runRows(db, root, deps.sources)
-    expect(rows.find((r) => r.id === run.id)?.tickets).toEqual([linearTicket('INT-3')])
+    expect(rows.find((r) => r.id === run.id)?.tickets).toEqual([linearTicket('SAMPLE-5003')])
     expect(rows.find((r) => r.id === plain.id)).not.toHaveProperty('tickets')
   })
 
@@ -1488,9 +1590,22 @@ describe('replyToSession', () => {
     live.deliver.mockResolvedValue({ seen: new Promise<boolean>((r) => (show = r)) })
     // Sent once posted: the reply resolves (the composer clears) before the record shows it.
     expect(await replyToSession(withDeliveries, { type: 'outside', id }, msg('Hello'))).toEqual({ type: 'outside', id })
-    expect((await sessionThread(withDeliveries, { type: 'outside', id })).reply).toEqual({ mode: 'continue', message: SENT_WAITING })
+    expect((await sessionThread(withDeliveries, { type: 'outside', id })).reply).toEqual({
+      mode: 'continue', message: SENT_WAITING, unconfirmedLiveReply: true,
+    })
     show(false)
     await vi.waitFor(() => expect(events).toContainEqual({ kind: 'thread', key: `outside:${id}` }))
+    expect((await sessionThread(withDeliveries, { type: 'outside', id })).reply).toEqual({
+      mode: 'continue', message: SENT_UNSEEN, unconfirmedLiveReply: true,
+    })
+    // A delayed transcript can advance even though the confirmation wait already ended.
+    const posted = withDeliveries.deliveries.sentTo(`outside:${id}`).at(-1)!.at
+    const answer = (at: number) => setThread(ref, { items: [
+      { kind: 'assistant', id: String(at), text: 'I can review the checklist.', at: new Date(at).toISOString() },
+    ] })
+    answer(posted - 1)
+    expect((await sessionThread(withDeliveries, { type: 'outside', id })).reply).toMatchObject({ unconfirmedLiveReply: true })
+    answer(posted + 1)
     expect((await sessionThread(withDeliveries, { type: 'outside', id })).reply).toEqual({ mode: 'continue', message: SENT_UNSEEN })
     // A later reply that shows clears the warning.
     live.deliver.mockResolvedValue(true)
@@ -1637,12 +1752,13 @@ describe('replyToSession', () => {
     const ref = '019a0000-0000-7000-8000-0000000000b5'
     codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
     codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
+    codex.beforeResume = ({ runId }) => sup.setFast(runId, true)
     const id = outsideSession('codex', ref)
     await expect(replyToSession(deps, { type: 'outside', id }, msg('Continue'))).rejects.toThrow(CODEX_WRITER_HELD)
     // Nothing reached the thread: the run is not failed, and the session is observed again (not driven).
     const runId = (db.prepare('SELECT run_id, driven_at FROM external_sessions WHERE id = ?').get(id) as { run_id: string; driven_at: number | null })
     expect(runId.driven_at).toBeNull()
-    expect(getRun(db, runId.run_id)).toMatchObject({ status: 'idle', error: null })
+    expect(getRun(db, runId.run_id)).toMatchObject({ status: 'idle', error: null, fast: false, fastKnown: false })
   })
 
   it('queues a reply on a Codex thread the Codex app holds, for the app to run, never resuming beside it', async () => {
@@ -2927,5 +3043,32 @@ describe('the folder a session runs shell commands in', () => {
     rmSync(wt, { recursive: true })
     rmSync(folder, { recursive: true })
     for (const ref of refs) expect(() => sessionFolder(deps, ref)).toThrow(`Folder not found: ${folder}`)
+  })
+})
+
+describe('session subagents', () => {
+  it('routes list and page reads by the stored provider and native ref', async () => {
+    const agent = { id: 'a1', name: 'Survey', status: 'working' as const, startedAt: null, lastActiveAt: null, step: null, workflowRunId: null, depth: 1 }
+    const page = { messages: [], earlier: null }
+    const subagents = vi.fn(async () => [agent])
+    const subagentPage = vi.fn(async () => page)
+    deps.sources = [fakeSource('claude', { subagents, subagentPage })]
+    const ref = { type: 'outside', id: outsideSession('claude', 'claude-ref') } as const
+    expect(await sessionSubagents(deps, ref)).toEqual([agent])
+    expect(subagents).toHaveBeenCalledWith('claude-ref', NOW)
+    expect(await sessionSubagentPage(deps, ref, 'a1', 'cursor')).toBe(page)
+    expect(subagentPage).toHaveBeenCalledWith('claude-ref', 'a1', 'cursor')
+  })
+
+  it('distinguishes an unavailable list from an empty one and rejects unknown sessions', async () => {
+    const subagents = vi.fn(async () => { throw new Error('disk unavailable') })
+    deps.sources = [fakeSource('claude', { subagents }), fakeSource('codex')]
+    deps.log = vi.fn()
+    const ref = { type: 'outside', id: outsideSession('claude', 'claude-ref') } as const
+    expect(await sessionSubagents(deps, ref)).toBeNull()
+    expect(await sessionSubagents(deps, ref)).toBeNull()
+    expect(deps.log).toHaveBeenCalledTimes(1)
+    expect(await sessionSubagents(deps, { type: 'outside', id: outsideSession('codex', 'codex-ref') })).toEqual([])
+    await expect(sessionSubagents(deps, { type: 'outside', id: 'unknown' })).rejects.toThrow('Unknown outside session')
   })
 })

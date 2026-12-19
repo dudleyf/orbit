@@ -71,6 +71,7 @@ export class FakeAppServer extends EventEmitter implements ChildLike {
     // Every normal turn sets its folder's skill roots first; a test that cares replaces these.
     this.handlers.set('skills/extraRoots/set', () => ({}))
     this.handlers.set('skills/list', () => ({ data: [] }))
+    this.handlers.set('turn/settings/update', () => ({}))
     // A reattach resumes without turns and reads them a page at a time: from the thread its resume gave whole.
     const known = (p: Json) => this.threads.get(String(p['threadId'])) ?? { turns: [] }
     this.handlers.set('thread/turns/list', (p) => page(known(p).turns.map((t) => ({ ...t, items: [], itemsView: 'notLoaded' })), p))

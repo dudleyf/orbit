@@ -7,7 +7,7 @@ import { geminiSource, geminiUploadLoader } from '../../../../src/main/outside/s
 import { readThread } from '../../../../src/main/outside/thread/tail'
 import { geminiRecordPath, readGeminiHistory } from '../../../../src/main/providers/gemini/transcript'
 
-const REF = 'ea73606f-285f-4870-a512-a63f1c9d3aed'
+const REF = '00000001-0000-4000-8000-0000000000d1'
 let home: string
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'orbit-agy-source-'))
@@ -60,7 +60,7 @@ describe('geminiSource', () => {
     const path = geminiRecordPath(REF, home)
     mkdirSync(dirname(path), { recursive: true })
     const step = {
-      step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-02T16:36:16Z',
+      step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2025-03-19T16:36:16Z',
       content: '<USER_REQUEST>\nWhat color?\n</USER_REQUEST>', media: [{ mime_type: 'image/png', uri: upload }],
     }
     writeFileSync(path, JSON.stringify(step) + '\n')

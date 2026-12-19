@@ -13,9 +13,9 @@ import { createRun } from '../../src/main/store/runs'
 import { NAVIGATE_CHANNEL, RELEASE_NOTES_PLACE } from '../../src/shared/navigate'
 import type { Provider } from '../../src/shared/types'
 
-const CLAUDE_REF = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
-const CODEX_REF = '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7'
-const GEMINI_REF = 'ea73606f-285f-4870-a512-a63f1c9d3aed'
+const CLAUDE_REF = '00000003-0000-4000-8000-000000000001'
+const CODEX_REF = '00000000-0000-7000-8000-000000000107'
+const GEMINI_REF = '00000001-0000-4000-8000-0000000000d1'
 
 describe('parseOrbitUrl', () => {
   it('reads a Claude, a Codex and a Gemini session link', () => {
@@ -51,7 +51,7 @@ describe('parseOrbitUrl', () => {
     expect(parseOrbitUrl(`orbit://task/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit://Session/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit://session:80/claude/${CLAUDE_REF}`)).toBeNull()
-    expect(parseOrbitUrl(`orbit://chad@session/claude/${CLAUDE_REF}`)).toBeNull()
+    expect(parseOrbitUrl(`orbit://user@session/claude/${CLAUDE_REF}`)).toBeNull()
     expect(parseOrbitUrl(`orbit://session/claude/${CLAUDE_REF}?x=1`)).toBeNull()
     expect(parseOrbitUrl(`orbit://session/claude/${CLAUDE_REF}#top`)).toBeNull()
     expect(parseOrbitUrl(`orbit:session/claude/${CLAUDE_REF}`)).toBeNull()

@@ -32,17 +32,17 @@ const ready = auto('a1', 'Separate PR for the retry logic')
 const vague = auto('a2', 'Tidy the bakeoff output')
 const done = auto('a3', 'Check the flaky watcher test')
 const off = auto('a4', 'Bump the watcher timeout')
-const manual = todo({ id: 'm1', text: 'Ask Jack about the queue', groupId: 'g1' })
-const ORBIT = '/Users/chad/github/orbit'
+const manual = todo({ id: 'm1', text: 'Ask Morgan about the queue', groupId: 'g1' })
+const ORBIT = '/Users/example/github/orbit'
 
 const screens: Record<string, TaskScreenResult> = {
   a1: screenOf('ready', 'An agent can do this in orbit now.'),
   a2: screenOf('needs_detail', 'It does not say which output.', 'Tidy the bakeoff summary table in scripts/bakeoff.mjs'),
-  a3: screenOf('not_needed', 'Fixed in TOOL-66.'),
+  a3: screenOf('not_needed', 'Fixed in DEMO-4066.'),
   a4: { error: NOT_SCREENED_OFF },
 }
-const KEXO = '/Users/chad/github/kexo'
-const VALE = '/Users/chad/github/vale'
+const JUNIPER = '/Users/example/github/juniper'
+const HARBOR = '/Users/example/github/harbor'
 const sourced = (todoId: string, folder = ORBIT): SendPreviewRow => ({ todoId, folder, folderState: 'source', sourceGone: false, error: null })
 const unsourced = (todoId: string): SendPreviewRow => ({ todoId, folder: null, folderState: 'none', sourceGone: false, error: null })
 const previewOf = (rows: SendPreviewRow[], groupFolderGone = false): SendPreview => ({ rows, groupFolderGone })
@@ -106,7 +106,7 @@ describe('SendDialog', () => {
     expect(tick(done.text)).toHaveAttribute('aria-checked', 'false')
     expect(tick(off.text)).toHaveAttribute('aria-checked', 'false')
     expect(row(done.text).getByText('Not needed')).toBeInTheDocument()
-    expect(row(done.text).getByText('Fixed in TOOL-66.')).toBeInTheDocument()
+    expect(row(done.text).getByText('Fixed in DEMO-4066.')).toBeInTheDocument()
     expect(row(off.text).getByText('Not screened: housekeeping is off')).toBeInTheDocument()
     expect(row(ready.text).getByText('Auto')).toBeInTheDocument()
     expect(row(manual.text).getByText('Manual')).toBeInTheDocument()
@@ -198,13 +198,13 @@ describe('SendDialog', () => {
   })
 
   it('a recent folder picked for the group shows at once and is saved; a failed save says why', async () => {
-    const p = props({ todos: [manual], folders: vi.fn(async () => [ORBIT, KEXO]), onSetFolder: vi.fn(async () => Promise.reject(new Error('Group is gone'))) })
+    const p = props({ todos: [manual], folders: vi.fn(async () => [ORBIT, JUNIPER]), onSetFolder: vi.fn(async () => Promise.reject(new Error('Group is gone'))) })
     await open(p)
     expect(screen.getByRole('button', { name: 'Folder: orbit' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Folder: orbit' }))
-    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'kexo' })))
-    expect(p.onSetFolder).toHaveBeenCalledWith('g1', KEXO)
-    expect(screen.getByRole('button', { name: 'Folder: kexo' })).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'juniper' })))
+    expect(p.onSetFolder).toHaveBeenCalledWith('g1', JUNIPER)
+    expect(screen.getByRole('button', { name: 'Folder: juniper' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('Group is gone')
   })
 
@@ -220,7 +220,7 @@ describe('SendDialog', () => {
     })
     await open(p)
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send 2 sessions' })))
-    expect(screen.getByRole('alert')).toHaveTextContent('"Ask Jack about the queue" did not start: It is no longer open')
+    expect(screen.getByRole('alert')).toHaveTextContent('"Ask Morgan about the queue" did not start: It is no longer open')
     expect(p.onClose).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
@@ -411,38 +411,38 @@ describe('SendDialog default folder', () => {
   for (const order of ['preview first', 'folders first'] as const) {
     describe(order, () => {
       it("the group's own folder, when it still exists", async () => {
-        await openInOrder(order, { group: { ...group, folder: VALE }, todos: [manual] }, previewOf([unsourced('m1')]), [ORBIT], KEXO)
-        expect(folderButton('vale')).toBeInTheDocument()
+        await openInOrder(order, { group: { ...group, folder: HARBOR }, todos: [manual] }, previewOf([unsourced('m1')]), [ORBIT], JUNIPER)
+        expect(folderButton('harbor')).toBeInTheDocument()
         expect(screen.queryByText('Folder gone')).toBeNull()
       })
 
       it('else the folder most of its tasks run in', async () => {
         const todos = [ready, vague, done, manual]
-        const rows = [sourced('a1', KEXO), sourced('a2', VALE), sourced('a3', VALE), unsourced('m1')]
+        const rows = [sourced('a1', JUNIPER), sourced('a2', HARBOR), sourced('a3', HARBOR), unsourced('m1')]
         await openInOrder(order, { todos }, previewOf(rows), [ORBIT], ORBIT)
-        expect(folderButton('vale')).toBeInTheDocument()
+        expect(folderButton('harbor')).toBeInTheDocument()
       })
 
       it("a gone group folder reads Folder gone and gives way to its tasks' folder", async () => {
-        const rows = [{ ...sourced('a1', KEXO), folderState: 'worktree-root' as const }, unsourced('m1')]
-        await openInOrder(order, { group: { ...group, folder: VALE }, todos: [ready, manual] }, previewOf(rows, true), [ORBIT], null)
-        expect(folderButton('kexo')).toBeInTheDocument()
+        const rows = [{ ...sourced('a1', JUNIPER), folderState: 'worktree-root' as const }, unsourced('m1')]
+        await openInOrder(order, { group: { ...group, folder: HARBOR }, todos: [ready, manual] }, previewOf(rows, true), [ORBIT], null)
+        expect(folderButton('juniper')).toBeInTheDocument()
         expect(screen.getByText('Folder gone')).toBeInTheDocument()
       })
 
       it("else Home's remembered folder, before the newest recent one", async () => {
-        await openInOrder(order, { todos: [manual] }, previewOf([unsourced('m1')]), [ORBIT], KEXO)
-        expect(folderButton('kexo')).toBeInTheDocument()
+        await openInOrder(order, { todos: [manual] }, previewOf([unsourced('m1')]), [ORBIT], JUNIPER)
+        expect(folderButton('juniper')).toBeInTheDocument()
       })
 
       it('else the newest recent folder', async () => {
-        await openInOrder(order, { todos: [manual] }, previewOf([unsourced('m1')]), [ORBIT, KEXO], null)
+        await openInOrder(order, { todos: [manual] }, previewOf([unsourced('m1')]), [ORBIT, JUNIPER], null)
         expect(folderButton('orbit')).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeEnabled()
       })
 
       it('a gone group folder with nothing to fall back on blocks Send until a folder is picked', async () => {
-        const p = await openInOrder(order, { group: { ...group, folder: VALE }, todos: [manual] }, previewOf([unsourced('m1')], true), [], null)
+        const p = await openInOrder(order, { group: { ...group, folder: HARBOR }, todos: [manual] }, previewOf([unsourced('m1')], true), [], null)
         expect(screen.getByText('Folder gone')).toBeInTheDocument()
         expect(folderButton('Choose folder')).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeDisabled()
@@ -458,15 +458,15 @@ describe('SendDialog default folder', () => {
 
   it('a folder picked before the folders are read is never replaced by the default', async () => {
     const fs = deferred<string[]>()
-    const p = props({ todos: [manual], folders: vi.fn(() => fs.promise), readFolder: vi.fn(async () => KEXO), chooseFolder: vi.fn(async () => VALE) })
+    const p = props({ todos: [manual], folders: vi.fn(() => fs.promise), readFolder: vi.fn(async () => JUNIPER), chooseFolder: vi.fn(async () => HARBOR) })
     await open(p)
     fireEvent.click(folderButton('Choose folder'))
     await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Choose folder…' })))
-    expect(folderButton('vale')).toBeInTheDocument()
+    expect(folderButton('harbor')).toBeInTheDocument()
     await act(async () => fs.resolve([ORBIT]))
-    expect(folderButton('vale')).toBeInTheDocument()
+    expect(folderButton('harbor')).toBeInTheDocument()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send 1 session' })))
-    expect(p.onSend).toHaveBeenCalledWith(expect.objectContaining({ folder: VALE }))
+    expect(p.onSend).toHaveBeenCalledWith(expect.objectContaining({ folder: HARBOR }))
   })
 })
 
@@ -493,55 +493,55 @@ describe('SendDialog extra folders', () => {
   }
 
   it("starts on the group's extras, as main gives them (its own list, else the Tasks defaults)", async () => {
-    await open(props({ group: { ...group, extraFolders: [KEXO] } }))
-    expect(within(extrasList()!).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['kexo'])
+    await open(props({ group: { ...group, extraFolders: [JUNIPER] } }))
+    expect(within(extrasList()!).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['juniper'])
   })
 
   it('adding one saves the list on the group and shows what main kept', async () => {
-    const p = props({ folders: vi.fn(async () => [ORBIT, KEXO]), onSetExtraFolders: vi.fn(async (_id: string, next: string[]) => [...next, VALE]) })
+    const p = props({ folders: vi.fn(async () => [ORBIT, JUNIPER]), onSetExtraFolders: vi.fn(async (_id: string, next: string[]) => [...next, HARBOR]) })
     await open(p)
-    await addFolder('kexo')
-    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [KEXO])
-    expect(within(extrasList()!).getByText('kexo')).toBeInTheDocument()
-    expect(within(extrasList()!).getByText('vale')).toBeInTheDocument()
+    await addFolder('juniper')
+    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [JUNIPER])
+    expect(within(extrasList()!).getByText('juniper')).toBeInTheDocument()
+    expect(within(extrasList()!).getByText('harbor')).toBeInTheDocument()
   })
 
   it('removing one saves the shorter list', async () => {
-    const p = props({ group: { ...group, extraFolders: [KEXO, VALE] } })
+    const p = props({ group: { ...group, extraFolders: [JUNIPER, HARBOR] } })
     await open(p)
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove folder kexo' })))
-    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [VALE])
-    expect(within(extrasList()!).queryByText('kexo')).toBeNull()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove folder juniper' })))
+    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [HARBOR])
+    expect(within(extrasList()!).queryByText('juniper')).toBeNull()
   })
 
   it("a refused save shows main's error and keeps the previous list", async () => {
     const p = props({
-      group: { ...group, extraFolders: [VALE] },
-      folders: vi.fn(async () => [ORBIT, KEXO]),
+      group: { ...group, extraFolders: [HARBOR] },
+      folders: vi.fn(async () => [ORBIT, JUNIPER]),
       onSetExtraFolders: vi.fn(async () => Promise.reject(new Error('Extra folders are limited to 8'))),
     })
     await open(p)
-    await addFolder('kexo')
+    await addFolder('juniper')
     expect(screen.getByRole('alert')).toHaveTextContent('Extra folders are limited to 8')
-    expect(within(extrasList()!).getByText('vale')).toBeInTheDocument()
-    expect(within(extrasList()!).queryByText('kexo')).toBeNull()
+    expect(within(extrasList()!).getByText('harbor')).toBeInTheDocument()
+    expect(within(extrasList()!).queryByText('juniper')).toBeNull()
   })
 
   it('Send carries the current list', async () => {
-    const p = props({ group: { ...group, extraFolders: [KEXO] }, todos: [manual], onPreview: vi.fn(async () => previewOf([unsourced('m1')])) })
+    const p = props({ group: { ...group, extraFolders: [JUNIPER] }, todos: [manual], onPreview: vi.fn(async () => previewOf([unsourced('m1')])) })
     await open(p)
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send 1 session' })))
-    expect(p.onSend).toHaveBeenCalledWith(expect.objectContaining({ extraFolders: [KEXO] }))
+    expect(p.onSend).toHaveBeenCalledWith(expect.objectContaining({ extraFolders: [JUNIPER] }))
   })
 
   it('a gone-folder refusal shows like other send errors and marks the chip main finds gone missing', async () => {
     const p = props({
-      group: { ...group, extraFolders: [KEXO, VALE] },
+      group: { ...group, extraFolders: [JUNIPER, HARBOR] },
       todos: [manual],
       onPreview: vi.fn(async () => previewOf([unsourced('m1')])),
-      onSend: vi.fn(async () => Promise.reject(new Error('Extra folder ~/github/kexo is gone: remove it to send'))),
+      onSend: vi.fn(async () => Promise.reject(new Error('Extra folder ~/github/juniper is gone: remove it to send'))),
     })
-    const check = vi.fn(async (folders: string[]) => folders.filter((f) => f === KEXO))
+    const check = vi.fn(async (folders: string[]) => folders.filter((f) => f === JUNIPER))
     render(
       <GoneFolders.Provider value={check}>
         <SendDialog {...p} />
@@ -549,10 +549,10 @@ describe('SendDialog extra folders', () => {
     )
     await act(async () => {})
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send 1 session' })))
-    expect(screen.getByRole('alert')).toHaveTextContent('Extra folder ~/github/kexo is gone: remove it to send')
-    await waitFor(() => expect(within(extrasList()!).getByText('kexo').closest('[data-missing]')).not.toBeNull())
-    expect(within(extrasList()!).getByText('vale').closest('[data-missing]')).toBeNull()
-    expect(check).toHaveBeenCalledWith([KEXO, VALE])
+    expect(screen.getByRole('alert')).toHaveTextContent('Extra folder ~/github/juniper is gone: remove it to send')
+    await waitFor(() => expect(within(extrasList()!).getByText('juniper').closest('[data-missing]')).not.toBeNull())
+    expect(within(extrasList()!).getByText('harbor').closest('[data-missing]')).toBeNull()
+    expect(check).toHaveBeenCalledWith([JUNIPER, HARBOR])
   })
 
   it('a failed default read shows why and keeps Send off; Retry reads the groups again, and the list main then gives shows', async () => {
@@ -565,8 +565,8 @@ describe('SendDialog extra folders', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
     expect(p.onReloadGroups).toHaveBeenCalledTimes(1)
     // The reload brought the group back with its list read.
-    rerender(<SendDialog {...p} group={{ ...group, extraFolders: [VALE] }} />)
-    expect(within(extrasList()!).getByText('vale')).toBeInTheDocument()
+    rerender(<SendDialog {...p} group={{ ...group, extraFolders: [HARBOR] }} />)
+    expect(within(extrasList()!).getByText('harbor')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeEnabled()
   })
@@ -575,12 +575,12 @@ describe('SendDialog extra folders', () => {
     const p = props({
       group: { ...group, extraFolders: [], extraFoldersError: 'settings unreadable' },
       todos: [manual],
-      folders: vi.fn(async () => [ORBIT, KEXO]),
+      folders: vi.fn(async () => [ORBIT, JUNIPER]),
       onPreview: vi.fn(async () => previewOf([unsourced('m1')])),
     })
     await open(p)
-    await addFolder('kexo')
-    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [KEXO])
+    await addFolder('juniper')
+    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [JUNIPER])
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeEnabled()
   })
@@ -589,14 +589,14 @@ describe('SendDialog extra folders', () => {
     const p = props({
       group: { ...group, extraFolders: [], extraFoldersError: GROUP_FOLDERS_DAMAGED },
       todos: [manual],
-      folders: vi.fn(async () => [ORBIT, KEXO]),
+      folders: vi.fn(async () => [ORBIT, JUNIPER]),
       onPreview: vi.fn(async () => previewOf([unsourced('m1')])),
     })
     await open(p)
     expect(within(screen.getByRole('alert')).getByText(GROUP_FOLDERS_DAMAGED)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeDisabled()
-    await addFolder('kexo')
-    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [KEXO])
+    await addFolder('juniper')
+    expect(p.onSetExtraFolders).toHaveBeenCalledWith('g1', [JUNIPER])
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeEnabled()
   })
@@ -611,9 +611,9 @@ describe('SendDialog extra folders', () => {
 
   it('while a save is in flight Send, Cancel and the controls are off, and the dialog stays open', async () => {
     const save = deferred<string[]>()
-    const p = props({ group: { ...group, extraFolders: [VALE] }, todos: [manual], onSetExtraFolders: vi.fn(() => save.promise), onPreview: vi.fn(async () => previewOf([unsourced('m1')])) })
+    const p = props({ group: { ...group, extraFolders: [HARBOR] }, todos: [manual], onSetExtraFolders: vi.fn(() => save.promise), onPreview: vi.fn(async () => previewOf([unsourced('m1')])) })
     await open(p)
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove folder vale' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove folder harbor' })))
     expect(screen.getByRole('button', { name: 'Send 1 session' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })

@@ -1,4 +1,4 @@
-# One per-run outbox (TOOL-42) Implementation Plan
+# One per-run outbox Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -12,7 +12,7 @@ the outside-session policy (send when quiet, joined plain replies, Send again) o
 
 **Tech Stack:** TypeScript, Electron main, node:sqlite, vitest.
 
-**Spec:** Linear TOOL-42 plus the brief's decisions; TOOL-29 behavior contract in
+**Spec:** The brief's decisions and the cross-provider skills behavior contract in
 docs/superpowers/specs/2026-12-03-cross-provider-skills-design.md.
 
 ## Global Constraints

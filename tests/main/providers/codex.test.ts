@@ -5,17 +5,27 @@ import { mentioned, type UserMessage } from '../../../src/shared/attachments'
 import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
 import type { RelayAnswer, RelayGate } from '../../../src/main/providers/codex/terminalRelay'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
-import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
+import { FakeAppServer, HOLD, loadFixture, noSkills, Reject, serveThreadHistory } from './fakeAppServer'
 import { msg } from '../helpers'
+import { openDb } from '../../../src/main/store/db'
+import { appendEvent, createRun, finalAnswerSince } from '../../../src/main/store/runs'
+import { TICKET_WORKFLOW } from '../../../src/main/sessionTools/mcp'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
 import { useTempOrbitHome } from '../../processes'
 import { keychainReadArgs } from '../../../src/main/openrouter/keychain'
 import { OPENROUTER_NO_KEY, openRouterRoute, type ResolveRoute } from '../../../src/main/openrouter/route'
+import { describePending } from '../../../src/shared/pendingPrompt'
 
 useTempOrbitHome()
 
 type Json = Record<string, unknown>
+
+const ticketText = `<orbit_context>\nOrbit ticket workflow\n\n${TICKET_WORKFLOW}\n</orbit_context>`
+const ticketContext = {
+  type: 'text', text: ticketText,
+  text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(ticketText) }, placeholder: 'Orbit ticket workflow' }],
+}
 
 const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   runId: 'run-1',
@@ -100,9 +110,98 @@ describe('CodexAdapter', () => {
     })
     const turnStart = server().sent('turn/start')[0]!['params'] as Json
     expect(turnStart['threadId']).toBe(nativeRef)
-    expect(turnStart['input']).toEqual([{ type: 'text', text: 'Reply with exactly: ORBIT-CODEX-OK', text_elements: [] }])
+    expect(turnStart['input']).toEqual([{ type: 'text', text: 'Reply with exactly: ORBIT-CODEX-OK', text_elements: [] }, ticketContext])
     // Reasoning items carry a readable summary, for the thread's live headline.
     expect(turnStart['summary']).toBe('auto')
+    expect(turnStart['approvalsReviewer']).toBe('auto_review')
+  })
+
+  it('emits a clean completed answer when the app-server streams a memory footer', async () => {
+    const { adapter, server, events, types, waitFor } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })
+    await adapter.start(cfg(), msg('Check the release plan'))
+    await waitFor(() => types().includes('turn.started'))
+    const threadId = fixtureThreadId('simple')
+    const turnId = fixtureTurnId('simple')
+    const itemId = 'synthetic-answer'
+    const answer = '**Done.**'
+    const chunks = [`${answer}<oai-mem-`, 'citation><citation_entries></citation_entries><rollout_ids></rollout_ids></oai-mem-citation>']
+    for (const delta of chunks) server().emitLine({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId, delta } })
+    server().emitLine({ method: 'item/completed', params: {
+      threadId, turnId, item: { type: 'agentMessage', id: itemId, text: chunks.join(''), phase: 'final_answer' },
+    } })
+    await waitFor(() => types().includes('message'))
+    expect(events.filter(({ e }) => e.type === 'message')).toEqual([
+      { runId: 'run-1', e: { type: 'message', role: 'assistant', text: answer, final: true, itemId } },
+    ])
+  })
+
+  const memoryFooter = '<oai-mem-citation><citation_entries></citation_entries><rollout_ids>00000001-0000-7000-8000-000000000008</rollout_ids></oai-mem-citation>'
+  const finalItem = (id: string, text: string) => ({ type: 'agentMessage', id, text, phase: 'final_answer' })
+
+  it('keeps the latest stored live answer when a footer-only final follows it', async () => {
+    const { adapter, server, types, waitFor } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })
+    using db = openDb(':memory:')
+    const run = createRun(db, { instruction: 'Check the release plan', provider: 'codex', model: 'gpt-6.1-terra', effort: null, folder: '/tmp', permissionProfile: 'auto' })
+    adapter.onEvent((_runId, event) => appendEvent(db, run.id, event))
+    await adapter.start(cfg({ runId: run.id }), msg('Check the release plan'))
+    await waitFor(() => types().includes('turn.started'))
+    const threadId = fixtureThreadId('simple')
+    const turnId = fixtureTurnId('simple')
+    for (const item of [finalItem('answer', 'Done.'), finalItem('footer', memoryFooter), {
+      ...finalItem('split-footer', ''), memoryCitation: { entries: [], threadIds: ['00000001-0000-7000-8000-000000000008'] },
+    }]) {
+      server().emitLine({ method: 'item/completed', params: { threadId, turnId, item } })
+    }
+    server().emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } })
+    await waitFor(() => types().includes('turn.completed'))
+    expect(types()).toEqual(['run.started', 'turn.started', 'message', 'turn.completed'])
+    expect(finalAnswerSince(db, run.id, 0)).toBe('Done.')
+  })
+
+  it('normalizes historical finals and skips a trailing footer-only item without losing the real answer', async () => {
+    const threadId = fixtureThreadId('simple')
+    const { adapter } = setup('simple', {}, (server) => serveThreadHistory(server, () => ({ thread: {
+      id: threadId, status: { type: 'idle' }, createdAt: 1, updatedAt: 3,
+      turns: [
+        { id: 'answered', status: 'completed', startedAt: 1, completedAt: 2, items: [finalItem('a', `Done.${memoryFooter}`), finalItem('f', memoryFooter)] },
+        { id: 'metadata-only', status: 'completed', startedAt: 2, completedAt: 3, items: [finalItem('f2', memoryFooter)] },
+      ],
+    } })))
+    expect((await adapter.readHistory(threadId))?.turns.map((turn) => turn.assistantFinal)).toEqual(['Done.', null])
+  })
+
+  it('keeps the ticket policy out of recovered requests, including delegated and image-only turns', async () => {
+    const threadId = fixtureThreadId('simple')
+    const quoted = 'Explain this policy.\n' + ticketContext.text
+    const delegated = 'Build it\n\n<orbit_context>\nOrbit delegation for this request\n\nPlan\n</orbit_context>'
+    const prompts = [
+      [{ type: 'text', text: delegated }, ticketContext],
+      [{ type: 'localImage', path: '/tmp/example.png' }, ticketContext],
+      [{ type: 'text', text: quoted }],
+      [{ type: 'localImage', path: '/tmp/example.png' }, { type: 'text', text: ticketText, text_elements: [] }],
+    ]
+    const { adapter } = setup('simple', {}, (server) => serveThreadHistory(server, () => ({ thread: {
+      id: threadId, status: { type: 'idle' }, createdAt: 1, updatedAt: 3,
+      turns: prompts.map((content, i) => ({
+        id: String(i), status: 'completed', startedAt: 1, completedAt: 2, items: [{ type: 'userMessage', content }, finalItem('a', 'Done.')],
+      })),
+    } })))
+    expect((await adapter.readHistory(threadId))?.turns.map((turn) => turn.userText)).toEqual(['Build it', '', quoted, ticketContext.text])
+  })
+
+  it('leaves manual review, full access and tool-free work without the automatic ticket context', async () => {
+    for (const [config, env] of [[cfg(), { ORBIT_FORCE_PROMPTS: '1' }], [cfg({ permissionProfile: 'full' }), {}], [cfg({ tools: 'none' }), {}]] as const) {
+      const { adapter, server } = setup('simple', {}, (s) => s.handlers.set('mcpServerStatus/list', () => ({ data: [] })), { env })
+      await adapter.start(config, msg('hi'))
+      expect((server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([{ type: 'text', text: 'hi', text_elements: [] }])
+    }
+  })
+
+  it('passes a preassigned prompt ID through to Codex when starting a guarded turn', async () => {
+    const { adapter, server } = setup('simple')
+    const requestId = uuidV7()
+    await adapter.start(cfg(), { ...msg('Review a synthetic release'), requestId, beforeWrite: vi.fn() })
+    expect(server().sent('turn/start')[0]!['params']).toMatchObject({ clientUserMessageId: requestId })
   })
 
   it('emits run.started before turn/start is sent', async () => {
@@ -159,6 +258,129 @@ describe('CodexAdapter', () => {
     expect(commentary).toMatchObject({ final: false })
   })
 
+  it('rejects a command grant Codex did not offer and sends cancel when that is the only negative decision', async () => {
+    const { adapter, server, waitFor, types } = setup('approval')
+    await adapter.start(cfg(), msg('run the command'))
+    await waitFor(() => types().includes('request.opened'))
+    const key = fixtureRequestKey('approval')
+    await expect(adapter.answer('run-1', key, { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow('did not offer')
+    expect(server().responsesTo(0)).toEqual([])
+    await adapter.answer('run-1', key, { kind: 'approval', decision: 'decline' })
+    expect(server().responsesTo(0)[0]?.['result']).toEqual({ decision: 'cancel' })
+  })
+
+  it.each(['auto', 'forced'] as const)('opens separate one-time connector approvals (%s)', async (mode) => {
+    const env = mode === 'forced' ? { ORBIT_FORCE_PROMPTS: '1' } : {}
+    const { adapter, server, waitFor, events } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' }, undefined, { env })
+    await adapter.start(cfg(), msg('Update the demo tickets'))
+    const params = {
+      threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'),
+      mode: 'form', serverName: 'codex_apps', requestedSchema: { type: 'object', properties: {} },
+      message: 'Update demo ticket?',
+      _meta: { codex_approval_kind: 'mcp_tool_call', connector_name: 'Demo Tickets', tool_title: 'Update ticket',
+        persist: 'always', connected_account_email: 'private@example.invalid', tool_params: { secret: 'private-value' },
+        tool_params_display: [
+          { name: 'name', value: 'Sample', display_name: 'Ticket name' },
+          { name: 'accessToken', value: 'opaque-private-value', display_name: 'Access' },
+          { name: 'note', value: 'Authoriz\u200bation: Bearer secret-note-token', display_name: 'Note' },
+          { name: 'options', value: { credentials: 'nested-secret' }, display_name: 'Options' },
+          { name: 'description', value: 'x'.repeat(400) },
+          { name: 'missing', display_name: 'Missing' },
+          { value: 'row with no label' },
+        ] },
+    }
+    const method = 'mcpServer/elicitation/request'
+    server().emitLine({ id: 44, method, params })
+    server().emitLine({ id: 45, method, params })
+    const opened = () => events.flatMap(({ e }) => e.type === 'request.opened' ? [e] : [])
+    await waitFor(() => opened().length === 2)
+    const [allow, deny] = opened()
+    expect(allow!.providerRequestId).not.toBe(deny!.providerRequestId)
+    for (const e of opened()) {
+      expect(e.kind).toBe('approval')
+      const details = [
+        { label: 'Ticket name', code: 'Sample' },
+        { label: 'Access', code: '[redacted]' },
+        { label: 'Note', code: '[redacted]' },
+        { label: 'Options', code: '[structured value omitted]' },
+        { label: 'description', code: 'x'.repeat(239) + '…' },
+        { label: 'Missing', code: '[value unavailable]' },
+        { label: 'Some action details were omitted.' },
+      ]
+      expect(e.prompt).toEqual({ connector: { connector: 'Demo Tickets', tool: 'Update ticket', message: 'Update demo ticket?', details } })
+      expect(describePending(e)).toMatchObject({
+        title: 'Allow Demo Tickets to run a tool', sessionScope: null, details: [{ label: 'Tool', code: 'Update ticket' }, ...details],
+      })
+    }
+    expect(server().responsesTo(44)).toEqual([])
+    await expect(adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow('one-time')
+    await adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'accept' })
+    expect(server().responsesTo(44)[0]?.['result']).toEqual({ action: 'accept', content: {}, _meta: null })
+    server().emitLine({ method: 'serverRequest/resolved', params: { threadId: params.threadId, requestId: 44 } })
+    await waitFor(() => events.some(({ e }) => e.type === 'request.closed' && e.providerRequestId === allow!.providerRequestId))
+    await adapter.answer('run-1', deny!.providerRequestId, { kind: 'approval', decision: 'decline' })
+    expect(server().responsesTo(45)[0]?.['result']).toEqual({ action: 'decline', content: null, _meta: null })
+    server().emitLine({ id: 46, method, params: { ...params, requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } } } })
+    await waitFor(() => server().responsesTo(46).length === 1)
+    expect(server().responsesTo(46)[0]?.['result']).toEqual({ action: 'decline', content: null, _meta: null })
+    expect(opened()).toHaveLength(2)
+    server().emitLine({ id: 44, method, params: { ...params, _meta: { codex_approval_kind: 'mcp_tool_call' } } })
+    await waitFor(() => opened().length === 3)
+    const fresh = opened()[2]!
+    expect(fresh.providerRequestId).not.toBe(allow!.providerRequestId)
+    expect(describePending(fresh)).toMatchObject({ details: [{ label: 'Codex provided no action details.' }] })
+    await expect(adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'decline' })).rejects.toThrow('No open Codex request')
+    expect(server().responsesTo(44)).toHaveLength(1)
+  })
+
+  it.each(['auto', 'forced'] as const)('uses the approval card for the connector question fallback (%s)', async (mode) => {
+    const env = mode === 'forced' ? { ORBIT_FORCE_PROMPTS: '1' } : {}
+    const { adapter, server, waitFor, events } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' }, undefined, { env })
+    await adapter.start(cfg(), msg('Update the demo ticket'))
+    const id = 'mcp_tool_call_approval_demo'
+    const question = { id, question: 'Allow Demo Tickets to update the ticket?' }
+    const sendQuestion = (rpcId: number, labels: string[]) => server().emitLine({
+      id: rpcId, method: 'item/tool/requestUserInput',
+      params: { threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'), itemId: 'call-demo',
+        questions: [{ ...question, options: labels.map((label) => ({ label })) }] },
+    })
+    sendQuestion(48, ['Allow', 'Cancel'])
+    const opened = () => events.find(({ e }) => e.type === 'request.opened')?.e as Extract<NormalizedEvent, { type: 'request.opened' }>
+    await waitFor(() => !!opened())
+    expect(opened()).toMatchObject({ kind: 'approval', prompt: { connector: { message: 'Allow Demo Tickets to update the ticket?' } } })
+    await adapter.answer('run-1', opened().providerRequestId, { kind: 'approval', decision: 'decline' })
+    expect(server().responsesTo(48)[0]?.['result']).toEqual({ answers: { [id]: { answers: ['Cancel'] } } })
+    sendQuestion(49, ['Allow for this session', 'Cancel'])
+    expect(server().responsesTo(49)[0]?.['error']).toMatchObject({ message: 'Orbit could not identify a one-time connector approval decision' })
+  })
+
+  it('reports completed automatic reviews with their reason and no approval controls', async () => {
+    const { adapter, server, waitFor, events, types } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })
+    await adapter.start(cfg(), msg('Update the demo ticket'))
+    const params = { threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'), reviewId: 'review-demo',
+      review: { status: 'denied', rationale: 'This would modify a shared ticket. Password: do-not-show this was provided.' },
+      action: { type: 'mcpToolCall', connectorName: 'Demo Tickets', toolTitle: 'Update ticket', arguments: { secret: 'private-value' } } }
+    server().emitLine({ method: 'item/autoApprovalReview/started', params })
+    server().emitLine({ method: 'item/autoApprovalReview/completed', params })
+    await waitFor(() => types().includes('notice'))
+    expect(events.filter(({ e }) => e.type === 'notice')).toEqual([{ runId: 'run-1', e: {
+      type: 'notice', message: 'Codex automatic review denied the tool Update ticket in Demo Tickets. This would modify a shared ticket. [redacted] this was provided.',
+    } }])
+    expect(types()).not.toContain('request.opened')
+    expect(server().received.filter((m) => 'result' in m)).toEqual([])
+    server().handlers.set('turn/interrupt', () => ({}))
+    await adapter.interrupt('run-1')
+    const completed = 'item/autoApprovalReview/completed'
+    server().emitLine({ method: completed, params: { ...params, threadId: 'other-thread', review: { status: 'aborted' } } })
+    server().emitLine({ method: completed, params })
+    server().emitLine({ method: completed, params: { ...params, review: { status: 'aborted', rationale: 'Stopped by user.' },
+      action: { type: 'mcpToolCall', server: 'demo_tickets', toolName: 'update_ticket' } } })
+    await waitFor(() => events.filter(({ e }) => e.type === 'notice').length === 2)
+    expect(events.filter(({ e }) => e.type === 'notice').at(-1)?.e).toEqual({
+      type: 'notice', message: 'Codex automatic review was canceled while reviewing the tool update_ticket in demo_tickets. Stopped by user.',
+    })
+  })
+
   it('answer for an unknown request rejects', async () => {
     const { adapter } = setup('simple')
     await adapter.start(cfg(), msg('hi'))
@@ -177,7 +399,7 @@ describe('CodexAdapter', () => {
     expect(steer[0]!['params']).toEqual({
       threadId: fixtureThreadId('simple'),
       expectedTurnId: fixtureTurnId('simple'),
-      input: [{ type: 'text', text: 'also this', text_elements: [] }],
+      input: [{ type: 'text', text: 'also this', text_elements: [] }, ticketContext],
       clientUserMessageId: expect.stringMatching(V7),
     })
     expect(server().sent('turn/start')).toHaveLength(1)
@@ -381,6 +603,8 @@ describe('CodexAdapter', () => {
       threadId: fixtureThreadId('simple'),
       cwd: '/tmp/orbit-test-folder',
       approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'workspace-write',
     })
     expect(servers[1]!.sent('thread/resume')[0]!['params']).not.toHaveProperty('serviceTier')
   })
@@ -495,7 +719,7 @@ describe('CodexAdapter', () => {
     )
     const clientId = await adapter.queueMessage(id, msg('Also the tests'))
     const params = server().sent('thread/queue/add')[0]!['params'] as Json
-    expect(params).toEqual({ threadId: id, input: [{ type: 'text', text: 'Also the tests', text_elements: [] }], clientUserMessageId: clientId })
+    expect(params).toEqual({ threadId: id, input: [{ type: 'text', text: 'Also the tests', text_elements: [] }, ticketContext], clientUserMessageId: clientId })
     expect(clientId).toMatch(V7)
     // Nothing resumed or started a turn beside the holder.
     expect(server().sent('thread/resume')).toHaveLength(0)
@@ -563,6 +787,7 @@ describe('CodexAdapter', () => {
     const tiers = resumed.server().sent('thread/resume').map((m) => m['params'] as Json)
     expect(tiers[0]).toMatchObject({ serviceTier: 'priority' })
     expect(tiers[1]).not.toHaveProperty('serviceTier')
+    expect(resumed.adapter.reportedFast('run-standard')).toBe(true)
 
     // Codex granted the tier every time: nothing to say.
     for (const s of [started, fork, resumed]) expect(s.types()).not.toContain('speed.standard')
@@ -661,6 +886,23 @@ describe('CodexAdapter', () => {
     server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', items: [], status: 'inProgress', error: null } }))
     await adapter.send('run-1', msg('second'))
     expect(server().sent('turn/start').map((m) => (m['params'] as Json)['model'])).toEqual([undefined, undefined])
+  })
+
+  it('withholds a guarded turn if its captured effort changes before the write', async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ effort: 'high' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    server().handlers.set('thread/settings/update', () => ({}))
+    await adapter.setEffort('run-1', 'low')
+    const call = adapter.call.bind(adapter)
+    vi.spyOn(adapter, 'call').mockImplementation(async (method, params, beforeRequest) => {
+      if (method === 'turn/start') await adapter.setEffort('run-1', 'high')
+      return call(method, params, beforeRequest)
+    })
+    const beforeWrite = vi.fn()
+    await expect(adapter.send('run-1', { ...msg('scheduled'), beforeWrite })).rejects.toThrow('reasoning effort changed')
+    expect(beforeWrite).not.toHaveBeenCalled()
+    expect(server().sent('turn/start')).toHaveLength(1)
   })
 
   it('an effort the thread refuses rejects, and the session keeps its own', async () => {
@@ -1457,6 +1699,15 @@ describe('CodexAdapter', () => {
 })
 
 describe('codexPermissions', () => {
+  it('stops when Codex rejects the requested reviewer', async () => {
+    const { adapter, server } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/start', () => new Reject('reviewer is disallowed by provider policy'))
+    })
+    await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow('disallowed by provider policy')
+    expect(server().sent('thread/start')).toHaveLength(1)
+    expect(server().sent('turn/start')).toHaveLength(0)
+  })
+
   it('maps profiles and ORBIT_FORCE_PROMPTS', () => {
     expect(codexPermissions('auto', {})).toEqual({
       approvalPolicy: 'on-request',
@@ -1473,6 +1724,106 @@ describe('codexPermissions', () => {
       approvalPolicy: 'untrusted',
       approvalsReviewer: 'user',
     })
+  })
+
+  it.each([
+    [cfg({ permissionProfile: 'full' }), { approvalPolicy: 'never', sandbox: 'danger-full-access' }],
+    [cfg(), { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write' }],
+  ] as const)('keeps the selected reviewer on the thread and subsequent turns', async (config, permissions) => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(config, msg('hi'))
+    await waitFor(() => types().includes('turn.completed'))
+    server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
+    await adapter.send(config.runId, msg('follow up'))
+    expect(server().sent('thread/start')[0]?.['params']).toEqual({
+      cwd: config.folder, model: config.model, serviceTier: 'default', ...permissions,
+    })
+    const turns = server().sent('turn/start')
+    expect(turns).toHaveLength(2)
+    for (const turn of turns) {
+      if ('approvalsReviewer' in permissions) expect(turn['params']).toMatchObject({ approvalsReviewer: permissions.approvalsReviewer })
+      else expect(turn['params']).not.toHaveProperty('approvalsReviewer')
+    }
+  })
+
+  it.each(['resume', 'reattach'] as const)('repairs a loaded thread still using manual review on %s', async (method) => {
+    const threadId = 'loaded-thread'
+    const turn = { id: 'active-turn', status: 'inProgress', items: [] }
+    const { adapter, server, waitFor } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', () => ({
+        thread: { id: threadId, status: { type: 'active' } }, reasoningEffort: null, approvalsReviewer: 'user',
+      }))
+      s.handlers.set('thread/settings/update', () => ({}))
+      serveThreadHistory(s, () => ({ thread: { id: threadId, turns: [turn] } }))
+    }, { storedItemIds: () => [], lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }) })
+    await adapter[method]({ ...cfg(), nativeRef: threadId })
+    await waitFor(() => server().sent('turn/settings/update').length === 1)
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId, approvalsReviewer: 'auto_review' }])
+    expect(server().sent('turn/settings/update')[0]?.['params']).toEqual({ threadId, turnId: turn.id, approvalsReviewer: 'auto_review' })
+  })
+
+  it('resumes an existing turn and holds its reissued request while registering the session', async () => {
+    const threadId = 'resume-demo'
+    const turnId = 'in-flight'
+    const { adapter, server, events } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', (_params, id) => {
+        s.emitLine({ id, result: { thread: { id: threadId, status: { type: 'active' }, turns: [{ id: turnId, status: 'inProgress', items: [] }] } } })
+        s.emitLine({ id: 50, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'exec-1', command: 'ls' } })
+        return HOLD
+      })
+      s.handlers.set('turn/settings/update', () => new Reject('provider does not permit changing the reviewer'))
+    })
+    await adapter.resume({ ...cfg(), nativeRef: threadId })
+    expect(server().sent('thread/resume')[0]?.['params']).toMatchObject({ approvalsReviewer: 'auto_review', approvalPolicy: 'on-request', sandbox: 'workspace-write' })
+    expect(server().sent('turn/settings/update')[0]?.['params']).toEqual({ threadId, turnId, approvalsReviewer: 'auto_review' })
+    expect(events.map(({ e }) => e)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'request.opened', providerRequestId: 'resume-demo:exec-1' }),
+      { type: 'notice', message: 'Codex could not update the approval reviewer for this running turn.' },
+    ]))
+    expect(server().responsesTo(50)).toEqual([])
+  })
+
+  it('Stop releases a resume while the reviewer update is still pending', async () => {
+    const config = { ...cfg(), nativeRef: 'loaded-thread' }
+    const { adapter, server, waitFor } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', () => ({ thread: { id: config.nativeRef }, reasoningEffort: null, approvalsReviewer: 'user' }))
+      s.handlers.set('thread/settings/update', () => HOLD)
+    })
+    const stop = new AbortController()
+    const resume = adapter.resume(config, stop.signal)
+    await waitFor(() => server().sent('thread/settings/update').length === 1)
+    stop.abort()
+    await expect(resume).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await adapter.resume(config)
+    expect(server().sent('thread/resume')).toHaveLength(1)
+    server().emitLine({ id: server().sent('thread/settings/update')[0]!['id'], result: {} })
+  })
+
+  it.each([true, false])('Stop interrupts a resuming turn with or without a redelivered request (pending %s)', async (pending) => {
+    const threadId = 'resume-stopped'
+    const { adapter, server, waitFor, types } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', () => ({ thread: { id: threadId, status: { type: 'active' } }, reasoningEffort: null, approvalsReviewer: 'user' }))
+      s.handlers.set('thread/settings/update', () => ({}))
+      s.handlers.set('thread/turns/list', () => HOLD)
+    })
+    const resume = adapter.resume({ ...cfg(), nativeRef: threadId })
+    await waitFor(() => !!server().sent('thread/turns/list').length)
+    server().handlers.set('turn/interrupt', () => ({}))
+    if (pending) {
+      server().emitLine({ id: 51, method: 'item/commandExecution/requestApproval', params: { threadId, turnId: 'stopped-turn', itemId: 'pending', command: 'ls' } })
+      await waitFor(() => types().includes('request.opened'))
+    }
+    const stop = adapter.interrupt('run-1')
+    const reply = () => server().emitLine({ id: server().sent('thread/turns/list')[0]!['id'], result: { data: [{ id: 'stopped-turn', status: 'inProgress' }] } })
+    if (!pending) reply()
+    await stop
+    await resume
+    if (pending) reply()
+    expect(server().sent('turn/interrupt').map((call) => call['params'])).toEqual([{ threadId, turnId: 'stopped-turn' }])
+    expect(adapter.activeThreads()).toEqual([])
+    expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId, approvalsReviewer: 'auto_review' }])
+    expect(server().sent('turn/settings/update')).toEqual([])
+    expect(types()).not.toContain('notice')
   })
 
   it('a file change approval carries the paths of the pending change', async () => {
@@ -1551,6 +1902,7 @@ describe('CodexAdapter final review', () => {
     expect(servers[1]!.sent('thread/resume')).toHaveLength(1)
     expect((servers[1]!.sent('turn/start')[0]!['params'] as Json)['input']).toEqual([
       { type: 'text', text: 'carry on', text_elements: [] },
+      ticketContext,
     ])
   })
 
@@ -1785,13 +2137,13 @@ describe('CodexAdapter images', () => {
     { type: 'localImage', path: '/orbit/attachments/b.jpg' },
   ]
 
-  it('starts the first turn with each image as a local file before the text; an image-only message has no text input', async () => {
+  it('starts the first turn with each image as a local file before the text; an image-only message adds only the policy after the image', async () => {
     const first = setup('simple')
     await first.adapter.start(cfg(), { text: 'What is in these?', images: images })
-    expect((first.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'What is in these?', text_elements: [] }])
+    expect((first.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'What is in these?', text_elements: [] }, ticketContext])
     const imageOnly = setup('simple')
     await imageOnly.adapter.start(cfg(), { text: '', images: [images[0]!] })
-    expect((imageOnly.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([local[0]])
+    expect((imageOnly.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([local[0], ticketContext])
   })
 
   it('sends PDFs, which the app-server has no input for, as lines naming their saved paths, ahead of the text in its one part', async () => {
@@ -1805,11 +2157,12 @@ describe('CodexAdapter images', () => {
     expect((mixed.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([
       local[0],
       { type: 'text', text: `${lines}\n\nCompare these`, text_elements: [] },
+      ticketContext,
     ])
-    // A PDF-only message is the PDF lines alone.
+    // A PDF-only message has just the file lines before the policy.
     const pdfOnly = setup('simple')
     await pdfOnly.adapter.start(cfg(), { text: '', images: [pdfs[0]!] })
-    expect((pdfOnly.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([{ type: 'text', text: lines.split('\n')[0], text_elements: [] }])
+    expect((pdfOnly.server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([{ type: 'text', text: lines.split('\n')[0], text_elements: [] }, ticketContext])
   })
 
   it('sends any other file the same way, as an Attached file line in attach order with the PDFs; an image of another type is one too', async () => {
@@ -1827,6 +2180,7 @@ describe('CodexAdapter images', () => {
         text: 'Attached file "Q3 report.pdf": /orbit/attachments/c.pdf\nAttached file "q3.csv": /orbit/attachments/e.csv\nAttached file "IMG_1.HEIC": /orbit/attachments/f.heic\n\nCompare these',
         text_elements: [],
       },
+      ticketContext,
     ])
   })
 
@@ -1836,12 +2190,12 @@ describe('CodexAdapter images', () => {
     await waitFor(() => types().includes('turn.started'))
     server().handlers.set('turn/steer', (p) => ({ turnId: p['expectedTurnId'] }))
     await adapter.send('run-1', { text: 'also this', images: images })
-    expect((server().sent('turn/steer')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'also this', text_elements: [] }])
+    expect((server().sent('turn/steer')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'also this', text_elements: [] }, ticketContext])
     server().release()
     await waitFor(() => types().includes('turn.completed'))
     server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
     await adapter.send('run-1', { text: 'next', images: [images[1]!] })
-    expect((server().sent('turn/start')[1]!['params'] as Json)['input']).toEqual([local[1], { type: 'text', text: 'next', text_elements: [] }])
+    expect((server().sent('turn/start')[1]!['params'] as Json)['input']).toEqual([local[1], { type: 'text', text: 'next', text_elements: [] }, ticketContext])
   })
 
   it('queues the images on a thread another process holds', async () => {
@@ -1850,7 +2204,7 @@ describe('CodexAdapter images', () => {
       s.handlers.set('thread/queue/add', (p) => ({ queuedSubmission: { id: 'q1', input: p['input'], clientUserMessageId: p['clientUserMessageId'], responsesapiClientMetadata: null } })),
     )
     await adapter.queueMessage(id, { text: 'See these', images: images })
-    expect((server().sent('thread/queue/add')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'See these', text_elements: [] }])
+    expect((server().sent('thread/queue/add')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'See these', text_elements: [] }, ticketContext])
   })
 })
 
@@ -2011,6 +2365,7 @@ describe('CodexAdapter skills and commands', () => {
     expect((server().sent('turn/start')[1]!['params'] as Json)['input']).toEqual([
       { type: 'skill', name: 'probe-beta', path: '/private/x/probe-beta/SKILL.md' },
       { type: 'text', text: '/probe-beta hello', text_elements: [] },
+      ticketContext,
     ])
     // The path is looked up under the folder's roots (set at the start, unchanged since), in the same hold as the turn.
     expect(order().slice(-2)).toEqual(['list /w/a', 'turn/start thr-1'])
@@ -2024,6 +2379,7 @@ describe('CodexAdapter skills and commands', () => {
     expect((server().sent('turn/start')[0]!['params'] as Json)['input']).toEqual([
       { type: 'skill', name: 'probe-beta', path: '/private/x/probe-beta/SKILL.md' },
       { type: 'text', text: '/probe-beta', text_elements: [] },
+      ticketContext,
     ])
   })
 
@@ -2052,7 +2408,7 @@ describe('CodexAdapter skills and commands', () => {
       await adapter.interrupt('run-1')
       const said = '/probe-beta then /code-review the diff, then /simplify, and /code-review again; also /probe-beta.'
       await adapter.send('run-1', typed(said, { name: 'probe-beta', args: said.slice('/probe-beta '.length) }))
-      expect(turnInputs(server)[1]).toEqual([input('probe-beta'), input('code-review'), input('simplify'), text(said)])
+      expect(turnInputs(server)[1]).toEqual([input('probe-beta'), input('code-review'), input('simplify'), text(said), ticketContext])
       expect(order().slice(-2)).toEqual(['list /w/a', 'turn/start thr-1'])
     })
 
@@ -2060,7 +2416,7 @@ describe('CodexAdapter skills and commands', () => {
       const { adapter, server } = skillSetup(SKILLS)
       await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
       await adapter.send('run-1', typed('and /simplify it'))
-      expect((server().sent('turn/steer')[0]!['params'] as Json)['input']).toEqual([input('simplify'), text('and /simplify it')])
+      expect((server().sent('turn/steer')[0]!['params'] as Json)['input']).toEqual([input('simplify'), text('and /simplify it'), ticketContext])
     })
 
     it('a /word that names no skill, and a path or URL, stay text with no skill input and no error', async () => {
@@ -2069,7 +2425,7 @@ describe('CodexAdapter skills and commands', () => {
       await adapter.interrupt('run-1')
       const said = 'read /usr/bin/env and a/b at http://x/simplify, then /nope or /etc/hosts'
       await adapter.send('run-1', typed(said))
-      expect(turnInputs(server)[1]).toEqual([text(said)])
+      expect(turnInputs(server)[1]).toEqual([text(said), ticketContext])
       // /nope is a candidate, so the folder's skills were listed, once.
       expect(server().sent('skills/list')).toHaveLength(1)
     })
@@ -2079,13 +2435,13 @@ describe('CodexAdapter skills and commands', () => {
       await adapter.start(cfg({ folder: '/w/a' }), typed('fix a/b and see http://x/simplify'))
       await adapter.send('run-1', typed('and src/main/x.ts too'))
       expect(server().sent('skills/list')).toHaveLength(0)
-      expect(turnInputs(server)[0]).toEqual([text('fix a/b and see http://x/simplify')])
+      expect(turnInputs(server)[0]).toEqual([text('fix a/b and see http://x/simplify'), ticketContext])
     })
 
     it("a new session's first message gets them", async () => {
       const { adapter, server } = skillSetup(SKILLS)
       await adapter.start(cfg({ folder: '/w/a' }), typed('please run /simplify on the diff then /code-review.'))
-      expect(turnInputs(server)[0]).toEqual([input('simplify'), input('code-review'), text('please run /simplify on the diff then /code-review.')])
+      expect(turnInputs(server)[0]).toEqual([input('simplify'), input('code-review'), text('please run /simplify on the diff then /code-review.'), ticketContext])
     })
 
     it('a skills list that fails never holds back a message that calls no skill; it still fails one that does', async () => {
@@ -2096,7 +2452,7 @@ describe('CodexAdapter skills and commands', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
         await adapter.send('run-1', typed('put it in /tmp then /simplify'))
-        expect(turnInputs(server)[1]).toEqual([text('put it in /tmp then /simplify')])
+        expect(turnInputs(server)[1]).toEqual([text('put it in /tmp then /simplify'), ticketContext])
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('go as text: skills folder unreadable'))
         await adapter.interrupt('run-1')
         await expect(adapter.send('run-1', { text: '/simplify now', images: [], command: { name: 'simplify', args: 'now' } })).rejects.toThrow('skills folder unreadable')
@@ -2113,14 +2469,14 @@ describe('CodexAdapter skills and commands', () => {
       // Mentions are read before the context joins: Chad's words named none.
       const sent = { ...typed('look at the output'), text: '$ cat notes\nuse /simplify here\n\nlook at the output' }
       await adapter.send('run-1', sent)
-      expect(turnInputs(server)[1]).toEqual([text(sent.text)])
+      expect(turnInputs(server)[1]).toEqual([text(sent.text), ticketContext])
       expect(server().sent('skills/list')).toHaveLength(0)
     })
 
     it('of two skills with one name, the first Codex lists is the one handed over, as the menu shows it', async () => {
       const { adapter, server } = skillSetup([skill('simplify'), { ...skill('simplify'), path: '/private/y/simplify/SKILL.md' }])
       await adapter.start(cfg({ folder: '/w/a' }), typed('then /simplify'))
-      expect(turnInputs(server)[0]).toEqual([input('simplify'), text('then /simplify')])
+      expect(turnInputs(server)[0]).toEqual([input('simplify'), text('then /simplify'), ticketContext])
     })
 
     it("only the called skill's absence fails the send", async () => {
@@ -2534,7 +2890,7 @@ describe('CodexAdapter skills and commands', () => {
     return { ...t, land, settled: () => settled }
   }
 
-  it('during a landing, a send that needs the same roots goes on at once, without setting them again (TOOL-43)', async () => {
+  it('during a landing, a send that needs the same roots goes on at once, without setting them again', async () => {
     const { adapter, order, land, settled } = await landingSetup()
     const before = order().length
     await adapter.start(cfg({ runId: 'b', folder: '/w/a' }), msg('same folder'))
@@ -2547,7 +2903,7 @@ describe('CodexAdapter skills and commands', () => {
     expect(order().slice(-2)).toEqual(['set /inject/w/a', 'turn/steer thr-2'])
   })
 
-  it('during a landing, a send that needs other roots, or on the landing thread, waits for the turn to land (TOOL-43)', async () => {
+  it('during a landing, a send that needs other roots, or on the landing thread, waits for the turn to land', async () => {
     const { adapter, server, order, flush, land } = await landingSetup()
     const before = order().length
     let otherDone = false
@@ -2570,7 +2926,7 @@ describe('CodexAdapter skills and commands', () => {
     expect(after[after.indexOf('turn/steer thr-1') - 1]).toBe('set /inject/w/a')
   })
 
-  it('with two turns of the same roots afloat, the roots stay known until the last lands (TOOL-43)', async () => {
+  it('with two turns of the same roots afloat, the roots stay known until the last lands', async () => {
     const { adapter, server, order, flush, land } = await landingSetup()
     // A second /w/a turn passes its deadline too, while the first is still afloat.
     server().handlers.set('turn/start', (p) => (p['threadId'] === 'thr-2' ? HOLD : { turn: { id: `turn-${String(p['threadId'])}`, status: 'inProgress', items: [], error: null } }))
@@ -2591,7 +2947,7 @@ describe('CodexAdapter skills and commands', () => {
     expect(order().slice(-2)).toEqual(['set /inject/w/a', 'list /w/a'])
   })
 
-  it('a Stop while a send waits for its thread to land keeps it from the thread (TOOL-43, C1)', async () => {
+  it('a Stop while a send waits for its thread to land keeps it from the thread (C1)', async () => {
     const { adapter, server, flush, land } = await landingSetup()
     // The send's signal, which the supervisor aborts as a Stop begins.
     const stop = new AbortController()
@@ -2606,7 +2962,7 @@ describe('CodexAdapter skills and commands', () => {
     expect(server().sent('turn/start')).toHaveLength(1)
   })
 
-  it("during a landing, the / menu for the landing roots' folder lists at once without setting roots; another folder's fails at once (TOOL-43)", async () => {
+  it("during a landing, the / menu for the landing roots' folder lists at once without setting roots; another folder's fails at once", async () => {
     const { adapter, order, land, settled } = await landingSetup()
     const before = order().length
     expect(await adapter.commands('a')).toEqual([{ name: 'probe-beta', description: 'Answers with BETA' }, ...CODEX_COMMANDS])

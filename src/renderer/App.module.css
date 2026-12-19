@@ -35,6 +35,8 @@
 }
 
 .content {
+  /* Keep the dock's background behind the view, but let its menus open over the terminal. */
+  isolation: isolate;
   position: relative;
   flex: 1;
   min-width: 0;
@@ -89,12 +91,6 @@
   overflow: auto;
 }
 
-.dock {
-  flex: none;
-  padding: var(--padding-md) 0 var(--padding-xl);
-  background: var(--bg-base);
-}
-
 /* The thread's reading measure (ThreadView.module.css), so the box sits where it does there. */
 .measure {
   box-sizing: border-box;
@@ -109,7 +105,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--gap-md);
-  margin-bottom: var(--gap-md);
+  margin-bottom: var(--padding-2xl);
 }
 
 .interview h2 {
@@ -125,7 +121,7 @@
   padding: var(--padding-3xl);
 }
 
-/* A session's thread under its card's tabs: the tabs stay put, the thread fills the rest. */
+/* The thread and its side panel share the space below the navigation. */
 .threadView {
   display: flex;
   flex-direction: column;

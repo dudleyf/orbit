@@ -19,9 +19,9 @@ import { getExternalSession, markDismissed, markDriven, markFiled, observedRecor
 import {
   appendEvent, createRun, getRun, listEventsForRun, listBoardRuns, listOpenPendingForRun, openPending, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
-import { RunSupervisor } from '../../../src/main/supervisor'
+import { ROUTE_SWITCH_REFUSED, RunSupervisor } from '../../../src/main/supervisor'
 import { runState } from '../../../src/shared/runs'
-import { DEFAULT_MODEL } from '../../../src/shared/models'
+import { DEFAULT_MODEL, setDiscovered } from '../../../src/shared/models'
 import { BACKGROUND_STALE_AFTER_MS, OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
 import type { BackgroundJob, Provider, Run } from '../../../src/shared/types'
 import { fakeJobs } from '../../fakeJobs'
@@ -248,6 +248,31 @@ describe('observing filed outside sessions', () => {
     await w.scan()
     await w.scan()
     expect(messages(run.id).map((m) => m.type === 'message' && m.text)).toEqual([wrapped, 'First answer', 'Quick follow-up', 'Quick answer'])
+  })
+
+  it('matches an already imported Codex answer with a memory footer against the normalized history', async () => {
+    const at = iso(Math.floor((Date.now() - 10 * 60_000) / 1000) * 1000)
+    const first = turn({ userText: 'First question', assistantFinal: 'First answer', endedAt: at })
+    const stored = `${first.assistantFinal}<oai-mem-citation><citation_entries></citation_entries><rollout_ids></rollout_ids></oai-mem-citation>`
+    const run = await fileWith(
+      { turns: [{ ...first, assistantFinal: stored }], lastActivityAt: at, precision: 's' },
+      { provider: 'codex', nativeRef: '019a0000-0000-7000-8000-0000000000cc', startedIn: 'terminal' },
+    )
+    const next = turn({ userText: 'Follow-up', assistantFinal: 'Next answer', endedAt: at })
+    const history: ProviderHistory = { turns: [first, next], lastActivityAt: at, precision: 's' }
+    applyRecord(db, run.id, history)
+    applyRecord(db, run.id, history)
+    expect(messages(run.id).map((m) => m.type === 'message' && m.text)).toEqual(['First question', stored, 'Follow-up', 'Next answer'])
+  })
+
+  it('does not import a clean reply ending with a literal citation example twice', async () => {
+    const at = iso(Math.floor((Date.now() - 60_000) / 1000) * 1000)
+    const text = 'Example: <oai-mem-citation><citation_entries></citation_entries><rollout_ids></rollout_ids></oai-mem-citation>'
+    const history: ProviderHistory = { turns: [turn({ userText: 'Show me', assistantFinal: text, endedAt: at })], lastActivityAt: at, precision: 's' }
+    const run = await fileWith(history, { provider: 'codex', nativeRef: '019a0000-0000-7000-8000-0000000000cc', startedIn: 'terminal' })
+    applyRecord(db, run.id, history)
+    applyRecord(db, run.id, history)
+    expect(messages(run.id).map((m) => m.type === 'message' && m.text)).toEqual(['Show me', text])
   })
 
   it('the same question and answer asked again hours later is imported again', async () => {
@@ -543,6 +568,84 @@ describe('observing filed outside sessions', () => {
     await sup.continueRun(run.id, msg('And one more'))
     expect(codex.callsOf('readHistory')).toHaveLength(reads)
     expect(drivenMarkers(run.id)).toHaveLength(1)
+  })
+
+  it.each([true, undefined])('inherits Codex speed (%s) and persists explicit Standard on resume', async (reportedFast) => {
+    const run = await fileWith(
+      { turns: [turn()], lastActivityAt: ENDED, model: 'gpt-6.2-sol' },
+      { provider: 'codex', startedIn: 'codex_app' },
+    )
+    codex.reportedFast = () => reportedFast
+    const tellSpeed = vi.fn()
+    codex.setFast = tellSpeed
+
+    await sup.continueRun(run.id, msg('Pick it up here'))
+    expect(codex.callsOf('resume')[0]!.cfg).not.toHaveProperty('fast')
+    expect(tellSpeed).not.toHaveBeenCalled()
+    expect(getRun(db, run.id)).toMatchObject({ fast: reportedFast === true, fastKnown: reportedFast !== undefined })
+
+    sup.setFast(run.id, false)
+    expect(tellSpeed).toHaveBeenCalledWith(run.id, false)
+    expect(getRun(db, run.id)).toMatchObject({ fast: false, fastKnown: true })
+    codex.emit(run.id, { type: 'turn.completed' })
+    await codex.stop(run.id)
+    await sup.continueRun(run.id, msg('Continue at Standard'))
+    expect(codex.callsOf('resume').at(-1)!.cfg).toMatchObject({ nativeRef: run.nativeRef, fast: false })
+  })
+
+  it('drops inherited Fast when a model picked during takeover does not support it', async () => {
+    setDiscovered({ codex: [{ id: 'standard-only', provider: 'codex', label: 'Standard only', current: true }] })
+    const run = await fileWith(
+      { turns: [turn()], lastActivityAt: ENDED, model: 'gpt-6.2-sol' },
+      { provider: 'codex', startedIn: 'codex_app' },
+    )
+    codex.reportedFast = () => true
+    codex.beforeResume = () => sup.setModel(run.id, 'standard-only')
+    codex.setFast = vi.fn()
+    await sup.continueRun(run.id, msg('Continue on a different model'))
+    expect(getRun(db, run.id)).toMatchObject({ model: 'standard-only', fast: false, fastKnown: true })
+    expect(codex.setFast).toHaveBeenCalledWith(run.id, false)
+  })
+
+  it('applies settings picked during takeover and carries them into a later resume of the same external session', async () => {
+    const run = await fileWith(
+      { turns: [turn()], lastActivityAt: ENDED, model: 'gpt-6.2-sol' },
+      { provider: 'codex', startedIn: 'codex_app' },
+    )
+    await expect(sup.setModel(run.id, 'gpt-6.2-astra')).rejects.toThrow('while the session continues outside Orbit')
+    await expect(sup.setEffort(run.id, 'low')).rejects.toThrow('Effort is not available')
+    expect(() => sup.setFast(run.id, true)).toThrow('Fast mode is not available')
+
+    // Like a disconnected adapter, accept picks made before resume but apply them only once the session is live.
+    const applied = vi.fn()
+    codex.reportedFast = () => false
+    codex.setModel = (id, model) => { if (codex.live.has(id)) applied('model', model) }
+    codex.setEffort = (id, effort) => { if (codex.live.has(id)) applied('effort', effort) }
+    codex.setFast = (id, fast) => { if (codex.live.has(id)) applied('fast', fast) }
+    codex.beforeResume = async () => {
+      codex.beforeResume = undefined
+      await sup.setModel(run.id, 'gpt-6.2-astra')
+      await sup.setEffort(run.id, 'low')
+      sup.setFast(run.id, true)
+    }
+    await sup.continueRun(run.id, msg('Pick it up here'))
+    expect(codex.callsOf('send')).toEqual([{ method: 'send', runId: run.id, text: 'Pick it up here' }])
+    expect(codex.callsOf('resume')[0]!.cfg).not.toHaveProperty('fast')
+    expect(applied.mock.calls).toEqual([['model', 'gpt-6.2-astra'], ['fast', true], ['effort', 'low']])
+    expect(getRun(db, run.id)).toMatchObject({
+      origin: 'external', nativeRef: run.nativeRef,
+      outside: { startedIn: 'codex_app', driven: true },
+      model: 'gpt-6.2-astra', effort: 'low', fast: true,
+    })
+    await expect(sup.setModel(run.id, 'claude-opus-5-5')).rejects.toThrow('is not a codex model')
+    await expect(sup.setModel(run.id, 'openrouter/auto')).rejects.toThrow(ROUTE_SWITCH_REFUSED)
+
+    codex.emit(run.id, { type: 'turn.completed' })
+    await codex.stop(run.id)
+    await sup.continueRun(run.id, msg('And one more'))
+    expect(codex.callsOf('resume').at(-1)!.cfg).toMatchObject({
+      nativeRef: run.nativeRef, model: 'gpt-6.2-astra', effort: 'low', fast: true,
+    })
   })
 
   it("continuing uses the session's own model when its record shows it", async () => {

@@ -46,6 +46,7 @@ const { FakeAdapter } = await import('../../src/main/providers/fake')
 const { WriterHeldError } = await import('../../src/main/providers/types')
 const { getRun, listEventsForRun, setGeneratedTitle } = await import('../../src/main/store/runs')
 const { ShellRuns } = await import('../../src/main/shell')
+const { UPDATE_STATUS_TOOL } = await import('../../src/main/sessionTools/mcp')
 const { stoppableByKey } = await import('../../src/main/serial')
 const { commandCall } = await import('../../src/shared/commands')
 const { DEFAULT_MODEL } = await import('../../src/shared/models')
@@ -112,6 +113,57 @@ describe('registerIpc before the launch check finishes', () => {
     )
     return seen
   }
+
+  it('waits for launch before reading Orbit update status from the bound connector', async () => {
+    const { createRun } = await import('../../src/main/store/runs')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const run = createRun(db, { instruction: 'Read the running version', provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: '' })
+    const ready = deferred()
+    const load = vi.fn(async () => undefined)
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, supervisor(), NO_JOBS, {
+      agents: AGENTS, ready: ready.promise,
+      sessionTools: {
+        server: { bind: (tools) => { bound = tools } }, waits: new TurnWaits(db, () => false),
+        updates: { runningVersion: '1.2.3', load },
+      },
+    })
+    const status = bound.update!(run.id, UPDATE_STATUS_TOOL, {})
+    expect(load).not.toHaveBeenCalled()
+    ready.resolve()
+    expect(JSON.parse(await status)).toMatchObject({ runningVersion: '1.2.3', supported: false })
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('lets a Mac composer reply naming a model and project approve a cross-provider child there, with housekeeping off', async () => {
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    process.env['ORBIT_HOME'] = join(root, 'orbit-data')
+    const claude = new FakeAdapter('claude')
+    const codex = new FakeAdapter('codex')
+    const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const waits = new TurnWaits(db, () => false)
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sessionTools: { waits, server: { bind: (tools) => { bound = tools } } } })
+    try {
+      const parentFolder = join(root, 'work')
+      const project = join(root, 'field-notes')
+      mkdirSync(parentFolder)
+      mkdirSync(project)
+      const options = { provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, permissionProfile: 'auto', text: 'Summarize the export.' }
+      await call('orbit:sessions:start', { ...options, folder: project })
+      const parent = await call('orbit:sessions:start', { ...options, folder: parentFolder }) as { id: string }
+      claude.emit(parent.id, { type: 'turn.completed' })
+      const text = 'Have astra review the export tests in Field Notes.'
+      await call('orbit:sessions:reply', { type: 'run', id: parent.id }, text)
+      claude.emit(parent.id, { type: 'turn.started' })
+      await expect(bound.start(parent.id, {
+        provider: 'codex', model: 'astra', folder: 'Field Notes', prompt: 'Review the export tests.',
+      })).resolves.toContain(realpathSync(project))
+      expect(codex.callsOf('start')[0]?.cfg).toMatchObject({ folder: realpathSync(project), permissionProfile: 'auto' })
+    } finally {
+      waits.close()
+    }
+  })
 
   const scope = { workspaceId: '00000000-0000-4000-8000-000000000001', userId: '00000000-0000-4000-8000-000000000002' }
   const project = { ...scope, projectId: '00000000-0000-4000-8000-000000000003' }
@@ -520,12 +572,24 @@ describe('registerIpc before the launch check finishes', () => {
     vi.mocked(dialog.showSaveDialog).mockClear()
     const copy = await call('orbit:portable:save', imported) as import('../../src/shared/portableAgents').AgentDraft
     expect(copy.id).not.toBe(drafts[0].id)
-    await call('orbit:portable:remove', copy)
+    expect(handlers.has('orbit:portable:remove')).toBe(false)
+    const changed = vi.fn()
+    const off = onBroadcast(changed)
+    try {
+      await call('orbit:portable:archive', copy)
+      expect(changed).toHaveBeenCalledWith({ kind: 'portable', archivedId: copy.id })
+    } finally {
+      off()
+    }
+    expect(JSON.parse(readFileSync(join(root, 'agents', 'archived-' + copy.id, 'definition.json'), 'utf8'))).toEqual(copy)
     await expect(call('orbit:portable:list')).resolves.toMatchObject({ drafts })
     const plan = { name: 'Escalations', instructions: 'When support tags an escalation, draft a private summary.' }
     await expect(bound.draft!(session.id, plan, 'plan')).resolves.toContain('No deployment')
     await expect(call('orbit:portable:list')).resolves.toMatchObject({
       drafts: expect.arrayContaining([expect.objectContaining({ definition: { schemaVersion: 2, ...plan } })]),
+    })
+    await expect(call('orbit:managed:conversation', session.id)).resolves.toMatchObject({
+      drafts: [{ revision: 1, definition: { schemaVersion: 2, ...plan } }], request: null,
     })
     await expect(bound.draft!(session.id, { ...plan, token: 'private' }, 'plan')).rejects.toThrow()
     await expect(bound.draft!(session.id, { ...plan, instructions: 'Bearer ' + 'x'.repeat(20) }, 'plan')).rejects.toThrow()
@@ -617,6 +681,15 @@ describe('registerIpc before the launch check finishes', () => {
     // Reads of a session's thread are among those that wait, like every write.
     const waiting = calls.filter((c) => c.seen.state === 'pending').map((c) => c.channel)
     expect(waiting).toEqual(expect.arrayContaining(['orbit:sessions:thread', 'orbit:sessions:folders', 'orbit:todos:create', 'orbit:launched']))
+  })
+
+  it('validates subagent IPC arguments before reading a session', async () => {
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS })
+    const ref = { type: 'outside', id: 'unknown' }
+    await expect(call('orbit:sessions:subagents', { type: 'invalid', id: 'unknown' })).rejects.toThrow('Invalid session')
+    await expect(call('orbit:sessions:subagentPage', ref, {}, null)).rejects.toThrow('Invalid subagent page request')
+    await expect(call('orbit:sessions:subagentPage', ref, 'a1', 0)).rejects.toThrow('Invalid subagent page request')
+    await expect(call('orbit:sessions:subagentPage', ref, 'a1', null)).rejects.toThrow('Unknown outside session')
   })
 
   it('when ready settles, tells every window to read the early lists again, then answers orbit:launched', async () => {
@@ -1010,7 +1083,7 @@ describe('outside session channels', () => {
     const release = vi.spyOn(sup, 'releaseWhenIdle')
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
-    const ref = 'a09dcc73-1270-47b1-9c5d-d2a9ef697aa2'
+    const ref = '00000000-0000-4000-8000-000000000203'
     const run = boardRun(db, { provider: 'claude' })
     setNativeRef(db, run.id, ref)
     setRunStatus(db, run.id, 'idle')
@@ -1442,7 +1515,7 @@ describe('outside session channels', () => {
       const call = setup(claude)
       const g = (await call('orbit:tasks:createGroup', 'Send these')) as { id: string }
       await call('orbit:tasks:setGroupFolder', g.id, root)
-      const [a, b] = ['Ask Jack about the queue', 'Check the vale dashboard'].map((text) => createTodo(db, { text, by: 'chad', origin: 'manual' }).id)
+      const [a, b] = ['Ask Morgan about the queue', 'Check the harbor dashboard'].map((text) => createTodo(db, { text, by: 'chad', origin: 'manual' }).id)
       await call('orbit:tasks:move', a, g.id)
       await call('orbit:tasks:move', b, g.id)
       const choice = { provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: DEFAULT_MODEL.claude.effort ?? null, fast: false }
@@ -1483,7 +1556,7 @@ describe('outside session channels', () => {
       const { createTodo } = await import('../../src/main/store/todos')
       const call = setup()
       const g = (await call('orbit:tasks:createGroup', 'Preview')) as { id: string }
-      const t = createTodo(db, { text: 'Ask Jack', by: 'chad', origin: 'manual' }).id
+      const t = createTodo(db, { text: 'Ask Morgan', by: 'chad', origin: 'manual' }).id
       await call('orbit:tasks:move', t, g.id)
       expect(await call('orbit:tasks:sendPreview', g.id)).toEqual({ rows: [{ todoId: t, folder: null, folderState: 'none', sourceGone: false, error: null }], groupFolderGone: false })
       await call('orbit:tasks:setGroupFolder', g.id, root)
@@ -1506,17 +1579,17 @@ describe('outside session channels', () => {
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     type Listed = { todos: { id: string; text: string; state: string; createdBy: string; source: { opens: boolean } | null; lastEvent: { id: string; by: string } | null }[] }
 
-    const made = (await call('orbit:todos:create', { text: ' Follow up with Elvex ', dueOn: '2026-12-04' })) as { id: string; createdBy: string; origin: string }
+    const made = (await call('orbit:todos:create', { text: ' Follow up with Northwind ', dueOn: '2026-12-04' })) as { id: string; createdBy: string; origin: string }
     expect(made).toMatchObject({ createdBy: 'chad', origin: 'manual' })
     await expect(call('orbit:todos:create', { text: 7 })).rejects.toThrow(/Invalid todo text/)
     await expect(call('orbit:todos:create', { text: 'x', dueOn: 5 })).rejects.toThrow(/Invalid due date/)
     await expect(call('orbit:todos:update', null, {})).rejects.toThrow(/Invalid todo/)
     await expect(call('orbit:todos:close', made.id, 'bogus')).rejects.toThrow(/Invalid close kind/)
 
-    await call('orbit:todos:update', made.id, { text: 'Follow up with Elvex on pricing' })
+    await call('orbit:todos:update', made.id, { text: 'Follow up with Northwind on pricing' })
     await call('orbit:todos:close', made.id)
     let listed = (await call('orbit:todos:list')) as Listed
-    expect(listed.todos[0]).toMatchObject({ text: 'Follow up with Elvex on pricing', state: 'done', lastEvent: { by: 'chad' } })
+    expect(listed.todos[0]).toMatchObject({ text: 'Follow up with Northwind on pricing', state: 'done', lastEvent: { by: 'chad' } })
     await call('orbit:todos:undo', listed.todos[0]!.lastEvent!.id)
     await call('orbit:todos:reopen', made.id)
     await call('orbit:todos:close', made.id, 'dismissed')
@@ -2797,8 +2870,8 @@ describe('the outside approval channel', () => {
 })
 
 describe('orbit:sessions:rename', () => {
-  const REF = 'fa241ef6-2160-48a7-a2ce-1a67b912eb4a'
-  const CODEX_REF = '019a7c3e-55d1-7f20-b8e4-3c6a91d0e2f7'
+  const REF = '00000003-0000-4000-8000-000000000001'
+  const CODEX_REF = '00000000-0000-7000-8000-000000000107'
 
   /** Registers with `push` (the default one when omitted) and records what the windows are told. */
   async function setup(push?: IpcOptions['pushRename']) {
@@ -2824,10 +2897,10 @@ describe('orbit:sessions:rename', () => {
     const { sent, call } = await setup(push)
     const told = [{ kind: 'thread', key: `outside:${id}` }, { kind: 'outside' }, { kind: 'sessions' }]
 
-    const renamed = call('orbit:sessions:rename', { type: 'outside', id }, '  Vale release notes ')
+    const renamed = call('orbit:sessions:rename', { type: 'outside', id }, '  Harbor release notes ')
     await vi.waitFor(() => expect(push).toHaveBeenCalledWith('claude', REF))
     // Before the push settles the name is stored and every view showing it has been told.
-    expect((await titleOf('claude', REF))!.title).toBe('Vale release notes')
+    expect((await titleOf('claude', REF))!.title).toBe('Harbor release notes')
     expect(sent).toEqual(told)
     settle({ orbitOnly: true, why: 'this session is not in Claude desktop' })
     expect(await renamed).toEqual({ orbitOnly: true, why: 'this session is not in Claude desktop' })
@@ -2850,10 +2923,10 @@ describe('orbit:sessions:rename', () => {
   it('the name the session already has pushes and tells nothing', async () => {
     const { renameInOrbit } = await import('../../src/main/store/sessionTitles')
     const id = await listOutside('claude', REF)
-    renameInOrbit(db, 'claude', REF, 'Vale release notes')
+    renameInOrbit(db, 'claude', REF, 'Harbor release notes')
     const push = vi.fn(async (): Promise<RenameReach> => ({ orbitOnly: false }))
     const { sent, call } = await setup(push)
-    expect(await call('orbit:sessions:rename', { type: 'outside', id }, 'Vale release notes ')).toEqual({ orbitOnly: false })
+    expect(await call('orbit:sessions:rename', { type: 'outside', id }, 'Harbor release notes ')).toEqual({ orbitOnly: false })
     expect(push).not.toHaveBeenCalled()
     expect(sent).toEqual([])
   })

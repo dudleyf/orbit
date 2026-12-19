@@ -1,73 +1,102 @@
 import SwiftUI
+
+#if os(iOS)
 import AVFoundation
 
-let canvas = Color(red: 0.075, green: 0.079, blue: 0.094)
-let accent = Color(red: 0.49, green: 0.76, blue: 1)
-let surface = Color.white.opacity(0.065)
-
 private struct OrbitMark: View {
+    @Environment(\.orbitTheme) private var theme
     var body: some View {
         Canvas { context, size in
             let unit = size.width / 44
             context.translateBy(x: size.width / 2, y: size.height / 2)
             context.scaleBy(x: unit, y: unit)
             context.rotate(by: .degrees(-18))
-            for (radius, angle, color) in [(21.0, 2.1, Color.pink), (16, 4.1, Color.purple), (11, 0.38, accent)] {
+            for (radius, angle, color) in [(21.0, 2.1, Color.pink), (16, 4.1, Color.purple), (11, 0.38, theme.accent)] {
                 let height = radius * 0.4
                 let ring = CGRect(x: -radius, y: -height, width: radius * 2, height: height * 2)
-                context.stroke(Path(ellipseIn: ring), with: .color(.white.opacity(0.52)), lineWidth: 0.9)
+                context.stroke(Path(ellipseIn: ring), with: .color(theme.primary.opacity(0.52)), lineWidth: 0.9)
                 let dot = CGRect(x: radius * cos(angle) - 2.5, y: height * sin(angle) - 2.5, width: 5, height: 5)
                 context.fill(Path(ellipseIn: dot), with: .color(color))
             }
-            context.fill(Path(ellipseIn: CGRect(x: -5, y: -5, width: 10, height: 10)), with: .color(.white))
+            context.fill(Path(ellipseIn: CGRect(x: -5, y: -5, width: 10, height: 10)), with: .color(theme.primary))
         }.aspectRatio(1, contentMode: .fit).accessibilityHidden(true)
     }
 }
 
 private struct PrimaryAction: ButtonStyle {
+    @Environment(\.orbitTheme) private var theme
     @Environment(\.isEnabled) var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).foregroundStyle(canvas)
+        configuration.label.font(.headline).foregroundStyle(theme.canvas)
             .padding(.horizontal, 18).padding(.vertical, 14)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(accent, in: RoundedRectangle(cornerRadius: 17))
+            .background(theme.accent, in: RoundedRectangle(cornerRadius: 17))
             .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.75 : 1)
     }
 }
 
 struct HomeBrowsing {
     var search = ""
-    var position: Data?
+    var showingWork = false
+    var workSection: WorkSection = .tasks
+    var position: (id: Data, anchor: UnitPoint)?
     var collapsed: Set<String> = []
     var expandedFamilies: Set<Data> = []
 }
 
+private let aiSharingNotice = "Your Mac can send messages, files and project context to OpenAI, Anthropic, Google or OpenRouter and its model providers. Delegated work can reach more than one provider. Their privacy policies apply."
+
 struct MobileRoot: View {
+    @Environment(\.orbitTheme) private var theme
     let device: Device
-    @State private var confirmingForget = false
-    @State private var confirmingDiscard = false
+    @Environment(\.scenePhase) private var phase
+    @State private var explore: ExploreRoute?
+    @Bindable private var alerts = OrbitAlerts.shared
+    @State private var showingSettings = false
     @Binding var browsing: HomeBrowsing
+    @Binding var colorTheme: String
 
     var body: some View {
+        @Bindable var device = device
         VStack(spacing: 0) {
             if !device.online {
+                HStack {
+                    Spacer()
+                    settingsButton
+                }.padding(.horizontal, 14)
                 pairing
+            } else if device.mode == .home, device.threadID == nil, browsing.showingWork {
+                MobileWorkView(device: device, section: $browsing.workSection, goHome: { browsing.showingWork = false }) {
+                    browsing.search = ""
+                    browsing.showingWork = false
+                }
             } else if device.mode == .home, device.threadID == nil, let home = device.home {
-                Board(device: device, page: home, search: $browsing.search, position: $browsing.position,
-                      connection: connection, collapsed: $browsing.collapsed, expandedFamilies: $browsing.expandedFamilies)
+                Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
+                      collapsed: $browsing.collapsed, expandedFamilies: $browsing.expandedFamilies,
+                      showHistory: { explore = $0 }, showWork: { browsing.showingWork = true }) {
+                    showingSettings = true
+                }
             } else {
                 HStack {
                     if device.mode == .home {
                         Button {
                             device.backToHome()
                         } label: {
-                            Label("Home", systemImage: "chevron.left").frame(minHeight: 44)
-                        }.disabled(device.session.busy)
+                            Label(browsing.showingWork ? "Work" : "Home", systemImage: "chevron.left").frame(minHeight: 44)
+                        }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
                     } else {
                         Text("Orbit").font(.headline)
                     }
                     Spacer()
-                    connection
+                    if let id = device.threadID, device.session.page != nil {
+                        Button {
+                            explore = ExploreRoute(session: id)
+                        } label: {
+                            Image(systemName: "list.bullet.rectangle")
+                                .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("Session details")
+                    }
+                    settingsButton
                 }.padding(.horizontal)
                 if device.session.page == nil {
                     ProgressView("Opening session…").frame(maxHeight: .infinity)
@@ -79,40 +108,38 @@ struct MobileRoot: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(canvas.ignoresSafeArea())
-        .tint(accent)
-        .confirmationDialog("Forget this Mac?", isPresented: $confirmingForget, titleVisibility: .visible) {
-            Button("Forget Mac", role: .destructive) {
+        .foregroundStyle(theme.primary)
+        .background(theme.canvas.ignoresSafeArea())
+        .tint(theme.accent)
+        .disabled(showingSettings || explore != nil || alerts.unavailable)
+        .alert("Allow sharing with AI services?", isPresented: $device.showingAIConsent) {
+            Button("Allow") { device.allowsAISharing = true }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(aiSharingNotice + "\n\nAllow, then repeat your action to send. You can change this in Settings.")
+        }
+        .alert("This session is no longer available.", isPresented: $alerts.unavailable) {
+            Button("OK", role: .cancel) {}
+        }
+        .sheet(item: $explore) { target in
+            ExploreThread(device: device, route: target)
+        }
+        .onChange(of: phase) { _, phase in if phase != .active { explore = nil } }
+        .onChange(of: device.online) { _, online in if !online { explore = nil } }
+        .sheet(isPresented: $showingSettings) {
+            MobileSettings(device: device, colorTheme: $colorTheme) {
                 device.forget()
                 browsing = HomeBrowsing()
-            }
-        } message: {
-            if device.pendingStart != nil {
-                Text("This removes the connection, drafts and pending delivery check from your iPhone. Check your Mac before starting the session again. To revoke access, use Orbit on your Mac.")
-            } else {
-                Text("This removes the connection and drafts from your iPhone. To revoke access, use Orbit on your Mac.")
-            }
-        }
-        .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard draft", role: .destructive) {
-                if let draft = device.startDraft { device.discardDraft(draft) }
             }
         }
     }
 
-    private var connection: some View {
-        Menu {
-            Text("Connected to Mac · " + device.session.route)
-            if device.mode == .home, device.threadID == nil, device.pendingStart == nil,
-               device.startDraft?.message.hasContent == true {
-                Button("Discard draft", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
-            }
-            Button("Forget Mac", systemImage: "trash", role: .destructive) { confirmingForget = true }
-        } label: {
-            Image(systemName: "ellipsis").font(.title3)
+    private var settingsButton: some View {
+        Button { showingSettings = true } label: {
+            Image(systemName: "gearshape").font(.title3)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
-        }.accessibilityLabel("More options").accessibilityValue("Mac connection, \(device.session.route)")
-            .disabled(device.session.busy)
+        }.buttonStyle(.plain).disabled(device.scanID != nil)
+            .accessibilityLabel("Settings").accessibilityIdentifier("mobile.settings")
     }
 
     private var pairing: some View {
@@ -125,8 +152,8 @@ struct MobileRoot: View {
                         Text("Confirm on your Mac").font(.title.bold())
                         Text(verbatim: device.code).font(.system(size: 42, weight: .semibold, design: .monospaced))
                             .tracking(5).minimumScaleFactor(0.65).lineLimit(1).padding(18)
-                            .background(surface, in: RoundedRectangle(cornerRadius: 18))
-                        Text("Enter these six digits in Orbit on your Mac, then choose Allow access.").foregroundStyle(.secondary)
+                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 18))
+                        Text("Enter these six digits in Orbit on your Mac, then choose Allow access.").foregroundStyle(theme.secondary)
                     } else if device.connecting {
                         ProgressView("Connecting to Mac…")
                     } else {
@@ -148,21 +175,21 @@ struct MobileRoot: View {
         } else if pending {
             Text("Finish pairing").font(.title.bold())
             Text("If Orbit on your Mac shows **iPhone paired**, try the connection again. Otherwise, scan a new code.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.secondary)
         } else if device.mode.isLive {
             Text("Connect to your Mac").font(.title.bold())
         } else {
             Text(test ? "Pair with Orbit Home" : "Pair with your Mac").font(.title.bold())
             if test {
                 Text("Your iPhone is paired with a test session. Scan a new code to switch to your Orbit cards.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
             }
             Text("On your Mac, open Orbit and go to **Settings** → **Mobile**. Choose **Pair iPhone**, then **Show QR code**.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.secondary)
         }
-        if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(.orange) }
+        if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(theme.warning) }
         if !device.startNotice.isEmpty {
-            Text(verbatim: device.startNotice).foregroundStyle(.orange)
+            Text(verbatim: device.startNotice).foregroundStyle(theme.warning)
         }
         if device.loadingFailed {
             Button("Try again") { device.loadConnection() }.buttonStyle(PrimaryAction())
@@ -186,92 +213,201 @@ struct MobileRoot: View {
             }
         }
         if test && !pending {
-            Menu("Test session") {
-                Button("Reconnect to test session") { Task { await device.reconnect() } }
-                Button("Forget test pairing", role: .destructive) { confirmingForget = true }
-            }.disabled(device.navigating).frame(minHeight: 44)
-        } else if device.credential != nil || pending {
-            Button("Forget Mac", role: .destructive) { confirmingForget = true }
+            Button("Reconnect to test session") { Task { await device.reconnect() } }
                 .disabled(device.navigating).frame(minHeight: 44)
         }
     }
 }
 
-private struct Lane {
-    let title: String
-    var stacks: [HomeStack]
-    var style: (symbol: String, tint: Color) {
-        switch title {
-        case "Needs you": ("exclamationmark.triangle", .yellow)
-        case "Working": ("circle.dotted", accent)
-        case "Recent · Idle": ("dot.circle", .mint)
-        default: ("clock", .secondary)
+private struct MobileSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.orbitTheme) private var theme
+    @Bindable private var alerts = OrbitAlerts.shared
+    @State private var confirmingForget = false
+    let device: Device
+    @Binding var colorTheme: String
+    let forget: () -> Void
+
+    private var hasPairing: Bool { device.credential != nil || device.pendingPairing != nil }
+    private var canForget: Bool { hasPairing && !(device.online ? device.session.busy : device.navigating) }
+
+    private var connectionStatus: String {
+        if device.online { return device.mode == .pilot ? "Connected to test session" : "Connected to Mac" }
+        if device.connecting { return "Connecting" }
+        if device.loadingFailed { return "Can’t open saved connection" }
+        if device.pendingPairing != nil { return "Pairing incomplete" }
+        return hasPairing ? "Disconnected" : "Not paired"
+    }
+
+    var body: some View {
+        @Bindable var device = device
+        NavigationStack {
+            Form {
+                Section("Appearance") {
+                    Picker("Color theme", selection: $colorTheme) {
+                        Text("Follow Mac").tag("")
+                        ForEach(MobileTheme.builtIns) { choice in
+                            Text(verbatim: choice.label ?? choice.id).tag(choice.id)
+                        }
+                    }.pickerStyle(.navigationLink).accessibilityIdentifier("settings.colorTheme")
+                }.listRowBackground(theme.surface)
+                if device.online && device.mode == .home {
+                    Section {
+                        Button("Notifications & Live Activity", systemImage: "bell") { alerts.showing = true }
+                            .accessibilityIdentifier("settings.updates")
+                    }.listRowBackground(theme.surface)
+                }
+                Section {
+                    Toggle("Allow sharing with AI services", isOn: $device.allowsAISharing)
+                        .accessibilityIdentifier("settings.aiSharing")
+                    Link("Privacy policy", destination: URL(string: "https://jinkxed.github.io/orbit/#iphone-privacy")!)
+                        .accessibilityIdentifier("settings.privacy")
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text(aiSharingNotice + " Turning this off affects future sends from this iPhone.")
+                }.listRowBackground(theme.surface)
+                Section("Connection") {
+                    LabeledContent("Status", value: connectionStatus)
+                        .foregroundStyle(theme.primary)
+                        .accessibilityIdentifier("settings.connectionStatus")
+                    if device.online && !device.session.route.isEmpty {
+                        LabeledContent("Route", value: device.session.route).foregroundStyle(theme.primary)
+                    }
+                    if hasPairing {
+                        Button("Forget Mac", role: .destructive) { confirmingForget = true }
+                            .disabled(!canForget).accessibilityIdentifier("settings.forgetMac")
+                    }
+                }.listRowBackground(theme.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(theme.canvas)
+            .sheet(isPresented: $alerts.showing) {
+                AlertSettings(device: device, alerts: alerts)
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("settings.done")
+                }
+            }
+            .confirmationDialog("Forget this Mac?", isPresented: $confirmingForget, titleVisibility: .visible) {
+                Button("Forget Mac", role: .destructive) {
+                    guard canForget else { return }
+                    forget()
+                    dismiss()
+                }.accessibilityIdentifier("settings.confirmForgetMac")
+            } message: {
+                if device.pendingStart != nil {
+                    Text("This removes the connection, drafts and pending delivery check from your iPhone. Check your Mac before starting the session again. To revoke access, use Orbit on your Mac.")
+                } else {
+                    Text("This removes the connection and drafts from your iPhone. To revoke access, use Orbit on your Mac.")
+                }
+            }
         }
+        .tint(theme.accent)
+        .preferredColorScheme(theme.scheme)
     }
 }
 
-private struct Board<Connection: View>: View {
+private struct Lane {
+    let title: String
+    let stacks: [HomeStack]
+}
+
+private struct Board: View {
+    @Environment(\.dynamicTypeSize) private var type
     let device: Device
     let page: HomePage
+    let theme: MobileTheme
     @Binding var search: String
-    @Binding var position: Data?
-    let connection: Connection
+    @Binding var position: (id: Data, anchor: UnitPoint)?
     @Binding var collapsed: Set<String>
     @Binding var expandedFamilies: Set<Data>
+    let showHistory: (ExploreRoute) -> Void
+    let showWork: () -> Void
+    let showSettings: () -> Void
     @FocusState private var searching: Bool
+    @FocusState private var editingStart: Bool
     @State private var searchOpen = false
+    @State private var nearbyOffset: Int?
 
-    private var paged: Bool { page.more || device.homeOffsets.count > 1 }
-
+    private var showingSearch: Bool { searchOpen || !search.isEmpty }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canLoadMore: Bool {
+        !device.session.busy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
+    }
 
     private var lanes: [Lane] {
         let stacks = page.stacks(query: query, draftStatus: device.draftStatus(for:))
-        var lanes: [Lane] = []
-        for stack in stacks {
-            if lanes.last?.title != stack.section { lanes.append(Lane(title: stack.section, stacks: [])) }
-            lanes[lanes.count - 1].stacks.append(stack)
+        var groups = Dictionary(grouping: stacks, by: \.section)
+        return stacks.compactMap { stack in
+            groups.removeValue(forKey: stack.section).map { Lane(title: stack.section, stacks: $0) }
         }
-        return lanes
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            cards
+            if showingSearch { searchField }
+            if !device.homeNotice.isEmpty {
+                Text(verbatim: device.homeNotice).foregroundStyle(theme.warning)
+                    .padding(.horizontal, 18).padding(.vertical, 6)
+                    .accessibilityIdentifier("home.notice")
+            }
+            ScrollViewReader { proxy in
+                if query.isEmpty {
+                    cards.onAppear {
+                        if let position { proxy.scrollTo(position.id, anchor: position.anchor) }
+                    }
+                } else {
+                    ExploreSearch(device: device, query: query, open: openSearchResult) { cards }
+                        .id(Data(query.utf8))
+                }
+            }.id(page.pinnedOnly)
             if !searching, let draft = device.startDraft {
-                StartComposer(device: device, draft: draft)
+                StartComposer(device: device, draft: draft, editing: $editingStart)
                     .id(ObjectIdentifier(draft))
                     .layoutPriority(1)
             }
+            if !searching && !editingStart { navigationRow }
         }
     }
 
     private var cards: some View {
-        ScrollView {
-            VStack(spacing: 9) {
-                if !device.homeNotice.isEmpty { Text(verbatim: device.homeNotice).foregroundStyle(.orange) }
+        let offset = page.nextOffset
+        let canCollapse = query.isEmpty && !page.pinnedOnly
+        let autoLoad = canLoadMore && !device.homeLoadFailed && (!query.isEmpty || nearbyOffset == offset)
+            ? offset : nil
+        return ScrollView {
+            LazyVStack(spacing: 9) {
                 let groups = lanes
-                if groups.isEmpty {
+                if groups.isEmpty && offset == nil {
                     ContentUnavailableView {
-                        Label(query.isEmpty ? "No open sessions" : "No matches", systemImage: query.isEmpty ? "rectangle.stack" : "magnifyingglass")
+                        Label(page.pinnedOnly ? "No pinned sessions" : query.isEmpty ? "No open sessions" : "No matches",
+                              systemImage: page.pinnedOnly ? "pin" : query.isEmpty ? "rectangle.stack" : "magnifyingglass")
                     } description: {
-                        Text(query.isEmpty ? "Start a session here or open a single-folder Auto session on your Mac." :
-                                paged ? "Try another page or change your search." : "Try another name or project.")
+                        if page.pinnedOnly {
+                            Text("Pin a session on your Mac, or enable interactive controls to pin from Home.")
+                        } else {
+                            Text(query.isEmpty ? "Start a session here or open a single-folder Auto session on your Mac." :
+                                 "Try another name or project.")
+                        }
                     }
                 }
                 ForEach(groups, id: \.title) { lane in
-                    let hidden = query.isEmpty && collapsed.contains(lane.title)
+                    let hidden = canCollapse && collapsed.contains(lane.title)
+                    let style = homeLaneStyle(lane.title, theme: theme)
                     let header = HStack(spacing: 8) {
-                        Image(systemName: lane.style.symbol).foregroundStyle(lane.style.tint)
-                        Text(verbatim: lane.title).font(.headline)
-                        Text(String(lane.stacks.count)).foregroundStyle(.secondary).monospacedDigit()
+                        Image(systemName: style.symbol).foregroundStyle(style.tint)
+                        Text(verbatim: lane.title).font(.headline).foregroundStyle(theme.primary)
+                        Text(String(lane.stacks.count)).foregroundStyle(theme.secondary).monospacedDigit()
                         Spacer()
-                        if query.isEmpty {
-                            Image(systemName: hidden ? "chevron.right" : "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+                        if canCollapse {
+                            Image(systemName: hidden ? "chevron.right" : "chevron.down").font(.caption.bold()).foregroundStyle(theme.secondary)
                         }
                     }.frame(minHeight: 44).contentShape(Rectangle()).accessibilityAddTraits(.isHeader)
-                    if query.isEmpty {
+                    if canCollapse {
                         Button {
                             if hidden { collapsed.remove(lane.title) } else { collapsed.insert(lane.title) }
                         } label: { header }
@@ -281,231 +417,179 @@ private struct Board<Connection: View>: View {
                     }
                     if !hidden {
                         ForEach(lane.stacks) { stack in
-                            familyCard(stack, lane: lane).id(stack.id)
+                            familyCard(stack).id(stack.id)
+                                // Starting a new session or locking the phone also removes the board.
+                                .onGeometryChange(for: UnitPoint?.self, of: Self.homeAnchor) { anchor in
+                                    if let anchor { position = (stack.id, anchor) }
+                                }
                         }
                     }
                 }
-                if paged {
-                    HStack {
-                        Button("Previous", systemImage: "chevron.left") { changePage(false) }
-                            .disabled(device.homeOffsets.count == 1)
-                        Spacer()
-                        Text("Page \(device.homeOffsets.count)").font(.subheadline).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Next", systemImage: "chevron.right") { changePage(true) }
-                            .disabled(!page.more)
-                    }.frame(minHeight: 44).disabled(device.session.busy || device.pendingStart != nil)
-                }
-            }.scrollTargetLayout().padding(.horizontal, 18).padding(.bottom, 14)
+                if let offset { loadMoreFooter(at: offset).id(offset) }
+            }.padding(.horizontal, 18).padding(.bottom, 14)
         }
-        .scrollPosition(id: $position)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await device.update() }
+        .task(id: autoLoad) {
+            if let autoLoad { await device.loadMoreHome(at: autoLoad) }
+        }
         .clipped()
     }
 
-    private func familyCard(_ stack: HomeStack, lane: Lane) -> some View {
-        let expanded = stack.primary == nil || !query.isEmpty || expandedFamilies.contains(stack.id)
-        return VStack(spacing: 0) {
-            if let primary = stack.primary {
-                openSession(primary) {
-                    if primary.sideSession == true {
-                        ChildRow(card: primary, status: device.draftStatus(for: primary),
-                                 parentFolder: nil, showSideSessionLabel: true)
-                    } else {
-                        CardRow(card: primary, status: device.draftStatus(for: primary), lane: lane)
-                    }
-                }
-                if !stack.children.isEmpty && query.isEmpty {
-                    Divider().padding(.horizontal, 14)
-                    familyToggle(stack, expanded: expanded)
-                }
-            } else {
-                offPageHeader(stack)
-            }
-            if expanded {
-                ForEach(stack.children) { child in
-                    Divider().padding(.leading, 22).padding(.trailing, 14)
-                    openSession(child) {
-                        ChildRow(card: child, status: device.draftStatus(for: child),
-                                 parentFolder: stack.primary?.folder, showSideSessionLabel: false)
-                    }
-                }
+    // A family can span several screens. Remember the visible part in roughly
+    // one-row steps so scrolling does not update the binding on every pixel.
+    nonisolated private static func homeAnchor(_ geometry: GeometryProxy) -> UnitPoint? {
+        let scroll = NamedCoordinateSpace.scrollView(axis: .vertical)
+        guard let viewport = geometry.bounds(of: scroll) else { return nil }
+        let frame = geometry.frame(in: scroll)
+        guard frame.minY <= viewport.height / 2, frame.maxY > viewport.height / 2 else { return nil }
+        let overflow = frame.height - viewport.height
+        guard overflow > 0 else { return .center }
+        let offset = (-frame.minY / 60).rounded() * 60
+        return UnitPoint(x: 0.5, y: min(1, max(0, offset / overflow)))
+    }
+
+    private func loadMoreFooter(at offset: Int) -> some View {
+        VStack(spacing: 4) {
+            Color.clear.frame(height: 1).accessibilityHidden(true)
+            if device.homeLoadFailed {
+                Button("Retry loading sessions", systemImage: "arrow.clockwise") {
+                    Task { await device.loadMoreHome(at: offset, retry: true) }
+                }.frame(minHeight: 44).disabled(!canLoadMore || device.loadingMoreHome)
+                    .accessibilityIdentifier("home.retryLoading")
+            } else if canLoadMore && !query.isEmpty {
+                ProgressView("Searching sessions…").accessibilityIdentifier("home.loadingMore")
+            } else if device.loadingMoreHome {
+                ProgressView("Loading sessions…").accessibilityIdentifier("home.loadingMore")
             }
         }
-        .background(Color.white.opacity(0.032))
-        .clipShape(RoundedRectangle(cornerRadius: 15))
-        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.white.opacity(0.1)).allowsHitTesting(false))
+        .onGeometryChange(for: Bool.self) { geometry in
+            let scroll = NamedCoordinateSpace.scrollView(axis: .vertical)
+            guard let viewport = geometry.bounds(of: scroll) else { return false }
+            return geometry.frame(in: scroll).minY <= viewport.height + 140
+        } action: { nearBottom in
+            if nearBottom { nearbyOffset = offset }
+            else if nearbyOffset == offset { nearbyOffset = nil }
+        }
+        .onDisappear { if nearbyOffset == offset { nearbyOffset = nil } }
     }
 
-    private func offPageHeader(_ stack: HomeStack) -> some View {
-        let child = stack.children.first
-        let title = child?.parentTitle ?? ""
-        return Label {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(stack.children.count == 1 ? "Side session" : "Side sessions").fontWeight(.semibold)
-                if !title.isEmpty { Text(verbatim: title) }
-                // Older phones use the first 80 UTF-16 units of the parent title as the group.
-                if let group = child?.group, !group.isEmpty, group != title,
-                   !(group.utf16.count >= 79 && title.utf16.starts(with: group.utf16)) {
-                    Text(verbatim: group)
-                }
-            }
-        } icon: { Image(systemName: "square.stack") }
-        .font(.caption).foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 3)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private func familyToggle(_ stack: HomeStack, expanded: Bool) -> some View {
-        Button {
+    private func familyCard(_ stack: HomeStack) -> some View {
+        let searching = !query.isEmpty
+        let expanded = stack.primary == nil || searching || page.pinnedOnly || expandedFamilies.contains(stack.id)
+        return HomeFamilyCard(stack: stack, theme: theme, expanded: expanded, showToggle: !searching && !page.pinnedOnly,
+                              openDisabled: device.session.busy || device.pendingStart != nil,
+                              draftStatus: device.draftStatus(for:), open: { card in
+            if position?.id != stack.id { position = (stack.id, .center) }
+            Task { await device.openThread(card.session) }
+        }, toggle: {
             if expanded { expandedFamilies.remove(stack.id) } else { expandedFamilies.insert(stack.id) }
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: "square.stack").accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(stack.children.count == 1 ? "1 side session" : "\(stack.children.count) side sessions")
-                    if let needsYou = stack.needsYouSummary { Text(verbatim: needsYou).font(.caption).foregroundStyle(.yellow) }
-                    let working = stack.children.count { $0.section == "Working" }
-                    if working > 0 { Text("\(working) working").font(.caption).foregroundStyle(accent) }
-                    if !expanded {
-                        let statuses = stack.childDraftStatuses(device.draftStatus(for:))
-                        if !statuses.isEmpty {
-                            Text(verbatim: statuses.map(\.rawValue).joined(separator: " · "))
-                                .font(.caption).foregroundStyle(accent)
-                        }
-                    }
-                }
-                Spacer()
-                Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-            }.font(.subheadline).padding(.horizontal, 14).padding(.vertical, 6)
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }, setPin: { card in
+            Task { await device.setPin(card) }
+        })
     }
 
-    private func openSession<Label: View>(_ card: HomeCard, @ViewBuilder label: () -> Label) -> some View {
-        Button {
-            Task {
-                await device.poll?.value
-                await device.openThread(card.session)
-            }
-        } label: {
-            label().contentShape(Rectangle()).accessibilityElement(children: .combine)
-        }.buttonStyle(.plain).disabled(device.session.busy || device.pendingStart != nil)
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 2) {
-            if searchOpen || !search.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(paged ? "Search this page" : "Search sessions", text: $search)
-                        .focused($searching).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        .submitLabel(.search).onSubmit { searching = false }
-                        .onAppear { if searchOpen { searching = true } }
-                    Button {
-                        searching = false
-                        search = ""
-                        searchOpen = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }.accessibilityLabel("Close search")
-                }.padding(.leading, 12).frame(minHeight: 44)
-                    .background(surface, in: RoundedRectangle(cornerRadius: 14))
-            } else {
-                Spacer()
-                Button { searchOpen = true } label: {
-                    Image(systemName: "magnifyingglass").font(.title3)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel("Search sessions")
-            }
-            connection
-        }.buttonStyle(.plain).padding(.horizontal, 14)
-    }
-
-    private func changePage(_ next: Bool) {
+    private func openSearchResult(_ id: String, anchor: String?, current: @escaping () -> Bool) {
+        let submitted = Data(query.utf8)
         Task {
-            await device.poll?.value
-            await device.changeHomePage(next: next)
-            position = nil
-            collapsed.removeAll()
-        }
-    }
-}
-
-private struct CardRow: View {
-    let card: HomeCard
-    let status: HomeDraftStatus?
-    let lane: Lane
-    @Environment(\.dynamicTypeSize) private var type
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                Text(verbatim: card.title).font(.body.weight(.semibold))
-                    .lineLimit(type.isAccessibilitySize ? nil : 3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if card.pinned { Image(systemName: "pin.fill").font(.caption).accessibilityLabel("Pinned") }
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
-            }.padding(.horizontal, 14).padding(.vertical, 11)
-                .background(lane.style.tint.opacity(0.14))
-            VStack(alignment: .leading, spacing: 5) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { metadata }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 5) { metadata }
-                }
-                if card.section != lane.title { Text(verbatim: card.section).foregroundStyle(.secondary) }
-                if let group = card.group, !group.isEmpty {
-                    Label(group, systemImage: "square.stack").foregroundStyle(.secondary)
-                }
-            }.font(.subheadline).padding(.horizontal, 14).padding(.vertical, 9)
+            let valid = { !Task.isCancelled && Data(query.utf8) == submitted && current() }
+            guard valid() else { return }
+            await device.openThread(id, fromSearch: true, current: valid)
+            if valid(), let anchor, device.threadID.map({ Data($0.utf8) }) == Data(id.utf8), device.session.page != nil {
+                showHistory(ExploreRoute(session: id, anchor: anchor))
+            }
         }
     }
 
-    @ViewBuilder private var metadata: some View {
-        if let status { Text(verbatim: status.rawValue).foregroundStyle(accent) }
-        if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(.orange) }
-        if !card.folder.isEmpty { Label(card.folder, systemImage: "folder").foregroundStyle(.secondary) }
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary).accessibilityHidden(true)
+            TextField("Search sessions, projects, messages", text: $search)
+                .foregroundStyle(theme.primary)
+                .focused($searching).autocorrectionDisabled().textInputAutocapitalization(.never)
+                .submitLabel(.search).onSubmit { searching = false }
+                .onAppear { if searchOpen { searching = true } }
+                .accessibilityIdentifier("home.searchField")
+            Button(action: closeSearch) {
+                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }.accessibilityLabel("Close search").accessibilityIdentifier("home.closeSearch")
+        }.padding(.leading, 12).frame(minHeight: 44)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+            .buttonStyle(.plain).padding(.horizontal, 14)
     }
-}
 
-private struct ChildRow: View {
-    let card: HomeCard
-    let status: HomeDraftStatus?
-    let parentFolder: String?
-    let showSideSessionLabel: Bool
-    @Environment(\.dynamicTypeSize) private var type
+    private func closeSearch() {
+        searching = false
+        search = ""
+        searchOpen = false
+    }
 
-    var body: some View {
-        HStack(spacing: 9) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: card.title).font(.subheadline.weight(.medium))
-                    .lineLimit(type.isAccessibilitySize ? nil : 2)
-                let labels = [showSideSessionLabel ? "Side session" : "", card.section, card.detail, status?.rawValue ?? ""]
-                    .filter { !$0.isEmpty }
-                Text(verbatim: labels.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(card.section == "Needs you" ? .yellow : card.section == "Working" ? accent : .secondary)
-                if let folder = card.folderLabel(relativeTo: parentFolder) {
-                    Label(folder, systemImage: "folder").font(.caption).foregroundStyle(.secondary)
+    private var navigationRow: some View {
+        HStack(spacing: 4) {
+            navigationButton("Home", symbol: !showingSearch && !page.pinnedOnly ? "house.fill" : "house",
+                             id: "home.nav.home", selected: !showingSearch && !page.pinnedOnly) {
+                closeSearch()
+                selectPins(false)
+            }
+            if page.pinFilter != nil {
+                navigationButton("Pinned", symbol: page.pinnedOnly ? "pin.fill" : "pin", id: "home.nav.pinned",
+                                 selected: page.pinnedOnly) {
+                    closeSearch()
+                    selectPins(true)
+                }.disabled(device.session.busy)
+            }
+            navigationButton("Search", symbol: "magnifyingglass", id: "home.nav.search", selected: showingSearch) {
+                Task {
+                    if page.pinnedOnly {
+                        guard await device.showPinned(false) else { return }
+                        position = nil
+                    }
+                    if showingSearch { searching = true } else { searchOpen = true }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if card.pinned { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
-            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
-        }.font(.caption).padding(.leading, 22).padding(.trailing, 14).padding(.vertical, 6).frame(minHeight: 44)
+            }
+            navigationButton("Work", symbol: "tray", id: "home.nav.work", action: showWork)
+                .disabled(device.session.busy)
+            navigationButton("Settings", symbol: "gearshape", id: "mobile.settings", action: showSettings)
+        }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 330)
+            .padding(.horizontal, 14).padding(.bottom, 4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func selectPins(_ pinnedOnly: Bool) {
+        guard page.pinnedOnly != pinnedOnly else { return }
+        Task {
+            if await device.showPinned(pinnedOnly) { position = nil }
+        }
+    }
+
+    private func navigationButton(_ title: String, symbol: String, id: String, selected: Bool = false,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: symbol).font(.body.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 4)
+                    .background(selected ? theme.surface : .clear, in: Capsule())
+                    .overlay { if selected { Capsule().strokeBorder(theme.border) } }
+                    .accessibilityHidden(true)
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+            }.foregroundStyle(selected ? theme.primary : theme.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 private struct StartComposer: View {
+    @Environment(\.orbitTheme) private var theme
     let device: Device
     let draft: StartDraft
-    @FocusState private var editing: Bool
+    @FocusState.Binding var editing: Bool
     @State private var contentHeight: CGFloat?
     @State private var reviewingTarget = false
     @State private var projectsOpen = false
     @State private var projectSearch = ""
+    @State private var confirmingDiscard = false
 
     private var needsTarget: Bool {
         draft.message.hasContent || draft.message.loading || !draft.hasApprovedSelection ||
@@ -521,12 +605,17 @@ private struct StartComposer: View {
         .defaultScrollAnchor(.bottom)
         .scrollBounceBehavior(.basedOnSize, axes: .vertical)
         .frame(maxHeight: contentHeight)
-        .background { canvas.ignoresSafeArea(.container, edges: .bottom) }
+        .background { theme.canvas.ignoresSafeArea(.container, edges: .bottom) }
         .onChange(of: editing) { _, focused in
             // Native menus and sheets can take focus during target review.
             if focused { reviewingTarget = true }
         }
+        .disabled(projectsOpen || confirmingDiscard)
         .sheet(isPresented: $projectsOpen) { projectPicker }
+        .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard draft", role: .destructive) { device.discardDraft(draft) }
+                .accessibilityIdentifier("home.confirmDiscardDraft")
+        }
     }
 
     private var composer: some View {
@@ -537,7 +626,7 @@ private struct StartComposer: View {
                 targetDetails
             }
             if !device.startNotice.isEmpty {
-                Text(verbatim: device.startNotice).font(.footnote).foregroundStyle(.orange)
+                Text(verbatim: device.startNotice).font(.footnote).foregroundStyle(theme.warning)
             }
             if device.pendingStart != nil {
                 recovery
@@ -545,7 +634,7 @@ private struct StartComposer: View {
                 Text(draft.choices.projects.isEmpty || draft.choices.models.isEmpty
                      ? "No projects or models available. Check Orbit on your Mac."
                      : "Review the project, model and effort before starting.")
-                    .font(.footnote).foregroundStyle(.orange)
+                    .font(.footnote).foregroundStyle(theme.warning)
             }
             MessageComposer(draft: draft.message, prompt: "Start a session", sendLabel: "Start session",
                             editing: $editing, locked: locked, supportsAttachments: draft.choices.attachments,
@@ -575,6 +664,13 @@ private struct StartComposer: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .disabled(device.session.busy && pending == nil)
                 }
+                if pending == nil && draft.message.hasContent {
+                    Button(role: .destructive) { confirmingDiscard = true } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(theme.secondary)
+                        .accessibilityLabel("Discard draft").accessibilityIdentifier("home.discardDraft")
+                        .disabled(device.session.busy)
+                }
                 if editing || (reviewingTarget && !needsTarget) {
                     Button {
                         editing = false
@@ -590,13 +686,13 @@ private struct StartComposer: View {
                 Text(verbatim: pending?.permissions ?? draft.choices.permissions)
             } icon: {
                 Image(systemName: "shield.lefthalf.filled")
-            }.font(.caption).foregroundStyle(.secondary)
+            }.font(.caption).foregroundStyle(theme.secondary)
         }
     }
 
     private func targetLabel(_ name: String, symbol: String, value: String) -> some View {
         Label(value, systemImage: symbol)
-            .font(.subheadline).foregroundStyle(.secondary)
+            .font(.subheadline).foregroundStyle(theme.secondary)
             .accessibilityLabel(name).accessibilityValue(value)
     }
 
@@ -666,15 +762,26 @@ private struct StartComposer: View {
                     HStack {
                         Text(verbatim: project.label).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if project.id == draft.project { Image(systemName: "checkmark").foregroundStyle(accent) }
+                            .foregroundStyle(theme.primary)
+                        if project.id == draft.project { Image(systemName: "checkmark").foregroundStyle(theme.accent) }
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(project.id == draft.project ? .isSelected : [])
+                    .listRowBackground(theme.surface)
             }
-            .overlay { if results.isEmpty { ContentUnavailableView.search(text: projectSearch) } }
+            .scrollContentBackground(.hidden)
+            .background(theme.canvas)
+            .overlay {
+                if results.isEmpty {
+                    ContentUnavailableView.search(text: projectSearch).foregroundStyle(theme.primary)
+                }
+            }
             .searchable(text: $projectSearch, prompt: "Search projects")
             .navigationTitle("Project").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { projectsOpen = false } }
-        }.presentationDetents([.medium, .large])
+        }
+        .tint(theme.accent)
+        .preferredColorScheme(theme.scheme)
+        .presentationDetents([.medium, .large])
     }
 
     private func effortName(_ value: String) -> String { value.isEmpty ? "Default" : value.capitalized }
@@ -686,7 +793,7 @@ private struct StartComposer: View {
                 .lineLimit(1)
             Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
         }
-        .font(.subheadline).foregroundStyle(accent)
+        .font(.subheadline).foregroundStyle(theme.accent)
         .frame(minHeight: 44).contentShape(Rectangle())
         .accessibilityLabel(name).accessibilityValue(value ?? "Choose")
     }
@@ -705,7 +812,7 @@ private struct StartComposer: View {
                         Task { await device.startSession(draft, revision: revision, retryID: id) }
                     }
                 } else {
-                    Text("Edit the draft to review the Mac’s current options.").font(.footnote).foregroundStyle(.orange)
+                    Text("Edit the draft to review the Mac’s current options.").font(.footnote).foregroundStyle(theme.warning)
                 }
                 recoveryButton("Edit draft") { device.resumeStartEditing() }
             }
@@ -716,6 +823,237 @@ private struct StartComposer: View {
         Button(action: action) {
             Text(title).font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(accent)
+        }.buttonStyle(.plain).foregroundStyle(theme.accent)
+    }
+}
+
+#endif
+
+private func homeLaneStyle(_ section: String, theme: MobileTheme) -> (symbol: String, tint: Color) {
+    switch section {
+    case "Needs you": ("exclamationmark.triangle", theme.needsYou)
+    case "Working": ("circle.dotted", theme.working)
+    case "Recent · Idle": ("dot.circle", theme.recent)
+    default: ("clock", theme.ready)
+    }
+}
+
+struct HomeFamilyCard: View {
+    let stack: HomeStack
+    let theme: MobileTheme
+    let expanded: Bool
+    let showToggle: Bool
+    let openDisabled: Bool
+    let draftStatus: (HomeCard) -> HomeDraftStatus?
+    let open: (HomeCard) -> Void
+    let toggle: () -> Void
+    var setPin: ((HomeCard) -> Void)? = nil
+    @Environment(\.displayScale) private var displayScale
+
+    private struct Appearance: Hashable {
+        let family: Data
+        let theme: MobileTheme
+        let section: String
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let primary = stack.primary {
+                if primary.sideSession == true {
+                    sideSession(primary, parentFolder: nil, showSideSessionLabel: true)
+                } else {
+                    CardRow(theme: theme, card: primary, status: draftStatus(primary), section: stack.section,
+                            openDisabled: openDisabled, open: { open(primary) }) {
+                        pinControl(primary)
+                    }
+                }
+                if !stack.children.isEmpty && showToggle {
+                    separator.padding(.horizontal, 14)
+                    familyToggle
+                }
+            } else {
+                missingParentHeader
+            }
+            if expanded {
+                ForEach(stack.children) { child in
+                    separator.padding(.leading, 22).padding(.trailing, 14)
+                    sideSession(child, parentFolder: stack.primary?.folder, showSideSessionLabel: false)
+                }
+            }
+        }
+        .background(theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(theme.border).allowsHitTesting(false))
+        // Refresh the rendered family together when its palette or lane changes.
+        // The board's outer stack ID still anchors scrolling and expansion.
+        .id(Appearance(family: stack.id, theme: theme, section: stack.section))
+    }
+
+    private var separator: some View {
+        Rectangle().fill(theme.border).frame(height: 1 / displayScale)
+    }
+
+    private var missingParentHeader: some View {
+        let child = stack.children.first
+        let title = child?.parentTitle ?? ""
+        return Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(stack.children.count == 1 ? "Side session" : "Side sessions").fontWeight(.semibold)
+                if !title.isEmpty { Text(verbatim: title) }
+                // Older phones use the first 80 UTF-16 units of the parent title as the group.
+                if let group = child?.group, !group.isEmpty, group != title,
+                   !(group.utf16.count >= 79 && title.utf16.starts(with: group.utf16)) {
+                    Text(verbatim: group)
+                }
+            }
+        } icon: { Image(systemName: "square.stack") }
+        .font(.caption).foregroundStyle(theme.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 3)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var familyToggle: some View {
+        Button(action: toggle) {
+            HStack(spacing: 9) {
+                Image(systemName: "square.stack").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(stack.children.count == 1 ? "1 side session" : "\(stack.children.count) side sessions")
+                    if let needsYou = stack.needsYouSummary { Text(verbatim: needsYou).font(.caption).foregroundStyle(theme.needsYou) }
+                    let working = stack.children.count { $0.section == "Working" }
+                    if working > 0 { Text("\(working) working").font(.caption).foregroundStyle(theme.accent) }
+                    if !expanded {
+                        let statuses = stack.childDraftStatuses(draftStatus)
+                        if !statuses.isEmpty {
+                            Text(verbatim: statuses.map(\.rawValue).joined(separator: " · "))
+                                .font(.caption).foregroundStyle(theme.accent)
+                        }
+                    }
+                }
+                Spacer()
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .foregroundStyle(theme.secondary).accessibilityHidden(true)
+            }.foregroundStyle(theme.primary).font(.subheadline).padding(.horizontal, 14).padding(.vertical, 6)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }
+
+    private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                open(card)
+            } label: {
+                ChildRow(theme: theme, card: card, status: draftStatus(card), parentFolder: parentFolder,
+                         showSideSessionLabel: showSideSessionLabel)
+                    .contentShape(Rectangle()).accessibilityElement(children: .combine)
+            }.buttonStyle(.plain).disabled(openDisabled)
+            pinControl(card)
+        }
+    }
+
+    @ViewBuilder private func pinControl(_ card: HomeCard) -> some View {
+        if let pin = card.pin, let setPin {
+            let action = pin.pinned ? "Unpin" : "Pin"
+            let symbol = pin.pinned ? "pin.fill" : "pin"
+            let title = pin.group.map { "\(action) group \($0)" } ?? "\(action) \(card.title)"
+            Button {
+                setPin(card)
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: symbol)
+                    if pin.group != nil {
+                        Text(pin.pinned ? "Unpin group" : "Pin group").font(.caption2)
+                    }
+                }.padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .foregroundStyle(pin.pinned ? theme.accent : theme.secondary)
+                .disabled(openDisabled)
+                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityIdentifier(pin.pinned ? "home.unpin" : "home.pin")
+        }
+    }
+}
+
+private struct CardRow<PinControl: View>: View {
+    let theme: MobileTheme
+    let card: HomeCard
+    let status: HomeDraftStatus?
+    let section: String
+    let openDisabled: Bool
+    let open: () -> Void
+    @ViewBuilder var pinControl: () -> PinControl
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Button(action: open) {
+                    HStack(spacing: 9) {
+                        Text(verbatim: card.title).font(.body.weight(.semibold))
+                            .lineLimit(type.isAccessibilitySize ? nil : 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if card.pinned && card.pin == nil {
+                            Image(systemName: "pin.fill").font(.caption).accessibilityLabel("Pinned")
+                        }
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                            .foregroundStyle(theme.secondary).accessibilityHidden(true)
+                    }.padding(.horizontal, 14).padding(.vertical, 9)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(openDisabled)
+                pinControl()
+            }.background(theme.tinted(homeLaneStyle(section, theme: theme).tint))
+            VStack(alignment: .leading, spacing: 5) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { metadata }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 5) { metadata }
+                }
+                if card.section != section { Text(verbatim: card.section).foregroundStyle(theme.secondary) }
+                if let group = card.group, !group.isEmpty {
+                    Label(group, systemImage: "square.stack").foregroundStyle(theme.secondary)
+                }
+            }.font(.subheadline).padding(.horizontal, 14).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                .onTapGesture { if !openDisabled { open() } }
+        }.foregroundStyle(theme.primary)
+    }
+
+    @ViewBuilder private var metadata: some View {
+        if let status { Text(verbatim: status.rawValue).foregroundStyle(theme.accent) }
+        if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(theme.warning) }
+        if !card.folder.isEmpty { Label(card.folder, systemImage: "folder").foregroundStyle(theme.secondary) }
+    }
+}
+
+private struct ChildRow: View {
+    let theme: MobileTheme
+    let card: HomeCard
+    let status: HomeDraftStatus?
+    let parentFolder: String?
+    let showSideSessionLabel: Bool
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: card.title).font(.subheadline.weight(.medium))
+                    .lineLimit(type.isAccessibilitySize ? nil : 2)
+                let labels = [showSideSessionLabel ? "Side session" : "", card.section, card.detail, status?.rawValue ?? ""]
+                    .filter { !$0.isEmpty }
+                Text(verbatim: labels.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(card.section == "Needs you" ? theme.needsYou : card.section == "Working" ? theme.working : theme.secondary)
+                if let folder = card.folderLabel(relativeTo: parentFolder) {
+                    Label(folder, systemImage: "folder").font(.caption).foregroundStyle(theme.secondary)
+                }
+                if let group = card.pin?.group {
+                    Label(group, systemImage: "square.stack").font(.caption).foregroundStyle(theme.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if card.pinned && card.pin == nil {
+                Image(systemName: "pin.fill").accessibilityLabel("Pinned")
+            }
+            Image(systemName: "chevron.right").foregroundStyle(theme.secondary).accessibilityHidden(true)
+        }.foregroundStyle(theme.primary).font(.caption).padding(.leading, 22).padding(.trailing, 14).padding(.vertical, 6).frame(minHeight: 44)
     }
 }

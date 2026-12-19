@@ -1,5 +1,5 @@
 /**
- * Live probes for slash commands and skills on every provider (TOOL-29). Each runs the real CLI on raw processes, in
+ * Live probes for slash commands and skills on every provider. Each runs the real CLI on raw processes, in
  * fresh temp folders, with test skills built here (`probe-alpha` answers ALPHA-7731 plus its arguments, `probe-beta`
  * answers BETA-4402). They de-risk the design before anything depends on it; the facts they establish are recorded
  * below, read by the build's later tasks.
@@ -613,11 +613,11 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('skills and commands through 
       expect(seen.unexpected).toEqual([])
     })
 
-    // TOOL-43: a turn/start past its deadline may still land under the roots it was sent with. Meanwhile a session in
+    // A turn/start past its deadline may still land under the roots it was sent with. Meanwhile a session in
     // the same folder sends and lists at once, without setting the roots again; another folder's list fails at once (the
     // catalog lists from disk), and its turn waits for the landing. The late turn is made by holding the app-server's
     // answer to the first turn/start, and every line about its thread, until those checks are done.
-    it('during a landing, the same folder sends and lists at once; another folder waits (TOOL-43)', { timeout: 420_000 }, async () => {
+    it('during a landing, the same folder sends and lists at once; another folder waits', { timeout: 420_000 }, async () => {
       freshHome()
       const a = temp('orbit-live-landing-a-')
       const b = temp('orbit-live-landing-b-')

@@ -1,6 +1,6 @@
 # Portable agents in Orbit
 
-Design proposal · 17 December 2026 · TOOL-663
+Design proposal · 17 December 2026
 
 **Keep the editable definition on the Mac. Run the approved revision at the provider.** A developer can give an
 agent a standing responsibility in conversation, close Orbit, and have the provider act when something changes.
@@ -245,7 +245,7 @@ hosting only. It does not qualify a host for one-click deployment.
 handoff, and is that handoff useful enough to offer? If neither host clears the checks, keep the definition
 portable and report the gaps. Adding Orbit infrastructure would be a separate product decision.
 
-## First proof results · 17 December 2026 · TOOL-666
+## First proof results · 17 December 2026
 
 **Local authoring and transfer passed. Neither host qualified for deployment from Orbit.** The first version
 saves personal PR reviewer drafts. A user can ask an Orbit session to save one, choose **Agents → Orbit Managed → New agent**,

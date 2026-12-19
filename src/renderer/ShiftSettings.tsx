@@ -10,7 +10,7 @@ import { EffortPicker } from './composer/RunSettings'
 import { useStartingChoice } from './composer/send'
 import { SETTINGS_LOOK } from './DefaultModelPicker'
 import { SettingsError } from './HousekeepingPicker'
-import { DayToggles } from './ScheduleSettings'
+import { DayToggles } from './DayToggles'
 import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { storedOf } from './shifts/useShifts'
@@ -79,7 +79,6 @@ export function ShiftSettings({ settings }: { settings: Settings }) {
                 options={MODEL_OPTIONS}
                 value={own ? OWN : SAME}
                 onValueChange={(next) => (next === SAME ? save({ model: null, effort: null }) : !own && pickModel(starting))}
-                size="xs"
                 hierarchy="secondary"
               />
               {own && (
@@ -99,7 +98,6 @@ export function ShiftSettings({ settings }: { settings: Settings }) {
               options={ON_OFF_OPTIONS}
               value={saved.keepAwake ? 'on' : 'off'}
               onValueChange={(next) => save({ keepAwake: next === 'on' })}
-              size="xs"
               hierarchy="secondary"
             />
           </div>
