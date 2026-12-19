@@ -1,4 +1,4 @@
-import { Button, HStack, Input, Text } from '@orbit/design-system'
+import { Button, HStack, Input, Text, VStack } from '@orbit/design-system'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { keychainUnavailable, type InstalledPlugin, type PluginPreview } from '../../shared/plugins/install'
@@ -88,82 +88,80 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
 
   return (
     <div className={styles.group}>
-      {installed?.length === 0 && <Text as="p" variant="body-sm" tone="secondary">No plugins installed.</Text>}
       {installed?.map((plugin) => (
-        <section key={plugin.source.pluginId} aria-label={plugin.manifest.name}>
-          <div className={styles.row}>
-            <div>
-              <Text as="h2" variant="body-sm">{plugin.manifest.name}</Text>
+        <section key={plugin.source.pluginId} aria-label={plugin.manifest.name} className={styles.pluginRow}>
+          <div className={styles.label}>
+            <Text as="h2" variant="body-emphasis-sm">{plugin.manifest.name}</Text>
+            <Text as="p" variant="body-sm" tone="secondary">
+              {plugin.repository} · {plugin.manifest.version} · {plugin.enabled ? 'Enabled' : 'Disabled'}
+            </Text>
+            {plugin.trust && (
               <Text as="p" variant="body-sm" tone="secondary">
-                {plugin.repository} · {plugin.manifest.version} · {plugin.enabled ? 'Enabled' : 'Disabled'}
+                {plugin.trust.status === 'local' ? 'Trusted on this Mac'
+                  : plugin.trust.status === 'signed' ? 'Signed approval'
+                    : plugin.trust.status === 'revoked' ? 'Trust revoked' : 'Connector approval required'}
               </Text>
-              {plugin.trust && (
-                <Text as="p" variant="body-sm" tone="secondary">
-                  {plugin.trust.status === 'local' ? 'Trusted on this Mac'
-                    : plugin.trust.status === 'signed' ? 'Signed approval'
-                      : plugin.trust.status === 'revoked' ? 'Trust revoked' : 'Connector approval required'}
-                </Text>
-              )}
-              {plugin.trust?.changes.map(message => <Text key={message} as="p" variant="body-sm">{message}</Text>)}
-            </div>
-            <HStack gap="gap-xs" wrap>
-              {(plugin.trust?.status === 'local' || plugin.trust?.status === 'signed') && (
-                <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                  change(() => api.revokeTrust(plugin.source.pluginId))
-                }>Revoke trust</Button>
-              )}
-              {(plugin.trust?.status === 'required' || plugin.trust?.status === 'revoked') &&
-                review?.source.pluginId !== plugin.source.pluginId && (
-                <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                  inspect(() => api.reviewInstalled(plugin.source.pluginId))
-                }>Trust on this Mac</Button>
-              )}
-              {plugin.trust?.changes.includes(keychainUnavailable) && (
-                <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                  change(() => api.retryTrust(plugin.source.pluginId))
-                }>Try again</Button>
-              )}
-              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() => {
-                setTarget(plugin)
-                setUrl('')
-                setError(null)
-                urlInput.current?.focus()
-              }}>Update</Button>
-              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                change(() => api.setEnabled(plugin.source.pluginId, !plugin.enabled))
-              }>{plugin.enabled ? 'Disable' : 'Enable'}</Button>
-              {plugin.rollbackVersion && (
-                <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                  change(() => api.rollback(plugin.source.pluginId))
-                }>Roll back to {plugin.rollbackVersion}</Button>
-              )}
-              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                plugin.manifest.grants || plugin.hasSavedConnectorData
-                  ? setRemoving(plugin) : change(() => api.remove(plugin.source.pluginId))
-              }>Remove</Button>
-            </HStack>
+            )}
+            {plugin.trust?.changes.map(message => <Text key={message} as="p" variant="body-sm">{message}</Text>)}
           </div>
+          <HStack gap="gap-md" wrap>
+            {(plugin.trust?.status === 'local' || plugin.trust?.status === 'signed') && (
+              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
+                change(() => api.revokeTrust(plugin.source.pluginId))
+              }>Revoke trust</Button>
+            )}
+            {(plugin.trust?.status === 'required' || plugin.trust?.status === 'revoked') &&
+              review?.source.pluginId !== plugin.source.pluginId && (
+              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
+                inspect(() => api.reviewInstalled(plugin.source.pluginId))
+              }>Trust on this Mac</Button>
+            )}
+            {plugin.trust?.changes.includes(keychainUnavailable) && (
+              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
+                change(() => api.retryTrust(plugin.source.pluginId))
+              }>Try again</Button>
+            )}
+            <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() => {
+              setTarget(plugin)
+              setUrl('')
+              setError(null)
+              urlInput.current?.focus()
+            }}>Update</Button>
+            <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
+              change(() => api.setEnabled(plugin.source.pluginId, !plugin.enabled))
+            }>{plugin.enabled ? 'Disable' : 'Enable'}</Button>
+            {plugin.rollbackVersion && (
+              <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
+                change(() => api.rollback(plugin.source.pluginId))
+              }>Roll back to {plugin.rollbackVersion}</Button>
+            )}
+            <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
+              plugin.manifest.grants || plugin.hasSavedConnectorData
+                ? setRemoving(plugin) : change(() => api.remove(plugin.source.pluginId))
+            }>Remove</Button>
+          </HStack>
           {removing?.source.pluginId === plugin.source.pluginId && (
-            <div role="group" aria-label="Remove plugin">
+            <VStack role="group" aria-label="Remove plugin" gap="gap-lg">
               <Text as="p" variant="body-sm">Keep links and preferences for a future install from this publisher and repository? Erasing affects all accounts. Conversations stay in Orbit.</Text>
-              <HStack gap="gap-xs" wrap>
+              <HStack gap="gap-md" wrap>
                 <Button size="xs" disabled={!!busy} onClick={() => setRemoving(null)}>Cancel</Button>
                 <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(plugin.source.pluginId, true))}>Remove and keep data</Button>
                 <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(plugin.source.pluginId, false))}>Remove and erase data</Button>
               </HStack>
-            </div>
+            </VStack>
           )}
         </section>
       ))}
-      <form className={styles.group} onSubmit={(event) => {
+      <form className={styles.pluginStack} onSubmit={(event) => {
         event.preventDefault()
         if (!busy && !review && url.trim()) reviewRelease()
       }}>
-        <Text as="label" htmlFor="orbit-plugin-release-url" variant="body-sm">
+        {installed?.length === 0 && <Text as="p" variant="body-sm" tone="secondary">No plugins installed.</Text>}
+        <Text as="label" htmlFor="orbit-plugin-release-url" variant="body-emphasis-sm">
           {target ? `GitHub release URL for ${target.manifest.name}` : 'GitHub release URL'}
         </Text>
         <Input id="orbit-plugin-release-url" ref={urlInput} value={url} disabled={!!busy || !!review} onChange={(event) => setUrl(event.target.value)} />
-        <HStack gap="gap-xs">
+        <HStack gap="gap-md" wrap>
           <Button size="xs" hierarchy="secondary" type="submit" disabled={!!busy || !url.trim() || !!review}>
             {busy === 'inspect' ? 'Checking release…' : 'Review release'}
           </Button>
@@ -175,8 +173,8 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
       </form>
       {error && <SettingsError error={error} />}
       {review && (
-        <section aria-label="Release review" className={styles.group}>
-          <Text as="h2" variant="body-sm">
+        <section aria-label="Release review" className={styles.pluginStack}>
+          <Text as="h2" variant="body-emphasis-sm">
             {choosingTrust ? `Trust ${review.manifest.name} on this Mac?` : `${review.manifest.name} ${review.manifest.version}`}
           </Text>
           {review.account && <Text as="p" variant="body-sm">GitHub CLI account @{review.account} on github.com</Text>}
@@ -198,7 +196,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
             <Text as="p" variant="body-sm">To use the connector after updating, review access in Plugins.</Text>
           )}
           {review.action === 'installed' && <Text as="p" variant="body-sm">This release is already installed.</Text>}
-          <HStack gap="gap-xs" wrap>
+          <HStack gap="gap-md" wrap>
             {choosingTrust ? (
               <>
                 <Button size="xs" hierarchy="primary" disabled={!!busy} onClick={() => change(() => api.confirm(review.token, 'local'))}>
