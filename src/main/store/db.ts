@@ -271,6 +271,34 @@ function dropShiftsV1(db: DatabaseSync): void {
   })
 }
 
+/** Rebuild older destination constraints, preserving row order, project links and explicit unlinks. */
+function applySchema(db: DatabaseSync): void {
+  const legacy: { table: string; columns: string }[] = []
+  const sessions = columnNames(db, 'linear_session_links')
+  if (sessions.size && !sessions.has('project_id')) {
+    legacy.push({ table: 'linear_session_links', columns: 'run_id, request_id, workspace_id, user_id, issue_id' })
+  }
+  const cards = columnNames(db, 'linear_card_links')
+  // The manual-project version already has project_id, but its CHECK still requires an issue for every inference.
+  const manualOnly = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'linear_card_links' AND instr(sql, ?)")
+    .get("CHECK (source = 'manual' OR primary_id IS NOT NULL)")
+  if (cards.size && (!cards.has('project_id') || manualOnly)) {
+    const columns = 'card_key, workspace_id, user_id, primary_id, related_ids, source, started_at, revision'
+    legacy.push({ table: 'linear_card_links', columns: columns + (cards.has('project_id') ? ', project_id' : '') })
+  }
+  if (!legacy.length) {
+    db.exec(schema)
+    return
+  }
+  transaction(db, () => {
+    for (const { table } of legacy) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_legacy`)
+    db.exec(schema)
+    for (const { table, columns } of legacy) {
+      db.exec(`INSERT INTO ${table} (rowid, ${columns}) SELECT rowid, ${columns} FROM ${table}_legacy`)
+      db.exec(`DROP TABLE ${table}_legacy`)
+    }
+  })
+}
 /**
  * Records to read first: those whose listed activity differs from the signature last read (moved, or never read), then
  * the rest, each most recently active first. listedSignature's text, in SQL.
@@ -284,7 +312,7 @@ export function migrate(db: DatabaseSync): void {
   if (hasTable(db, 'agent_background') && !columnNames(db, 'agent_background').has('timing')) {
     db.exec('DROP TABLE agent_background; DELETE FROM agent_turn_reads')
   }
-  db.exec(schema)
+  applySchema(db)
   addMissingColumns(db, 'linear_tickets', [{ column: 'uuid', decl: 'TEXT' }, { column: 'key_at', decl: 'INTEGER' }])
   db.exec('CREATE INDEX IF NOT EXISTS idx_linear_tickets_uuid ON linear_tickets(uuid) WHERE uuid IS NOT NULL')
   // Older scans kept only eight days. Provider records can restore turns, but not Orbit-only waits.

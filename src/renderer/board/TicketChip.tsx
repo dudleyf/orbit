@@ -1,14 +1,28 @@
-import { HoverTooltip, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
+import { HoverTooltip, Text, TooltipButton, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { Circle, CircleCheck, CircleDashed, CircleX, Contrast, Layers } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useContext } from 'react'
 import { OpenExternal } from '../openExternal'
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from 'react'
+import type { VerifiedReference } from '../../shared/plugins/projects'
+import type { IssueMatch } from '../../shared/linear'
 import { ticketDone } from '../../shared/tickets'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
 import styles from './TicketChip.module.css'
+
+type Variant = 'default' | 'reference'
+
+/** A previously created copy can fill gaps once the caller verifies its key and workspace. */
+export function ticketForIssue(issue: IssueMatch, created?: LinearTicket): LinearTicket {
+  const state = issue.status == null && issue.statusType == null ? created : issue
+  return {
+    id: issue.key, title: issue.title, description: created?.description ?? null,
+    url: issue.url ?? created?.url ?? null, status: state?.status ?? null,
+    statusType: state?.statusType ?? null, updatedAt: created?.updatedAt ?? null,
+  }
+}
 
 const TERTIARY = 'var(--fg-tertiary)'
 const WORKING = 'var(--status-working)'
@@ -76,15 +90,36 @@ function Face({ face, iconOnly = false }: { face: ReturnType<typeof faceOf>; ico
 /** The face's color as the chip's custom property. */
 const colorStyle = (face: ReturnType<typeof faceOf>): CSSProperties => ({ '--ticket-color': face.color }) as CSSProperties
 
+/** Orbit controls the face and click. The plugin never receives a navigation callback. */
+export function ReferenceChip({ reference, issue, onOpen }: {
+  reference: VerifiedReference; issue?: IssueMatch; onOpen(): void
+}) {
+  const look = ticketLook({ statusType: reference.statusType ?? null })
+  const face = { ...look, text: reference.key }
+  const status = reference.status ?? (issue ? look.label : undefined)
+  const name = issue ? 'Linear ticket ' + reference.key : reference.key
+  return (
+    <TooltipButton className={`${styles.chip} ${styles.button} ${styles.reference}`} style={colorStyle(face)}
+      tooltip={status ?? reference.key} aria-label={status ? name + ', ' + status : name}
+      aria-description={issue ? issue.title + '. Opens in Linear' : new URL(reference.url).hostname}
+      onClick={event => { event.stopPropagation(); onOpen() }}>
+      <Face face={face} />
+    </TooltipButton>
+  )
+}
+
 /**
  * The chip's face, read only: for a place that is a button of its own (a pinned tab). No tickets, nothing. `iconOnly`,
  * as the tab around it shows: only the mark shows.
  */
-export function TicketMark({ tickets, className, iconOnly }: { tickets?: LinearTicket[]; className?: string; iconOnly?: boolean }) {
+export function TicketMark({ tickets, className, iconOnly, variant = 'default' }: {
+  tickets?: LinearTicket[]; className?: string; iconOnly?: boolean; variant?: Variant
+}) {
   if (!tickets?.length) return null
   const face = faceOf(tickets)
+  const classes = [styles.chip, variant === 'reference' && styles.reference, className].filter(Boolean).join(' ')
   return (
-    <span className={className ? `${styles.chip} ${className}` : styles.chip} style={colorStyle(face)}>
+    <span className={classes} style={colorStyle(face)} title={variant === 'reference' && tickets.length === 1 ? stateName(tickets[0]!) : undefined}>
       <Face face={face} iconOnly={iconOnly} />
     </span>
   )
@@ -133,6 +168,7 @@ function ChipButton({
   rootRef,
   triggerRef,
   listHidden = false,
+  variant = 'default',
   children,
   ...button
 }: {
@@ -140,6 +176,7 @@ function ChipButton({
   rootRef?: Ref<HTMLDivElement>
   triggerRef?: Ref<HTMLButtonElement>
   listHidden?: boolean
+  variant?: Variant
   children?: ReactNode
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children' | 'className' | 'style' | 'type'>) {
   const face = faceOf(tickets)
@@ -151,7 +188,7 @@ function ChipButton({
           {...button}
           ref={triggerRef}
           type="button"
-          className={`${styles.chip} ${styles.button}`}
+          className={`${styles.chip} ${styles.button}${variant === 'reference' ? ' ' + styles.reference : ''}`}
           style={colorStyle(face)}
           aria-label={chipName(tickets)}
         >
@@ -167,9 +204,21 @@ function ChipButton({
  * One ticket: a click opens it in Linear. A creation always names its page; a ticket only ever read has none (null)
  * to open, and that chip stays focusable so its name (its state) still reaches the keyboard.
  */
-function OneTicketChip({ tickets }: { tickets: LinearTicket[] }) {
+function OneTicketChip({ tickets, variant, openLabel }: { tickets: LinearTicket[]; variant: Variant; openLabel?: string }) {
   const open = useContext(OpenExternal)
-  const { url, title } = tickets[0]!
+  const ticket = tickets[0]!
+  const { url, title } = ticket
+  if (variant === 'reference') {
+    const face = faceOf(tickets)
+    return (
+      <TooltipButton className={`${styles.chip} ${styles.button} ${styles.reference}`} style={colorStyle(face)}
+        tooltip={stateName(ticket)} describes={!!openLabel} aria-label={openLabel ?? chipName(tickets)}
+        aria-description={url ? `${title}. Opens in Linear` : title} aria-disabled={url === null || undefined}
+        onClick={event => { event.stopPropagation(); if (url) open(url) }}>
+        <Face face={face} />
+      </TooltipButton>
+    )
+  }
   return (
     <ChipButton
       tickets={tickets}
@@ -182,12 +231,13 @@ function OneTicketChip({ tickets }: { tickets: LinearTicket[] }) {
 }
 
 /** Several tickets: a click opens them as a menu, each row as the hover list shows it, whose items open each ticket in Linear. */
-function TicketsMenuChip({ tickets }: { tickets: LinearTicket[] }) {
+function TicketsMenuChip({ tickets, variant }: { tickets: LinearTicket[]; variant: Variant }) {
   const open = useContext(OpenExternal)
   const menu = useDropdown()
   return (
     <ChipButton
       tickets={tickets}
+      variant={variant}
       rootRef={menu.rootRef}
       triggerRef={menu.triggerRef}
       listHidden={menu.open}
@@ -217,13 +267,14 @@ function TicketsMenuChip({ tickets }: { tickets: LinearTicket[] }) {
 }
 
 /**
- * The Linear tickets a session created, before its title: one ticket as its state mark and id, several as `4/9` done
- * of total. Hover lists every ticket's state and description. A click on one ticket opens it in Linear; on several it
- * opens the menu. It is a button of its own, so it sits beside a title's button, never inside one. The two are
- * separate components, so a list that changes between one and several starts the other fresh (no menu left open).
- * No tickets, nothing.
+ * One Linear ticket opens directly. Several keep their creation menu and show how many are done.
+ * The reference treatment shows the ticket's exact status when its control receives keyboard focus.
  */
-export function TicketChip({ tickets }: { tickets?: LinearTicket[] }) {
+export function TicketChip({ tickets, variant = 'default', openLabel }: {
+  tickets?: LinearTicket[]; variant?: Variant; openLabel?: string
+}) {
   if (!tickets?.length) return null
-  return tickets.length === 1 ? <OneTicketChip tickets={tickets} /> : <TicketsMenuChip tickets={tickets} />
+  return tickets.length === 1
+    ? <OneTicketChip tickets={tickets} variant={variant} openLabel={openLabel} />
+    : <TicketsMenuChip tickets={tickets} variant={variant} />
 }

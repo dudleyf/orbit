@@ -11,18 +11,21 @@ export type NavLabels = 'text' | 'icons'
 export type ThreadWidth = 'standard' | 'wide'
 
 /**
- * What the content area shows: the board, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
+ * What the content area shows: the board, Linear, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
  * is), or one board session's thread.
  */
 export type View =
   | { kind: 'board' }
+  | { kind: 'linear' }
   | { kind: 'for-you' }
   | { kind: 'agents' }
   | { kind: 'sites' }
   | { kind: 'shifts'; runId?: string }
   | { kind: 'session'; ref: SessionRef }
+  | { kind: 'plugin'; plugin: string }
 
 export const BOARD: View = { kind: 'board' }
+export const LINEAR: View = { kind: 'linear' }
 export const FOR_YOU: View = { kind: 'for-you' }
 export const AGENTS: View = { kind: 'agents' }
 export const SITES: View = { kind: 'sites' }
@@ -39,8 +42,10 @@ export function hasComposer(view: View): boolean {
     case 'session':
     case 'for-you':
       return true
+    case 'linear':
     case 'agents':
     case 'sites':
+    case 'plugin':
       return false
     case 'shifts':
       // The add box, docked as Home's is; a run's brief has none.
@@ -49,6 +54,7 @@ export function hasComposer(view: View): boolean {
 }
 export const sessionView = (ref: SessionRef): View => ({ kind: 'session', ref })
 
+const PLUGIN_PREFIX = 'plugin:'
 const SESSION_PREFIX = 'session:'
 const SHIFT_PREFIX = 'shifts:'
 
@@ -63,10 +69,11 @@ export interface ViewIntent {
 }
 
 /**
- * A view as one string: 'board', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
+ * A view as one string: 'board', 'linear', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
  * 'session:<outside|run>:<id>'. The 'ui.selected' setting and the tab values use it.
  */
 export function viewKey(view: View): string {
+  if (view.kind === 'plugin') return PLUGIN_PREFIX + view.plugin
   if (view.kind === 'session') return SESSION_PREFIX + sessionKey(view.ref)
   if (view.kind === 'shifts' && view.runId) return SHIFT_PREFIX + view.runId
   return view.kind
@@ -75,10 +82,15 @@ export function viewKey(view: View): string {
 /** The view a key names; no key, 'board', or a key that names nothing (one stored by an older version) is the board. */
 export function viewFromKey(key: string | null | undefined): View {
   if (!key || key === 'board') return BOARD
+  if (key === 'linear') return LINEAR
   if (key === 'for-you') return FOR_YOU
   if (key === 'agents') return AGENTS
   if (key === 'sites') return SITES
   if (key === 'shifts') return SHIFTS
+  if (key.startsWith(PLUGIN_PREFIX)) {
+    const plugin = key.slice(PLUGIN_PREFIX.length)
+    return /^\d+:\d+:[a-z][a-z0-9-]*$/.test(plugin) ? { kind: 'plugin', plugin } : BOARD
+  }
   if (key.startsWith(SHIFT_PREFIX)) return key.length > SHIFT_PREFIX.length ? shiftRunView(key.slice(SHIFT_PREFIX.length)) : SHIFTS
   if (key.startsWith(SESSION_PREFIX)) {
     const ref = sessionFromKey(key.slice(SESSION_PREFIX.length))

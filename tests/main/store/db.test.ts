@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -7,12 +8,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath, orbitHome } from '../../../src/main/paths'
-import { afterCommit, iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
+import { afterCommit, iso, migrate, onRollback, openDb, transaction } from '../../../src/main/store/db'
 import { makeGroup, setPinned } from '../../../src/main/store/board'
 import { getExternalSession, setAppStates, upsertExternalSession } from '../../../src/main/store/external'
 import { DOT_PARENT_REF } from '../../../src/shared/dot'
-import { createRun, getRun } from '../../../src/main/store/runs'
+import { cardLinks, saveCardLinks } from '../../../src/main/store/linearCardLinks'
+import { findLaunch, linkRun } from '../../../src/main/store/linearSessions'
+import { createRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { ensureSessionIndex } from '../../../src/main/store/sessionIndex'
+import type { ProjectLaunch } from '../../../src/shared/linear'
+import { boardRun, outsideSession } from '../outside/builders'
 
 let root: string
 beforeEach(() => {
@@ -797,6 +802,95 @@ describe('store', () => {
   it('migrate is idempotent', () => {
     openDb(dbPath()).close()
     openDb(dbPath()).close()
+  })
+
+  it('retains all three destinations through upgrade and native handoff', () => {
+    let db = openDb(dbPath())
+    const scope = { workspaceId: randomUUID(), userId: randomUUID() }
+    const other = { ...scope, userId: randomUUID() }
+    const original = boardRun(db)
+    const unlinked = boardRun(db)
+    const projectRun = boardRun(db, { provider: 'codex' })
+    const firstTied = boardRun(db)
+    const laterTied = boardRun(db)
+    const originalKey = 'run:' + original.id
+    const unlinkedKey = 'run:' + unlinked.id
+    const projectKey = 'run:' + projectRun.id
+    const issueId = randomUUID()
+    const correctedId = randomUUID()
+    const projectId = randomUUID()
+    const oldRequestId = randomUUID()
+    const requestId = randomUUID()
+    const startedAt = Date.parse(original.startedAt)
+    const tiedRef = randomUUID()
+    const tiedKey = 'claude:' + tiedRef
+    db.prepare('UPDATE runs SET native_ref = ?, started_at = ? WHERE id IN (?, ?)')
+      .run(tiedRef, startedAt, firstTied.id, laterTied.id)
+    db.exec(`
+      DROP TABLE linear_session_links;
+      DROP TABLE linear_card_links;
+      CREATE TABLE linear_session_links (
+        run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        issue_id TEXT NOT NULL
+      );
+      CREATE TABLE linear_card_links (
+        card_key TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        primary_id TEXT,
+        related_ids TEXT NOT NULL CHECK (json_type(related_ids) = 'array'),
+        source TEXT NOT NULL CHECK (source IN ('manual', 'title', 'message', 'worktree', 'branch')),
+        started_at INTEGER NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        PRIMARY KEY (card_key, workspace_id, user_id),
+        CHECK (source = 'manual' OR primary_id IS NOT NULL),
+        CHECK ((source = 'manual' AND primary_id IS NOT NULL) OR json_array_length(related_ids) = 0)
+      );
+    `)
+    db.prepare('INSERT INTO linear_session_links VALUES (?, ?, ?, ?, ?)').run(original.id, oldRequestId, scope.workspaceId, scope.userId, issueId)
+    const tiedReceipt = db.prepare('INSERT INTO linear_session_links (rowid, run_id, request_id, workspace_id, user_id, issue_id) VALUES (?, ?, ?, ?, ?, ?)')
+    tiedReceipt.run(17, laterTied.id, randomUUID(), scope.workspaceId, scope.userId, correctedId)
+    tiedReceipt.run(9, firstTied.id, randomUUID(), scope.workspaceId, scope.userId, issueId)
+    const legacyEdit = db.prepare('INSERT INTO linear_card_links VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    legacyEdit.run(originalKey, scope.workspaceId, scope.userId, correctedId, JSON.stringify([issueId]), 'manual', startedAt, 3)
+    legacyEdit.run(unlinkedKey, scope.workspaceId, scope.userId, null, '[]', 'manual', Date.parse(unlinked.startedAt), 2)
+    expect(() => db.prepare('UPDATE linear_session_links SET project_id = ?')).toThrow(/no such column/i)
+
+    migrate(db)
+    migrate(db)
+    expect(columnNames(db, 'linear_card_links')).toContain('project_id')
+    expect(findLaunch(db, oldRequestId.toUpperCase())).toMatchObject({ issueId, startedAt, runId: original.id })
+    expect(db.prepare('SELECT rowid FROM linear_session_links ORDER BY rowid').all()).toEqual([{ rowid: 1 }, { rowid: 9 }, { rowid: 17 }])
+    expect(cardLinks(db, scope).entries[tiedKey]).toMatchObject({ primary: issueId, launchRunId: firstTied.id, startedAt })
+    expect(() => db.prepare('INSERT INTO linear_session_links (run_id, request_id, workspace_id, user_id, issue_id) VALUES (?, ?, ?, ?, ?)')
+      .run(unlinked.id, oldRequestId.toUpperCase(), scope.workspaceId, scope.userId, issueId)).toThrow(/unique/i)
+    const request: ProjectLaunch = {
+      requestId, review: { target: { ...scope, projectId, kind: 'project' }, hashes: {} }, acceptMissing: false,
+      input: { provider: 'codex', model: 'placeholder-model', effort: null, fast: false, permissionProfile: 'auto', folder: HOME, text: '' },
+    }
+    linkRun(db, projectRun, request)
+    saveCardLinks(db, scope, { cardKey: projectKey, primary: null, directProjectId: projectId, related: [issueId],
+      source: 'manual', expectedRevision: 0, expectedLaunchRunId: projectRun.id })
+    const ref = randomUUID()
+    const nativeKey = 'codex:' + ref
+    upsertExternalSession(db, outsideSession({ provider: 'codex', nativeRef: ref }))
+    saveCardLinks(db, scope, { cardKey: nativeKey, primary: issueId, related: [], source: 'title', expectedRevision: 0 })
+    setNativeRef(db, projectRun.id, ref)
+    db.close()
+    db = openDb(dbPath())
+    expect(cardLinks(db, scope).entries[nativeKey]).toMatchObject({ primary: null, directProjectId: projectId, related: [issueId] })
+    expect(cardLinks(db, scope).entries[originalKey]).toEqual({ primary: correctedId, related: [issueId], source: 'manual', startedAt, revision: 3 })
+    expect(cardLinks(db, scope).entries[unlinkedKey]).toMatchObject({ primary: null, related: [], source: 'manual', revision: 2 })
+    expect(cardLinks(db, scope).blocked).toEqual([originalKey, tiedKey, nativeKey, unlinkedKey])
+    expect(cardLinks(db, other).entries[nativeKey]).toBeUndefined()
+    expect(findLaunch(db, requestId)?.directProjectId).toBe(projectId)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    db.prepare('DELETE FROM runs WHERE id = ?').run(original.id)
+    expect(findLaunch(db, oldRequestId)).toBeNull()
+    db.close()
   })
 
   it('pending_requests rejects duplicate provider_request_id per run', () => {

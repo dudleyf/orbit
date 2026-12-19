@@ -1,9 +1,13 @@
 import type { Subagent, SubagentPage } from './subagents'
+import type { PluginSurfaceBridge } from './plugins/surface'
+import type { PluginAccess, PluginSettingsBridge } from './plugins/install'
 import type { ListHits } from './search'
 import type { ShellRun, Activities, Preview } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
+import type { Catalog, Issue, IssueMatch, Launch, Link, LinkSave, LinkSnapshot, Outcome, Preview as LinearPreview, ProjectLaunch, ProjectOutcome, ProjectPreview, Read, Scope, Selection, Target } from './linear'
+import type { LinkEdit } from './linearLinks'
 import type { LinearTicket } from './tickets'
 import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
@@ -98,8 +102,10 @@ export type ChangeEvent =
   | { kind: 'terminals'; key: string; terminals: TerminalInfo[] }
   /** A theme file was added, edited or removed. */
   | { kind: 'themes' }
+  | { kind: 'plugins'; source: string }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
-  | { kind: 'board' }
+  | { kind: 'board'; rekey?: true }
+  | { kind: 'linearLinks' }
   /** The packaged app's update changed: a download started or finished, or the downloaded update was dropped (failed). */
   | ({ kind: 'update' } & UpdateState)
   /** A provider's usage changed (a refresh finished, or Codex pushed a rate-limit update); usage.get() reads it. */
@@ -387,6 +393,8 @@ export type KeptWorktree = Extract<WorktreeCleanup, { status: 'kept' }>
 
 /** A session started outside Orbit (terminal, Claude desktop, the Codex app), as the filing list shows it. */
 export interface OutsideRow {
+  /** Present only for sessions started explicitly from Linear. */
+  linear?: Link
   /** An outside session's id, or a run's id (`kind: 'run'`). */
   id: string
   /** 'outside': started outside Orbit and only observed; 'run': a run Orbit drives. */
@@ -451,6 +459,8 @@ export interface OutsideRow {
   markedDoneAt: string | null
   /** The row id of the tracked session that started this one as a side session; null when none is tracked. */
   parentId: string | null
+  /** A recorded parent still owns this session's links even when it is no longer on the board. */
+  hasParent?: true
   /**
    * The ChatGPT dot's own work (never its own row): a session its listing names as the dot's (DOT_PARENT_REF), one
    * whose id is one of the dot's tasks this launch, or one folded under the dot's row. Its updates post no line for it.
@@ -525,8 +535,12 @@ export interface SearchResults extends ListHits {
   error?: string
 }
 
+export type PluginReview = PluginAccess & { requestId: string; provider: Provider; model: string }
+
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
+  plugins: PluginSettingsBridge
+  pluginSurface: PluginSurfaceBridge
   portable?: import('./portableAgents').PortableBridge
   /** A packaged copy running from Applications, not from the disk image. */
   readonly inApplications: boolean
@@ -898,6 +912,19 @@ export interface OrbitBridge {
      * latest run. Main builds the link from what it read; rejects when there is none.
      */
     open(key: string, runId?: string): Promise<void>
+  }
+  linear: {
+    catalog(): Promise<Read<Catalog>>
+    links(scope?: Scope): Promise<Read<LinkSnapshot>>
+    resolve(scope: Scope, ids: string[]): Promise<Read<IssueMatch[]>>
+    saveLinks(scope: Scope, edits: LinkEdit[]): Promise<LinkSave>
+    lookup(scope: Scope, number: string): Promise<Read<IssueMatch[]>>
+    issueProjects(scope: Scope, issueIds: string[]): Promise<Read<string[]>>
+    issues(at: Selection): Promise<Read<Issue[]>>
+    preview(at: Target, draft?: PluginReview): Promise<Read<LinearPreview>>
+    projectPreview(at: Selection, draft?: PluginReview): Promise<Read<ProjectPreview>>
+    start(request: Launch, access?: PluginAccess): Promise<Read<Outcome>>
+    startProject(request: ProjectLaunch, access?: PluginAccess): Promise<Read<ProjectOutcome>>
   }
   /** The Sites tab: the pages Chad's agents published, Claude artifacts and ChatGPT Sites, in one list. */
   sites: {

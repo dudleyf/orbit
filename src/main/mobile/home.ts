@@ -285,7 +285,7 @@ async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string,
       guard()
       stmt(db, 'UPDATE mobile_starts SET run_id=? WHERE id=?').run(run.id, id)
       created = run.id
-    }, undefined, guard)
+    }, { beforeFirstWrite: guard })
     if (!active()) return denied
     if (!run.nativeRef) return { status: 'unknown' }
     const session = cardId(run)

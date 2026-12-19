@@ -1,4 +1,5 @@
 import { ManagedRuns, projectFolder } from './managedRuns'
+import { captureTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { PortableAgents, readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
 import { MANAGED_AGENTS_LABEL, parsePortableDefinition, type Revision } from '../shared/portableAgents'
@@ -6,7 +7,7 @@ import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { clipboardImage, lastScreenshot } from './screenshots'
@@ -18,7 +19,15 @@ import { NO_OPENROUTER, type OpenRouterStatus } from '../shared/openrouter'
 import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
-import { isRecord, isStrings } from '../shared/guards'
+import { isRecord, isStrings, isUuid } from '../shared/guards'
+import { isIssueNumber, isLaunchInput, isProjectLaunch, launchMessage, type Selection, type Target } from '../shared/linear'
+import { candidateMatches, isCandidateKey, linkCandidates, validLinkEdits } from '../shared/linearLinks'
+import { savedPins } from '../shared/linearStack'
+import { cardLinks, saveCardLinks } from './store/linearCardLinks'
+import { isPluginApprovalRevision } from '../shared/plugins/install'
+import { prepareReview } from './plugins/review'
+import { isReviewHashes } from './linear/context'
+import type { LinearBrowser } from './linear/browse'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
@@ -63,7 +72,7 @@ import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseNewSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { ManagedAgentConversation } from './sessionTools/managedAgents'
@@ -132,7 +141,7 @@ export function onBroadcast(cb: (event: ChangeEvent) => void): () => void {
 }
 
 export function broadcast(event: ChangeEvent): void {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(CHANGE_CHANNEL, event)
+  sendToTrustedRenderers(CHANGE_CHANNEL, event)
   for (const cb of [...broadcastListeners]) {
     try {
       cb(event)
@@ -321,6 +330,7 @@ export interface IpcOptions {
   standing?: () => StandingHub | undefined
   /** The Sites tab's hub, once the launch made it. */
   sites?: () => SitesHub | undefined
+  linear?: Omit<LinearBrowser, 'dispose'>
   watches?: Pick<SessionWatches, 'watch' | 'unwatch'>
   /** Where the approval hooks live, once the launch knows (its start); null in a launch that does not manage them. */
   hookPaths?: () => ApprovalHookPaths | null
@@ -428,6 +438,7 @@ export function registerIpc(
     forYou = () => undefined,
     standing = () => undefined,
     sites = () => undefined,
+    linear,
     watches,
     hookPaths = () => null,
     held,
@@ -469,10 +480,7 @@ export function registerIpc(
   // Registered with no launch to wait for (a test that is not about one), nothing waits.
   const ready = launch ?? Promise.resolve()
   const handle = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown) =>
-    ipcMain.handle(channel, async (e, ...args) => {
-      await ready
-      return fn(e, ...(args as never[]))
-    })
+    trustedHandle(channel, fn, ready)
   /** The event each early channel names (one per kind), told to every window when `ready` settles. */
   const rereads = new Map<ChangeEvent['kind'], ChangeEvent>()
   /**
@@ -485,7 +493,7 @@ export function registerIpc(
    */
   const early = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown, reread?: ChangeEvent) => {
     if (reread) rereads.set(reread.kind, reread)
-    ipcMain.handle(channel, (e, ...args) => fn(e, ...(args as never[])))
+    trustedHandle(channel, fn)
   }
   // Told however the launch ends: one that fails may have settled some runs before it threw, and the windows show
   // those too.
@@ -592,7 +600,7 @@ export function registerIpc(
     claudeAuth.forget()
     return agents.detect(true)
   }
-  ipcMain.handle('orbit:agents:detect', async (_e, fresh: unknown) => {
+  trustedHandle('orbit:agents:detect', async (_e, fresh: unknown) => {
     await env
     if (fresh !== true) return agents.detect(false)
     const detection = await detectFresh()
@@ -1385,6 +1393,154 @@ export function registerIpc(
     const hub = standing()
     await shell.openExternal(openableLink(await (hub ? hub.link(key, runId) : standingLink([], key, runId))))
   })
+  // Scope reads to identities the reader verifies against the connector.
+  const noLinear = { kind: 'unavailable', message: 'Connect Linear in Codex to use this view.' }
+  function project(v: unknown): Selection {
+    if (!isRecord(v) || !isUuid(v.workspaceId) || !isUuid(v.userId) || !isUuid(v.projectId)) throw new Error('Invalid Linear project')
+    return { workspaceId: v.workspaceId, userId: v.userId, projectId: v.projectId }
+  }
+  handle('orbit:linear:catalog', async (_e, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear catalog request')
+    const result = await linear?.catalog()
+    if (result?.kind !== 'ok') return result ?? noLinear
+    return { kind: 'ok', value: { ...result.value, book: cardLinks(db, result.value.scope) } }
+  })
+  function linearScope(scope: unknown) {
+    if (!isRecord(scope) || Object.keys(scope).length !== 2 || !isUuid(scope.workspaceId) || !isUuid(scope.userId)) {
+      throw new Error('Invalid Linear account')
+    }
+    return { workspaceId: scope.workspaceId, userId: scope.userId }
+  }
+  handle('orbit:linear:links', async (_e, scope: unknown, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear links request')
+    const account = scope === undefined ? undefined : linearScope(scope)
+    const result = await linear?.verify(account)
+    if (result?.kind !== 'ok') return result ?? noLinear
+    return { kind: 'ok', value: { ...result.value, book: cardLinks(db, result.value.scope) } }
+  })
+  handle('orbit:linear:resolve', (_e, scope: unknown, ids: unknown, ...args: unknown[]) => {
+    if (args.length || !Array.isArray(ids) || !ids.length || ids.length > 250 ||
+      ![...ids].every(id => isUuid(id) || isCandidateKey(id))) {
+      throw new Error('Invalid Linear issue identifiers')
+    }
+    const account = linearScope(scope)
+    return linear?.resolve(account, ids) ?? noLinear
+  })
+  handle('orbit:linear:saveLinks', async (_e, scope: unknown, edits: unknown, ...args: unknown[]) => {
+    if (args.length || !validLinkEdits(edits)) throw new Error('Invalid Linear link edits')
+    const account = linearScope(scope)
+    const needsCatalog = edits.some(edit => edit.directProjectId)
+    const catalog = needsCatalog ? await linear?.catalog() : undefined
+    const result = needsCatalog ? catalog : await linear?.verify(account)
+    if (result?.kind !== 'ok') return result ?? noLinear
+    const verified = result.value.scope
+    if (verified.workspaceId !== account.workspaceId || verified.userId !== account.userId) {
+      return { kind: 'denied', message: 'The Linear account changed.' }
+    }
+    if (catalog?.kind === 'ok') {
+      // A missing inferred project is a candidate conflict. Only manual choices need the picker error.
+      const targets = edits.flatMap(edit => edit.source === 'manual' && edit.directProjectId ? [edit.directProjectId.toLowerCase()] : [])
+      const available = new Set(catalog.value.projects.map(project => project.id.toLowerCase()))
+      const projectIds = [...new Set(targets.filter(id => !available.has(id)))]
+      if (projectIds.length) {
+        return { kind: 'projectUnavailable', projectIds, message: 'The Linear project is no longer available. Choose another destination.' }
+      }
+    }
+    try {
+      // A title, parent, or shared checkout can change during verification. No await between this read and the transaction.
+      if (edits.some(edit => edit.source !== 'manual')) {
+        const pins = catalog?.kind === 'ok' ? savedPins(catalog.value, key => getSetting(db, key)) : []
+        const candidates = linkCandidates(boardRows(db, outside.sources, rowOptions()), result.value.workspaceSlug ?? null, pins)
+        const candidateConflicts = edits.filter(edit => !candidateMatches(edit, candidates)).map(edit => edit.cardKey)
+        if (candidateConflicts.length) {
+          return { kind: 'transient', candidateConflicts, message: 'The session changed before Orbit could link it. Try again.' }
+        }
+      }
+      const book = saveCardLinks(db, account, edits)
+      broadcast({ kind: 'linearLinks' })
+      return { kind: 'ok', value: book }
+    } catch {
+      return { kind: 'transient', message: 'Could not save these Linear links. Refresh and try again.' }
+    }
+  })
+  handle('orbit:linear:lookup', (_e, scope: unknown, number: unknown, ...args: unknown[]) => {
+    if (args.length || !isIssueNumber(number)) throw new Error('Invalid Linear issue number')
+    const account = linearScope(scope)
+    return linear?.lookup(account, number) ?? noLinear
+  })
+  handle('orbit:linear:issueProjects', (_e, scope: unknown, ids: unknown, ...args: unknown[]) => {
+    if (args.length || !Array.isArray(ids) || !ids.length || ids.length > 250 || ![...ids].every(isUuid)) {
+      throw new Error('Invalid Linear issue IDs')
+    }
+    const account = linearScope(scope)
+    return linear?.issueProjects(account, ids) ?? noLinear
+  })
+  function projectSelection(at: unknown): Selection {
+    if (!isRecord(at) || Object.keys(at).length !== 3) throw new Error('Invalid Linear project')
+    return project(at)
+  }
+  handle('orbit:linear:issues', (_e, at: unknown, ...args: unknown[]) => {
+    if (args.length) throw new Error('Invalid Linear project')
+    const selection = projectSelection(at)
+    return linear?.issues(selection) ?? noLinear
+  })
+  function issueTarget(at: unknown): Target {
+    if (!isRecord(at) || Object.keys(at).length !== 4 || !isUuid(at.issueId)) throw new Error('Invalid Linear issue')
+    return { ...project(at), issueId: at.issueId }
+  }
+  const pluginSource = (value: unknown): value is string =>
+    typeof value === 'string' && /^\d+:\d+:[a-z][a-z0-9-]{0,63}$/.test(value)
+  function pluginDraft(args: unknown[]) {
+    if (!args.length) return
+    const [draft] = args
+    if (args.length !== 1 || !isRecord(draft) || !isUuid(draft.requestId) || !pluginSource(draft.source) ||
+        !isPluginApprovalRevision(draft.approvalRevision) || !isCliProvider(draft.provider) ||
+        typeof draft.model !== 'string') throw new Error('Invalid plugin draft')
+    const { source, approvalRevision, requestId, provider, model } = draft
+    return { source, approvalRevision, requestId, provider, model }
+  }
+  handle('orbit:linear:preview', (event, at: unknown, ...args: unknown[]) => {
+    const target = issueTarget(at)
+    const draft = pluginDraft(args)
+    if (draft && linear) return prepareReview(db, event.sender, draft, signal => linear.preview(target, signal), captureTrustedRenderer(event))
+    return linear?.preview(target) ?? noLinear
+  })
+  handle('orbit:linear:projectPreview', (event, at: unknown, ...args: unknown[]) => {
+    const selection = projectSelection(at)
+    const draft = pluginDraft(args)
+    if (draft && linear) return prepareReview(db, event.sender, draft, signal => linear.projectPreview(selection, signal), captureTrustedRenderer(event))
+    return linear?.projectPreview(selection) ?? noLinear
+  })
+  function launchOwner(event: IpcMainInvokeEvent, args: unknown[]) {
+    if (!args.length) return sessions
+    const [access] = args
+    if (args.length !== 1 || !isRecord(access) || !pluginSource(access.source) ||
+        !isPluginApprovalRevision(access.approvalRevision)) throw new Error('Invalid plugin source')
+    return { ...sessions, pluginSource: access.source, pluginApprovalRevision: access.approvalRevision,
+      pluginOwner: event.sender, pluginCurrent: captureTrustedRenderer(event) }
+  }
+  handle('orbit:linear:start', (_e, request: unknown, ...args: unknown[]) => {
+    if (!isRecord(request) || Object.keys(request).length !== 4) throw new Error('Invalid Linear launch')
+    const { requestId, review, acceptMissing, input } = request
+    if (!isUuid(requestId) || typeof acceptMissing !== 'boolean') throw new Error('Invalid Linear launch')
+    if (!isRecord(review) || Object.keys(review).length !== 2 || !isReviewHashes(review.hashes)) throw new Error('Invalid Linear review')
+    const target = issueTarget(review.target)
+    // A fresh CLI session only. Commands, parent/fork settings and prepared messages are never renderer options here.
+    if (!isLaunchInput(input) || !isCliProvider(input.provider)) {
+      throw new Error('Invalid Linear session')
+    }
+    const session = parseNewSession(input)
+    const message = launchMessage(session.text, session.images)
+    if ('kind' in message) return message
+    return linear?.start(launchOwner(_e, args), {
+      requestId, review: { target, hashes: review.hashes }, acceptMissing,
+      input: { ...session, ...message },
+    }) ?? noLinear
+  })
+  handle('orbit:linear:startProject', (_e, request: unknown, ...args: unknown[]) => {
+    if (!isProjectLaunch(request)) throw new Error('Invalid Linear project launch')
+    return linear?.startProject(launchOwner(_e, args), request) ?? noLinear
+  })
   handle('orbit:sites:list', () => sites()?.list() ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   handle('orbit:sites:refresh', async (_e, force: unknown) => {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
@@ -1478,7 +1634,7 @@ export const visibilityOnSetting =
  * on a CLI; main reads them again itself, Check again included).
  */
 export function registerModelsIpc(models: Pick<ModelService, 'snapshot'>): void {
-  ipcMain.handle('orbit:models:get', () => models.snapshot())
+  trustedHandle('orbit:models:get', () => models.snapshot())
 }
 
 /**
@@ -1487,13 +1643,10 @@ export function registerModelsIpc(models: Pick<ModelService, 'snapshot'>): void 
  * registerIpc's calls do).
  */
 export function registerUsageIpc(usage: Pick<UsageService, 'snapshot'>, hours: Pick<Hours, 'get'>, ready: Promise<unknown> = Promise.resolve()): void {
-  ipcMain.handle('orbit:usage:get', () => usage.snapshot())
+  trustedHandle('orbit:usage:get', () => usage.snapshot())
   // The scan reads session records, so like every registerIpc call it waits for the launch's start: the shell's
   // environment (PATH, CODEX_HOME, Claude's folders) is in before any record is looked for.
-  ipcMain.handle('orbit:hours:get', async () => {
-    await ready
-    return hours.get()
-  })
+  trustedHandle('orbit:hours:get', () => hours.get(), ready)
 }
 
 /**
@@ -1508,10 +1661,10 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
     if (!u) throw new Error('Updates are off in this copy of Orbit')
     return u
   }
-  ipcMain.handle('orbit:update:version', () => version)
-  ipcMain.handle('orbit:update:state', async () => (await updater())?.state() ?? NO_UPDATE)
-  ipcMain.handle('orbit:update:check', async () => (await loaded()).checkNow())
-  ipcMain.handle('orbit:update:install', async () => (await loaded()).install())
+  trustedHandle('orbit:update:version', () => version)
+  trustedHandle('orbit:update:state', async () => (await updater())?.state() ?? NO_UPDATE)
+  trustedHandle('orbit:update:check', async () => (await loaded()).checkNow())
+  trustedHandle('orbit:update:install', async () => (await loaded()).install())
 }
 
 /**
@@ -1519,12 +1672,12 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
  * them read is saved, and a change reaches the renderer as a 'notifications' event (the store's onChange).
  */
 export function registerNotificationsIpc(notifications: Pick<Notifications, 'list' | 'markAllRead'>, releaseNotes: () => ReleaseNotes): void {
-  ipcMain.handle('orbit:notifications:list', () => notifications.list())
+  trustedHandle('orbit:notifications:list', () => notifications.list())
   // Anything but a whole number marks no session's notification read, and anything but a version no update.
-  ipcMain.handle('orbit:notifications:markAllRead', (_e, shown: unknown) => {
+  trustedHandle('orbit:notifications:markAllRead', (_e, shown: unknown) => {
     const sessions = isRecord(shown) && Number.isSafeInteger(shown['sessions']) ? (shown['sessions'] as number) : null
     const update = isRecord(shown) && typeof shown['update'] === 'string' ? shown['update'] : null
     notifications.markAllRead({ sessions, update })
   })
-  ipcMain.handle('orbit:releaseNotes:list', () => releaseNotes())
+  trustedHandle('orbit:releaseNotes:list', () => releaseNotes())
 }

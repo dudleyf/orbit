@@ -43,7 +43,11 @@ it('loads on first open and gives the terminal screen and focus only to the sess
   await screen.findByRole('button', { name: 'End this terminal' })
   expect(list.mock.calls).toEqual([[second]])
   expect(open).not.toHaveBeenCalled()
-  expect(showTerminal).toHaveBeenCalledExactlyOnceWith(bridge, existing.id, sessionKey(second), expect.any(HTMLElement), expect.any(Function))
+  // Formatting the bridge as an assertion argument calls plugins.inspect() as a custom formatter.
+  expect(showTerminal).toHaveBeenCalledTimes(1)
+  const [owner, ...args] = showTerminal.mock.calls[0]!
+  expect(owner).toBe(bridge)
+  expect(args).toEqual([existing.id, sessionKey(second), expect.any(HTMLElement), expect.any(Function)])
   expect(focusTerminal).toHaveBeenCalledExactlyOnceWith(existing.id)
   expect(screen.getByRole('region', { name: 'Terminal' })).toHaveStyle({ height: '240px' })
 })

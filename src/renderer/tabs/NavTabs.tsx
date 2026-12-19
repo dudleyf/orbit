@@ -1,18 +1,18 @@
 import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { Bot, Globe, House, ListTodo, MoonStar, type LucideIcon } from 'lucide-react'
+import { Bot, Globe, House, ListTree, ListTodo, MoonStar, Puzzle, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './NavTabs.module.css'
-import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
+import { AGENTS, BOARD, FOR_YOU, LINEAR, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { FoldButton } from '../board/status'
 import { RailEdge } from './RailEdge'
 import { RAIL_DEFAULT, RAIL_ICONS } from './railSize'
 
 export interface NavTabsProps {
-  /** What is showing: the board, Tasks, Agents, Sites or Shifts; null lights no tab (Settings covers the view). */
+  /** What is showing: the board, Linear, Tasks, Agents, Sites or Shifts; null lights no tab (Settings covers the view). */
   view: View | null
   layout: Layout
   /**
@@ -27,6 +27,7 @@ export interface NavTabsProps {
   /** Folds the rail to its icons, or unfolds it; without it the rail has no fold button. */
   onRailLabels?(labels: NavLabels): void
   onSelect(view: View): void
+  plugins?: readonly { key: string; label: string; projects?: boolean }[]
   /** Open todos due today or earlier; shown on the Tasks tab only when above zero. */
   forYouCount?: number
   /** What runs now and is known live (runningNow's jobs and liveRunningAgents); shown on the Agents tab only when above zero. */
@@ -46,12 +47,13 @@ export interface NavTabsProps {
 }
 
 /**
- * The tabs, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
+ * The tabs, in order, in the rail and the strip alike: the board, Linear, Tasks' todos (with its count of due
  * follow-ups), Agents (what runs without Chad), Sites (the pages his agents published), and Shifts (work queued to run
  * later as ordinary sessions, read back in a morning brief).
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
+  { view: LINEAR, name: 'Linear', Icon: ListTree },
   { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: AGENTS, name: 'Agents', Icon: Bot },
   { view: SITES, name: 'Sites', Icon: Globe },
@@ -73,6 +75,7 @@ export function NavTabs({
   onRailWidth,
   onRailLabels,
   onSelect,
+  plugins = [],
   forYouCount = 0,
   agentsCount = 0,
   controls,
@@ -84,6 +87,12 @@ export function NavTabs({
 }: NavTabsProps) {
   // A picked run's brief is still the Shifts tab.
   const current = view ? viewKey(view.kind === 'shifts' ? SHIFTS : view) : ''
+  const projects = plugins.find(item => item.projects)
+  const fixed = FIXED.map(tab => tab.view.kind === 'linear' && projects
+    ? { ...tab, view:{kind:'plugin',plugin:projects.key} as View, name:projects.label } : tab)
+  const tabs: FixedTab[] = [...fixed, ...plugins.filter(item => item !== projects).map(({ key, label }) => ({
+    view: { kind: 'plugin', plugin: key } as View, name: label, Icon: Puzzle,
+  }))]
   const counts: TabCounts = { [viewKey(FOR_YOU)]: forYouCount, [viewKey(AGENTS)]: agentsCount }
   // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
@@ -94,7 +103,7 @@ export function NavTabs({
   const tip = (name: string) => (iconOnly ? name : undefined)
   return layout === 'top' ? (
     <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
-      <TopTabs tabs={FIXED} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
+      <TopTabs tabs={tabs} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
       {title && (
         <div className={styles.stripCenter}>
           <StripTitle title={title} tickets={titleTickets} />
@@ -126,7 +135,7 @@ export function NavTabs({
         className={styles.vertical}
         value={current}
         onValueChange={(v) => onSelect(viewFromKey(v))}
-        items={FIXED.map((t) => ({
+        items={tabs.map((t) => ({
           value: viewKey(t.view),
           label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} />,
           tooltip: tip(t.name),
@@ -241,7 +250,7 @@ function StripTitle({ title, tickets }: { title: string; tickets?: LinearTicket[
 }
 
 /**
- * Home's, Tasks', Agents', Sites' or Shifts' name, or its icon with the name kept for screen readers; its count after it when
+ * Home's, Linear's, Tasks', Agents', Sites' or Shifts' name, or its icon with the name kept for screen readers; its count after it when
  * above zero (Tasks' due and overdue follow-ups, Agents' running count). The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
  * heavier only when chosen.
  */
@@ -264,7 +273,7 @@ function FixedLabel({
           <VisuallyHidden>{name}</VisuallyHidden>
         </>
       ) : emphasis ? (
-        <Text variant="body-emphasis-sm" tone="inherit" as="span">
+        <Text variant="body-emphasis-sm" tone="inherit" as="span" className={styles.title}>
           {name}
         </Text>
       ) : (

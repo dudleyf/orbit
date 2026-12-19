@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { CardSignals } from '../state/signals'
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { CircleMinus, Layers, Ungroup } from 'lucide-react'
@@ -16,10 +17,11 @@ import type { BoardActions } from './Board'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
-import { FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
+import { FoldedRows, FoldToggle, FRESH_MS, LinkButton, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine, type CardLinks } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
 
 export interface GroupCardProps {
+  links?: CardLinks
   /**
    * The group's card: lifted to its most pressing member, its members newest first (arrangeBoard), each keeping its row
    * while it stays in its column, except on a card in Previous work (steadyOrder).
@@ -34,6 +36,7 @@ export interface GroupCardProps {
   board: Pick<BoardActions, 'rename' | 'ungroup' | 'pin' | 'leave'>
   /** Opens a member's thread inside Orbit. */
   onView(row: OutsideRow): void
+  sessionExtensions?(row: OutsideRow): ReactNode
   onApprove?: ApproveAction
   /** Opens a member in the app it lives in. */
   onOpen(id: string): Promise<unknown>
@@ -56,11 +59,13 @@ export interface GroupCardProps {
  */
 export function GroupCard({
   card,
+  links,
   now,
   naming = false,
   onNamed = () => {},
   board,
   onView,
+  sessionExtensions,
   onApprove,
   onOpen,
   onSetDone,
@@ -123,12 +128,14 @@ export function GroupCard({
         {members.map((member) => (
           <MemberRow
             key={member.row.id}
+            links={links}
             member={member}
             pinned={pinned}
             now={now}
             busy={busy}
             drag={memberDrag?.(member.row)}
             onView={onView}
+            sessionExtensions={sessionExtensions}
             onOpen={(id) => void run(() => onOpen(id))}
             onSetDone={(row, done) => void run(() => onSetDone(row, done))}
             onLeave={(key) => void run(() => board.leave(key))}
@@ -171,22 +178,26 @@ export function GroupLabel({ name, edit, busy }: { name: string; edit: ReturnTyp
  */
 function MemberRow({
   member,
+  links,
   pinned,
   now,
   busy,
   drag,
   onView,
+  sessionExtensions,
   onOpen,
   onSetDone,
   onLeave,
 }: {
   member: SessionFamily
+  links?: CardLinks
   /** Its group is pinned: a done member stays in Recent. */
   pinned: boolean
   now: number
   busy: boolean
   drag?: HTMLAttributes<HTMLElement>
   onView(row: OutsideRow): void
+  sessionExtensions?(row: OutsideRow): ReactNode
   onOpen(id: string): void
   onSetDone(row: OutsideRow, done: boolean): void
   onLeave(cardKey: string): void
@@ -199,6 +210,8 @@ function MemberRow({
       rowProps={drag}
       label={line}
       row={row}
+      links={links}
+      showDestination
       placement={placement}
       ownPlacement={ownPlacement}
       opens={familyOpens(member)}
@@ -213,14 +226,18 @@ function MemberRow({
         )
       }
       below={
-        open && children.length > 0 && (
-          <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
-            <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />
-          </ul>
-        )
+        <>
+          {sessionExtensions?.(row)}
+          {open && children.length > 0 && (
+            <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
+              <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} sessionExtensions={sessionExtensions} />
+            </ul>
+          )}
+        </>
       }
       actions={
         <>
+          {links && <LinkButton row={row} links={links} disabled={busy} />}
           <DoneCheck title={line} done={ownPlacement.done} pinned={pinned} disabled={busy} onToggle={() => onSetDone(row, !ownPlacement.done)} />
           <HoverTooltip content="Remove from group" focusable={false}>
             <Button

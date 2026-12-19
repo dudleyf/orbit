@@ -3,7 +3,11 @@
  * that run keeper or the Codex watcher, out of the Dock, and exits with its code; nothing of the app loads. Any other
  * launch is the app (./app). The choice comes first, before any of the app's modules load.
  */
-import { app, dialog } from 'electron'
+import { app, dialog, protocol } from 'electron'
+import { ATTACHMENT_SCHEME } from '../shared/attachments'
+import { LOCAL_IMAGE_SCHEME } from '../shared/localImages'
+import { localAcceptancePaths } from './plugins/acceptanceMode'
+import { PLUGIN_SCHEME } from './plugins/protocol'
 import { errorMessage } from '../shared/errors'
 import { dispatchMain, keeperLauncher } from './keeper/mode'
 
@@ -25,8 +29,35 @@ dispatchMain(process.argv, {
     )
   },
   startApp: () => {
+    // Register before Electron is ready, including when fixture startup defers loading Orbit.
+    protocol.registerSchemesAsPrivileged([
+      { scheme: PLUGIN_SCHEME, privileges: { standard: true, secure: true } },
+      { scheme: ATTACHMENT_SCHEME, privileges: { standard: true, secure: true } },
+      { scheme: LOCAL_IMAGE_SCHEME, privileges: { standard: true, secure: true } },
+    ])
+    const start = async () => {
+      const fixture = localAcceptancePaths(process.env, process.argv)
+      if (fixture) {
+        process.env['ORBIT_HOME'] = fixture.data
+        app.setName('Orbit Plugin Acceptance')
+        app.setPath('userData', fixture.electron)
+        app.setPath('sessionData', fixture.electron)
+        try {
+          // Electron needs the account home for native Keychain initialization. Orbit loads
+          // after the switch because some provider modules resolve their home at import time.
+          await app.whenReady()
+          const { safeStorage } = await import('electron')
+          await safeStorage.isAsyncEncryptionAvailable()
+        } finally {
+          process.env.HOME = fixture.home
+          app.setPath('home', fixture.home)
+          app.setPath('appData', fixture.home)
+        }
+      }
+      await import('./app')
+    }
     // A throw while the app loads is shown, as Electron shows one thrown by a main entry, rather than lost.
-    import('./app').catch((err: unknown) => {
+    start().catch((err: unknown) => {
       console.error(err)
       dialog.showErrorBox('Orbit could not start', errorMessage(err))
       app.exit(1)

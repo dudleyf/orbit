@@ -551,7 +551,7 @@ export class ManagedRuns {
           first = { runId: created.id, delivery: 'pending' }
           this.write(ref.id, { ...attempt, runId: created.id })
           attachManagedAttempt(this.sessions.db, attemptId, created.id)
-        }, undefined, guard)
+        }, { beforeFirstWrite: guard })
       }
       writeAttempt({ at, state: 'sent' })
     } catch (err) {

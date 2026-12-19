@@ -255,6 +255,27 @@ describe('parseSessionRef and parseNewSession', () => {
 })
 
 describe('startSession', () => {
+  it('sends a reference once in the first message and reads commands only from the user’s words', async () => {
+    const input = { ...valid(), text: 'Please /simplify this', images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }] }
+    const reference = '<orbit_context>\nReference /deploy\n</orbit_context>'
+    const classify = async () => { throw new Error('Prepared messages are not commands') }
+    const run = await startSession(deps, input, classify, undefined, { reference })
+    const text = input.text + '\n\n' + reference
+    expect(runInstruction(db, run.id)).toBe(input.text)
+    expect(claude.callsOf('start')).toMatchObject([{ firstMessage: text, mentions: ['simplify'], images: [{ mediaType: 'image/png' }] }])
+    expect(claude.callsOf('start')[0].command).toBeUndefined()
+    const messages = listEventsForRun(db, run.id).filter(e => e.type === 'message')
+    expect(messages).toMatchObject([{ role: 'user', text }])
+    expect(runRows(db, root, [])[0]).toMatchObject({ title: input.text, firstMessage: input.text })
+  })
+
+  it('cleans up a Scratch folder if the creation callback rolls back', async () => {
+    const reject = () => { throw new Error('Link refused') }
+    await expect(startSession(deps, { ...valid(), folder: SCRATCH }, undefined, reject, { reference: 'Reference' })).rejects.toThrow('Link refused')
+    expect(readdirSync(scratchRoot())).toEqual([])
+    expect(db.prepare('SELECT id FROM runs').all()).toEqual([])
+  })
+
   it('starts a run in the folder with the chosen model and profile', async () => {
     const run = await startSession(deps, valid())
     expect(run).toMatchObject({ folder, model: 'claude-opus-5-5', permissionProfile: 'full', status: 'running' })

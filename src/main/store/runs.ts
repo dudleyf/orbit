@@ -1,3 +1,4 @@
+import { rekeyRecords } from "../plugins/records"
 import { randomUUID } from 'node:crypto'
 import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
@@ -15,6 +16,7 @@ import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { rekeyCard } from './board'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
 import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
+import { rekeyCardLinks } from './linearCardLinks'
 import type { SyncState } from './sessionTitles'
 
 interface RunRow {
@@ -563,8 +565,12 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string)
     if (!run) return false
     if (run.native_ref !== nativeRef) stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
     trackOrbitSession(db, runId)
-    // The same ref gives the same key, which rekeyCard leaves alone.
-    return rekeyCard(db, sessionCardKey(run.provider, run.native_ref, runId), sessionCardKey(run.provider, nativeRef))
+    if (run.native_ref === nativeRef) return false
+    const from = sessionCardKey(run.provider, run.native_ref, runId)
+    const to = sessionCardKey(run.provider, nativeRef)
+    rekeyRecords(db, from, to)
+    const linksMoved = rekeyCardLinks(db, runId, from, to)
+    return rekeyCard(db, from, to) || linksMoved
   })
 }
 
@@ -916,6 +922,8 @@ export interface BoardRun extends TurnStep {
   approvalId?: string
   /** The session it was started under, as provider:native_ref; null when none. */
   parentRef: string | null
+  /** The provider can report the parent after this session was filed as a run. */
+  outsideParentRef: string | null
 }
 
 /** How much of a step's text or summary is read for its one short line: room for whitespace it collapses. */
@@ -1007,6 +1015,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
   const rows = stmt(
     db,
     `SELECT ${RUN_COLUMNS},
+       CASE WHEN es.native_ref = r.native_ref THEN es.parent_ref END AS outside_parent_ref,
        approval.id AS approval_id,
        CASE WHEN r.provider IN ('dot', 'codex') THEN approval.prompt END AS approval_prompt,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
@@ -1025,6 +1034,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     approval_prompt: string | null
     open_question: number
     parent_ref: string | null
+    outside_parent_ref: string | null
   })[]
   return rows.map((r) => {
     const run = toRun(r)
@@ -1045,6 +1055,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
       ...(waitingReason ? { waitingReason } : {}),
       ...(id && canApprove ? { approvalId: id } : {}),
       parentRef: r.parent_ref,
+      outsideParentRef: r.outside_parent_ref,
       ...toTurnStep(r),
     }
   })

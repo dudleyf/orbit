@@ -42,7 +42,7 @@ import { readThreadRecord, threadRecordRevision, type ThreadRecord } from './out
 import { WriterHeldError, type DeliveryGuard } from './providers/types'
 import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
-import { iso } from './store/db'
+import { afterCommit, iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
 import { appendEvent, dotRunOf, getRun, hasNewerTurnActivity, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
@@ -61,6 +61,10 @@ import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
 export interface SessionsDeps {
+  pluginSource?: string
+  pluginOwner?: object
+  pluginApprovalRevision?: string
+  pluginCurrent?: () => boolean
   db: DatabaseSync
   supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> &
     Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
@@ -324,8 +328,12 @@ export async function startSession(
   typed: TypedMessage = async (_target, message) => message,
   /** Told the run's row exists (written, its CLI not yet started); nothing is when the start refuses before that. */
   onCreated?: (run: Run) => void,
-  workerSignal?: AbortSignal,
-  beforeFirstWrite?: DeliveryGuard,
+  { workerSignal, beforeFirstWrite, reference }: {
+    workerSignal?: AbortSignal
+    beforeFirstWrite?: DeliveryGuard
+    /** Prepared by main after checking the latest Linear issue. Never read from renderer input. */
+    reference?: string
+  } = {},
 ): Promise<Run> {
   const s = parseNewSession(input)
   if (s.agentInterview && (s.parent || s.command || PROVIDER_TRAITS[s.provider].oneConversation))
@@ -335,15 +343,16 @@ export async function startSession(
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
   const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider, s.model) : null
   const message = await acceptMessage(s.text, s.images)
+  const context = fork?.kind === 'context' ? fork.context : reference
+  let created = false
   return sendOrDiscard(message, async () => {
-    // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command, but the `/name` words
+    // A first message prepared around Chad's words is Orbit's, never a command, but the `/name` words
     // in his words are his (read now, before the context joins them). A Scratch session's commands are any scratch
     // folder's, so they are checked before its folder is made.
-    const first = s.agentInterview || fork?.kind === 'context'
+    const first = s.agentInterview || context !== undefined
       ? mentioned(message)
       : await typed({ provider: s.provider, folder: s.folder }, message, s.command)
     const scratch = s.folder === SCRATCH ? newScratchFolder() : null
-    let created = false
     try {
       return await deps.supervisor.startRun(s.provider, first, {
         model: s.model,
@@ -355,13 +364,14 @@ export async function startSession(
         ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
         ...(s.agentInterview && { firstMessage: joinParagraphs(message.text, INTERVIEW) }),
-        ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
+        ...(context !== undefined ? { firstMessage: joinParagraphs(message.text, context) } : {}),
         workerSignal,
         ...(beforeFirstWrite && { beforeFirstWrite }),
         onCreated: (run) => {
           if (s.delegation && !parent) setSetting(deps.db, delegationRunKey(run.id), s.delegation)
           onCreated?.(run)
-          created = true
+          // A committed run keeps its files even if its acknowledgement never gets back.
+          afterCommit(deps.db, () => { created = true })
         },
       })
     } catch (err) {
@@ -369,7 +379,7 @@ export async function startSession(
       if (scratch && !created) rmSync(scratch, { recursive: true, force: true })
       throw err
     }
-  }, isRecorded)
+  }, (err) => created || isRecorded(err))
 }
 
 // Append the interview instructions only on the first turn. The provider transcripts hide Orbit context.

@@ -258,8 +258,36 @@ CREATE TABLE IF NOT EXISTS weekly_hours (
   previous_ratio REAL
 );
 
+-- An explicit launch is independent of the tickets a session's tools later read or create.
+CREATE TABLE IF NOT EXISTS linear_session_links (
+  run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  issue_id TEXT,
+  project_id TEXT,
+  CHECK ((issue_id IS NULL) <> (project_id IS NULL))
+);
+
+-- Editable links follow the session card. The original run receipt above stays intact for retries.
+CREATE TABLE IF NOT EXISTS linear_card_links (
+  card_key TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  primary_id TEXT,
+  project_id TEXT,
+  related_ids TEXT NOT NULL CHECK (json_type(related_ids) = 'array'),
+  source TEXT NOT NULL CHECK (source IN ('manual', 'title', 'message', 'worktree', 'branch')),
+  started_at INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  PRIMARY KEY (card_key, workspace_id, user_id),
+  CHECK (primary_id IS NULL OR project_id IS NULL),
+  CHECK (source = 'manual' OR primary_id IS NOT NULL OR (source = 'title' AND project_id IS NOT NULL)),
+  CHECK ((source = 'manual' AND (primary_id IS NOT NULL OR project_id IS NOT NULL)) OR json_array_length(related_ids) = 0)
+);
+
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and
--- results (Orbit has no Linear connection). Two clocks: title, description and url are guarded by updated_at, Linear's
+-- results. Two clocks: title, description and url are guarded by updated_at, Linear's
 -- updatedAt as a result gave it (ISO text); status and status_type by state_at, the time that state held (a result's
 -- updatedAt, else its result line's time; for the refresh lookup, when the lookup started; null when unknown, and a
 -- state of unknown time only fills a ticket with none). url is null until a result names it (get_issue and list_issues
@@ -855,6 +883,38 @@ CREATE TABLE IF NOT EXISTS shift_items (
 CREATE INDEX IF NOT EXISTS shift_items_group ON shift_items(group_id);
 CREATE INDEX IF NOT EXISTS shift_items_shift_run ON shift_items(shift_run_id);
 CREATE INDEX IF NOT EXISTS shift_items_run ON shift_items(run_id);
+
+-- Host-owned plugin state. The active and rollback references switch together.
+CREATE TABLE IF NOT EXISTS plugin_installations (
+  plugin_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL
+);
+
+-- Records survive updates and disabled periods. The install's removal erases all accounts.
+CREATE TABLE IF NOT EXISTS plugin_records (
+  plugin_id TEXT NOT NULL REFERENCES plugin_installations(plugin_id) ON DELETE CASCADE,
+  source TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
+  revision INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (source, workspace, account)
+);
+CREATE TABLE IF NOT EXISTS plugin_origins (
+  plugin_id TEXT NOT NULL REFERENCES plugin_installations(plugin_id) ON DELETE CASCADE,
+  source TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES linear_session_links(run_id) ON DELETE CASCADE,
+  PRIMARY KEY (source, run_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_erased (source TEXT PRIMARY KEY);
+
+-- Kept on request across uninstall. Restore only after fresh consent to the same GitHub source.
+CREATE TABLE IF NOT EXISTS plugin_retained_records (
+  plugin_id TEXT NOT NULL, source TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
+  revision INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (source, workspace, account)
+);
+CREATE TABLE IF NOT EXISTS plugin_retained_origins (
+  plugin_id TEXT NOT NULL, source TEXT NOT NULL,
+  run_id TEXT NOT NULL REFERENCES linear_session_links(run_id) ON DELETE CASCADE,
+  PRIMARY KEY (source, run_id)
+);
 
 -- The turn authorized to delegate, and each worker it started. Keep the limits across a relaunch.
 CREATE TABLE IF NOT EXISTS delegation_turns (

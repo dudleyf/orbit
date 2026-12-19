@@ -24,6 +24,7 @@ import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder, gitProgressOf } from '../store/gitProgress'
+import { linksByCard } from '../store/linearSessions'
 import { shiftLinks } from '../store/shifts'
 import { createRun, getRun, listBoardRuns, type TurnStep } from '../store/runs'
 import { ticketsBySession, ticketsForSession } from '../store/tickets'
@@ -216,6 +217,7 @@ export function outsideRows(
       seenAt: iso(s.seenAt),
       markedDoneAt: iso(s.markedDoneAt),
       parentId,
+      ...(s.parentRef ? { hasParent: true as const } : {}),
       ...(dotOwnWork(s.provider, s.nativeRef, parentKey, parentId, dotWork) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
@@ -255,10 +257,14 @@ export function runRows(
   const rowByRef = sharedRefs ?? (needsParent ? boardRowsByRef(db) : new Map<string, string>())
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
   const shifts = placementOnly ? null : shiftLinks(db)
-  return runs.map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
+  const links = placementOnly ? null : linksByCard(db)
+  return runs.map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, outsideParentRef, ...turn }) => {
     const at = placementOnly ? null : work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
     const linked = !placementOnly && run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
-    const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
+    const parentKey = parentRef ?? (outsideParentRef && parentKeyOf(run.provider, outsideParentRef))
+    const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentKey)
+    const cardKey = sessionCardKey(run.provider, run.nativeRef, run.id)
+    const linear = links?.get(cardKey)
     const step = runStep(run, turn)
     const firstMessage = firstLine(instruction)
     const { url, resume } = placementOnly ? { url: null, resume: null } : runOpenWays(sources, run)
@@ -293,8 +299,10 @@ export function runRows(
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,
       markedDoneAt: doneAt,
       parentId,
-      ...(dotOwnWork(run.provider, run.nativeRef, parentRef, parentId, dotWork) ? { dotTask: true as const } : {}),
-      cardKey: sessionCardKey(run.provider, run.nativeRef, run.id),
+      ...(parentKey ? { hasParent: true as const } : {}),
+      ...(dotOwnWork(run.provider, run.nativeRef, parentKey, parentId, dotWork) ? { dotTask: true as const } : {}),
+      cardKey,
+      ...(linear ? { linear } : {}),
       ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(linked),

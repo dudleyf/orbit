@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import shortcut from '../../examples/session-shortcut/manifest.json'
+import { pluginKey, type InstalledPlugin } from '../../src/shared/plugins/install'
+import { ORBIT_PLUGIN_API_VERSION, parseManifest, PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
+import type { ProjectNotice } from '../../src/shared/plugins/projects'
+import type { ChangeEvent } from '../../src/shared/types'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { fakeDeps } from './voiceFakes'
 import { App } from '../../src/renderer/App'
@@ -7,8 +12,8 @@ import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orb
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
 import { deferred } from '../deferred'
 import { attachedFiles } from './attached'
-import { sessionRow, sideRow } from './familyPanel'
-import { launching, pasteFiles, todo } from './helpers'
+import { findFamilyPanel, sessionRow, sideRow } from './familyPanel'
+import { launching, outsideRow, pasteFiles, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
@@ -355,11 +360,114 @@ describe('App', () => {
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('a stored view key that names no view opens the board, under Home, Tasks, Agents, Sites and Shifts', async () => {
+  it('reads Linear only on entry and restores the tab and project on restart', async () => {
+    const bridge = homeBridge()
+    const catalog = vi.spyOn(bridge.linear, 'catalog')
+    const issues = vi.spyOn(bridge.linear, 'issues')
+    const preview = vi.spyOn(bridge.linear, 'preview')
+    const first = render(<App bridge={bridge} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    await viaTasks()
+    expect(catalog).not.toHaveBeenCalled()
+    expect(issues).not.toHaveBeenCalled()
+    expect(preview).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('tab', { name: 'Linear' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Projects' }))
+    expect(issues).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('option', { name: 'Reporting infrastructure' }))
+    await screen.findByText('Reporting pipeline')
+    expect(await bridge.settings.get('ui.selected')).toBe('linear')
+    first.unmount()
+    render(<App bridge={bridge} />)
+    await screen.findByText('Reporting pipeline')
+    expect(screen.getByRole('tab', { name: 'Linear' })).toHaveAttribute('aria-selected', 'true')
+    expect(issues).toHaveBeenCalledTimes(2)
+    expect(preview).not.toHaveBeenCalled()
+    const open = vi.spyOn(bridge, 'openExternal').mockResolvedValue(undefined)
+    fireEvent.click(screen.getByText('ENG-8'))
+    expect(open).toHaveBeenCalledWith('https://linear.app/example/issue/ENG-8')
+  })
+
+  it('returns from a waiting child through the side panel to the same Linear search, folds and scroll', async () => {
+    const linear = sampleSeed().linear!
+    const { scope } = linear.catalog
+    const issue = linear.issues.find(row => row.key === 'ENG-10')!
+    const link = { ...scope, issueId: issue.id, startedAt: Date.now() }
+    const top = outsideRow({ id: 'parent', title: 'Review handlers', linear: link })
+    const child = outsideRow({ id: 'child', title: 'Check export', parentId: top.id, needsYou: true, waitingReason: 'approval' })
+    const at = new Date().toISOString()
+    const old = outsideRow({ id: 'old', title: 'Earlier work', linear: link, lastActivityAt: at, markedDoneAt: at })
+    const bridge = createFixtureBridge({
+      linear, outside: [top, child, old],
+      settings: { ...SETTLED, 'ui.selected': 'linear', [`linear.${scope.workspaceId}.${scope.userId}.project`]: issue.projectId },
+    })
+    render(<App bridge={bridge} />)
+    const scroll = () => screen.getByRole('region', { name: 'Project issues' })
+    const button = (name: string | RegExp) => screen.findByRole('button', { name })
+    fireEvent.click(await button('Collapse ENG-8'))
+    fireEvent.scroll(scroll(), { target: { scrollTop: 123 } })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'eng-10' } })
+    fireEvent.scroll(scroll(), { target: { scrollTop: 36 } })
+    fireEvent.click(await button('Open Check export'))
+    expect(sideRow(await findFamilyPanel(), 'Check export')).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(sessionRow(await findFamilyPanel()))
+    fireEvent.click(await button('Linear'))
+    await screen.findByText('Migrate endpoints')
+    expect(screen.getByRole('searchbox')).toHaveValue('eng-10')
+    expect(scroll().scrollTop).toBe(36)
+    expect(await button(/Earlier sessions/)).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(await button('Clear search'))
+    expect(scroll().scrollTop).toBe(123)
+    fireEvent.click(await button('Expand ENG-8'))
+
+    fireEvent.click(await button('Open Check export'))
+    fireEvent.click(await button('Mark done'))
+    await waitFor(async () => expect(sideRow(await findFamilyPanel(), 'Check export')).toHaveAttribute('aria-current', 'true'))
+    fireEvent.click(sessionRow(await findFamilyPanel()))
+    fireEvent.click(await button('Mark done'))
+    expect(await screen.findByText('Migrate endpoints')).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Linear project totals' })).toHaveTextContent('0 working · 0 needs you')
+    fireEvent.click(await button(/Earlier sessions/))
+    fireEvent.click(await button('Open Review handlers'))
+    expect(await button('Linear')).toBeVisible()
+    await backHome()
+    fireEvent.click(await button('Open Review handlers'))
+    expect(await button('Home')).toBeVisible()
+  })
+
+  it('keeps a 31-day-old Linear parent in the waiting child’s panel after the child is marked done', async () => {
+    const linear = sampleSeed().linear!
+    const { scope } = linear.catalog
+    const issue = linear.issues.find(row => row.key === 'ENG-10')!
+    const startedAt = Date.now() - 31 * 86_400_000
+    const top = outsideRow({
+      id: 'archived', title: 'Report migration', lastActivityAt: new Date(startedAt).toISOString(),
+      linear: { ...scope, issueId: issue.id, startedAt },
+    })
+    const child = outsideRow({ id: 'fresh', title: 'Verify exports', parentId: top.id, needsYou: true, waitingReason: 'approval' })
+    const bridge = createFixtureBridge({
+      linear, outside: [top, child],
+      settings: { ...SETTLED, 'ui.selected': 'linear', [`linear.${scope.workspaceId}.${scope.userId}.project`]: issue.projectId },
+    })
+    render(<App bridge={bridge} />)
+    await screen.findByRole('button', { name: 'Migrate endpoints' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Verify exports' }))
+    const done = await screen.findByRole('button', { name: 'Mark done' })
+    expect(sessionRow(await findFamilyPanel())).not.toHaveAttribute('aria-current', 'true')
+    fireEvent.click(done)
+    await waitFor(() => expect(done).toHaveAttribute('aria-pressed', 'true'))
+    expect(sideRow(await findFamilyPanel(), 'Verify exports')).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(sessionRow(await findFamilyPanel()))
+    fireEvent.click(await screen.findByRole('button', { name: 'Linear' }))
+    expect(await screen.findByText(/Earlier sessions/)).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Linear project totals' })).toHaveTextContent('0 working · 0 needs you')
+  })
+
+  it('a stored view key that names no view opens the board, under Home, Linear, Tasks, Agents, Sites and Shifts', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     const nav = screen.getByRole('tablist', { name: 'Navigation' })
-    await waitFor(() => expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites', 'Shifts']))
+    await waitFor(() => expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', 'Linear', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites', 'Shifts']))
     expect(within(nav).getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
     const main = within(screen.getByRole('main'))
     expect(await main.findByRole('listitem', { name: 'Rebuild the pricing workbook model' })).toBeInTheDocument()
@@ -547,6 +655,89 @@ describe('App: Add to a shift from every box', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Shifts' }))
     expect(await main().findByText('Draft the March changelog')).toBeInTheDocument()
   })
+})
+
+it('drops queued Home labels when trust changes and only accepts notices from the current revision', async () => {
+  const row = outsideRow({ id: 'plugin-home-row', title: 'Test Home references' })
+  const fixture = homeBridge()
+  fixture.addOutside(row)
+  const initial = 'a'.repeat(64) + ':1'
+  const approvedAgain = 'a'.repeat(64) + ':3'
+  let installed: InstalledPlugin = {
+    source: { repositoryId: '1', ownerId: '2', pluginId: 'fixture-linear' },
+    publisher: 'fixture', repository: 'fixture/linear', url: 'https://github.com/fixture/linear/releases/tag/v1.0.0',
+    manifest: parseManifest({
+      ...shortcut, id: 'fixture-linear', name: 'Projects fixture', orbitApi: '^1.1.0', grants: PROJECT_GRANTS,
+      contributes: { ...shortcut.contributes, tabs: [{ ...shortcut.contributes.tabs[0]!, label: 'Projects' }] },
+    }, ORBIT_PLUGIN_API_VERSION),
+    trust: { status: 'local', changes: [] }, enabled: true, rollbackVersion: null, hasSavedConnectorData: false,
+    approvalRevision: initial,
+  }
+  const changes = new Set<(event: ChangeEvent) => void>()
+  const notices = new Set<(event: ProjectNotice) => void>()
+  const bridge = {
+    ...fixture,
+    plugins: { ...fixture.plugins, list: vi.fn(async () => [installed]) },
+    pluginSurface: {
+      ...fixture.pluginSurface, open: vi.fn(async () => ({ returnAvailable: false })),
+      onProjects: (cb: (notice: ProjectNotice) => void) => {
+        notices.add(cb)
+        return () => { notices.delete(cb) }
+      },
+    },
+    onChange: (cb: (event: ChangeEvent) => void) => {
+      changes.add(cb)
+      const off = fixture.onChange(cb)
+      return () => { changes.delete(cb); off() }
+    },
+  }
+  await renderHome(bridge)
+  const source = pluginKey(installed.source)
+  const scope = { workspaceId: crypto.randomUUID(), userId: crypto.randomUUID() }
+  const issueId = crypto.randomUUID()
+  const sendLabel = (approvalRevision: string, key: string) => {
+    for (const notice of notices) notice({
+      kind: 'labels', source, approvalRevision, scope, workspaceSlug: 'fixture',
+      labels: [{ cardKey: row.cardKey, issue: {
+        id: issueId, key, title: key, url: 'https://linear.app/fixture/issue/' + key, projectId: null,
+        status: 'Todo', statusType: 'unstarted',
+      } }],
+    })
+  }
+  const projectTab = () => screen.findByRole('tab', { name: 'Projects' })
+  const change = () => { for (const listener of changes) listener({ kind: 'plugins', source }) }
+  const chip = (key: string) => screen.queryByRole('button', { name: new RegExp('Linear ticket ' + key) })
+
+  fireEvent.click(await projectTab())
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    sendLabel(initial, 'OLD-1')
+    change()
+    installed = { ...installed, approvalRevision: approvedAgain }
+    change()
+  })
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(2))
+  await backHome()
+  expect(chip('OLD-1')).not.toBeInTheDocument()
+
+  fireEvent.click(await projectTab())
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(3))
+  await act(async () => {
+    sendLabel(initial, 'OLD-2')
+    for (const notice of notices) notice({
+      kind: 'compose', source, approvalRevision: initial, scope,
+      project: { id: crypto.randomUUID(), key: 'OLD', name: 'Stale project draft' },
+    })
+  })
+  expect(screen.queryByRole('button', { name: 'View context' })).not.toBeInTheDocument()
+  await backHome()
+  expect(chip('OLD-2')).not.toBeInTheDocument()
+
+  fireEvent.click(await projectTab())
+  await waitFor(() => expect(bridge.pluginSurface.open).toHaveBeenCalledTimes(4))
+  await act(async () => { sendLabel(approvedAgain, 'NEW-1') })
+  await backHome()
+  expect(chip('NEW-1')).toBeVisible()
 })
 
 it('navigates to the exact session with its draft and branches from Home', async () => {

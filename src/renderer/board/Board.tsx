@@ -1,5 +1,5 @@
 import { Text } from '@orbit/design-system'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -13,7 +13,7 @@ import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
 import { GroupCard } from './GroupCard'
 import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { SessionCard, type SessionCardProps } from './SessionCard'
+import { SessionCard, type CardLinks, type SessionCardProps } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { useCardDrag } from './useCardDrag'
 
@@ -23,6 +23,7 @@ export interface BoardProps {
    * card is tracked in its column.
    */
   families?: SessionFamily[]
+  links?: CardLinks
   /** Opens an outside session in the app it lives in. */
   onOpenOutside?(id: string): Promise<unknown>
   /** Marks a session done (to Previous work, or Recent while pinned), or not done. */
@@ -31,6 +32,7 @@ export interface BoardProps {
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
+  sessionExtensions?(row: OutsideRow): ReactNode
   onApprove?: ApproveAction
   /** Shows a card's shift run on the Shifts tab; without it a card shows no shift line. */
   onViewShift?(shiftRunId: string): void
@@ -118,10 +120,12 @@ export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Ma
  */
 export function Board({
   families = NO_FAMILIES,
+  links,
   onOpenOutside = ignore,
   onSetRowDone = ignore,
   onRenameRow,
   onViewSession = noop,
+  sessionExtensions,
   onApprove,
   onViewShift,
   fold,
@@ -240,12 +244,14 @@ export function Board({
                     return (
                       <GroupCard
                         key={c.key}
+                        links={links}
                         card={c}
                         now={now}
                         naming={naming === c.group.id}
                         onNamed={() => setNaming(null)}
                         board={board}
                         onView={onViewSession}
+                        sessionExtensions={sessionExtensions}
                         onApprove={onApprove}
                         onOpen={onOpenOutside}
                         onSetDone={onSetRowDone}
@@ -262,6 +268,7 @@ export function Board({
                   return (
                     <SessionCard
                       key={c.key}
+                      links={links}
                       row={row}
                       sideSessions={children}
                       waitingOn={waitingOn}
@@ -279,6 +286,7 @@ export function Board({
                       onApprove={onApprove && handlers.onApprove}
                       onViewShift={onViewShift && handlers.onViewShift}
                       onRename={onRenameRow && handlers.onRename}
+                      sessionExtensions={sessionExtensions}
                       pinned={c.pinned}
                       // A session card on the board is in no group: grouped sessions sit on their group's card.
                       dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}

@@ -5,6 +5,7 @@ import { App } from '../../src/renderer/App'
 import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
 import { matchesHost } from '../../src/renderer/board/HostFilter'
+import { splitSessionTitle } from '../../src/renderer/board/sessionTitle'
 import * as startComposer from '../../src/renderer/composer/StartComposer'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { EMPTY_LAYOUT, pinnedOnBoard } from '../../src/shared/board'
@@ -31,6 +32,42 @@ describe('Board', () => {
   it('shows the four columns in order, oldest work first', () => {
     render(<BoardOf />)
     expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Previous work', 'Recent · Idle', 'Working', 'Needs you'])
+  })
+
+  it.each([false, true])('shows the verified project on Home without background reads (grouped: %s)', async (grouped) => {
+    const seed = sampleSeed()
+    const project = seed.linear!.catalog.projects[0]
+    const root = outsideRow({ id: 'project-root', title: 'Reporting work', provider: 'claude' })
+    const child = outsideRow({ id: 'project-child', title: 'Reporting child', parentId: root.id, hasParent: true })
+    const board = grouped ? { ...EMPTY_LAYOUT, groups: [{ id: 'reporting', label: 'Reporting' }], groupOf: { [root.cardKey]: 'reporting' } } : EMPTY_LAYOUT
+    const bridge = createFixtureBridge({ ...seed, board, outside: [root, child] })
+    const catalog = vi.spyOn(bridge.linear, 'catalog')
+    const links = vi.spyOn(bridge.linear, 'links')
+    const resolve = vi.spyOn(bridge.linear, 'resolve')
+    const lookup = vi.spyOn(bridge.linear, 'lookup')
+    const start = vi.spyOn(bridge.sessions, 'start')
+    const reply = vi.spyOn(bridge.sessions, 'reply')
+    render(<App bridge={bridge} />)
+    const members = grouped ? within(await screen.findByRole('list', { name: 'Sessions in Reporting' })) : screen
+    const card = await members.findByRole('listitem', { name: 'Reporting work' })
+    expect(card).not.toHaveTextContent(project.name)
+    expect(catalog).not.toHaveBeenCalled()
+    expect(links).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+    fireEvent.click(within(card).getByRole('button', { name: 'Link to Linear for Reporting work' }))
+    const editor = within(await screen.findByRole('dialog'))
+    fireEvent.click(await editor.findByRole('option', { name: project.name }))
+    fireEvent.click(editor.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(card).toHaveTextContent(project.name))
+    expect(await screen.findAllByRole('listitem', { name: 'Reporting work' })).toEqual([card])
+    expect(within(card).getByRole('button', { name: 'Manage Linear links for Reporting work' })).toHaveFocus()
+    expect(catalog).toHaveBeenCalledOnce()
+    expect(links).toHaveBeenCalledOnce()
+    expect(resolve).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
   })
 })
 
@@ -248,7 +285,13 @@ describe('Board tracks outside sessions', () => {
     expect(col('Working').getByRole('listitem', { name: 'Harbor development' }).querySelector('[data-worktree]')).toBeNull()
   })
 
-  it('a ticket chip sits before the title, and clicking it opens the ticket in Linear, not the thread', () => {
+  it('splits a single leading ticket key for display', () => {
+    expect(splitSessionTitle('ENG-10 — Review endpoint changes')).toEqual({ text: 'Review endpoint changes', key: 'ENG-10' })
+    expect(splitSessionTitle('[ENG-100] Check routes').key).toBe('ENG-100')
+    for (const raw of ['ENG-10', 'ENG-10 and ENG-11', 'Check ENG-10']) expect(splitSessionTitle(raw)).toEqual({ text: raw })
+  })
+
+  it('shows the title first and preserves the original for rename', () => {
     const ticket = {
       id: 'SAMPLE-7548',
       title: 'Make imports resumable',
@@ -258,14 +301,15 @@ describe('Board tracks outside sessions', () => {
       statusType: 'started' as const,
       updatedAt: null,
     }
+    const title = 'SAMPLE-7548 — Ticket ask'
     const onViewSession = vi.fn()
-    const { col } = setup({ onViewSession, outside: [...outside, session({ id: 'k', firstMessage: 'Ticket ask', tickets: [ticket] })] })
-    const card = col('Recent · Idle').getByRole('listitem', { name: 'Ticket ask' })
+    const { col } = setup({ onViewSession, outside: [...outside, session({ id: 'k', title, tickets: [ticket] })] })
+    const card = col('Recent · Idle').getByRole('listitem', { name: title })
     const chip = within(card).getByRole('button', { name: 'Linear ticket SAMPLE-7548, In Progress' })
-    const open = within(card).getByRole('button', { name: 'Open Ticket ask' })
-    // Beside the title's button, never inside it, and before it.
+    const open = within(card).getByRole('button', { name: 'Open ' + title })
+    expect(open.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(open.contains(chip)).toBe(false)
-    expect(chip.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(open).toHaveTextContent(/^Ticket ask$/)
     // One ticket: a click opens its page in Linear, with no menu between.
     const openExternal = vi.fn(async () => {})
     vi.stubGlobal('orbit', { ...window.orbit, openExternal })
@@ -273,8 +317,63 @@ describe('Board tracks outside sessions', () => {
     expect(openExternal).toHaveBeenCalledWith('https://linear.app/example-workspace/issue/SAMPLE-7548/move')
     expect(within(card).queryByRole('menu')).toBeNull()
     expect(onViewSession).not.toHaveBeenCalled()
+    fireEvent.click(within(card).getByRole('button', { name: 'Rename ' + title }))
+    expect(within(card).getByRole('textbox', { name: 'Session name' })).toHaveValue(title)
     // A card without tickets has no chip.
     expect(within(col('Working').getByRole('listitem', { name: 'Harbor development' })).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+  })
+
+  it('uses one verified reference per key', () => {
+    const issue = { id: 'issue-one', key: 'ENG-10', title: 'Review routes', projectId: null,
+      url: 'https://linear.app/example/issue/ENG-10', status: 'Blocked on review', statusType: 'started' as const }
+    const ticket = (id: string) => ({ id, title: id, url: null, status: null, statusType: null, description: null, updatedAt: null })
+    const root = session({ id: 'verified', title: 'ENG-10 — Review routes', tickets: [ticket('ENG-10'), ticket('ENG-11'), ticket('ENG-12')] })
+    const unverified = session({ id: 'unverified', title: '[ENG-100] Check routes' })
+    const links: NonNullable<BoardProps['links']> = {
+      book: { entries: { [root.cardKey]: { primary: issue.id, related: [], source: 'manual', startedAt: 0, revision: 1 } }, blocked: [] },
+      issues: new Map([[issue.id, issue]]), projectNames: new Map(), openLinks: vi.fn(),
+    }
+    const { col } = setup({ outside: [root, unverified], links })
+    const card = within(col('Recent · Idle').getByRole('listitem', { name: root.title! }))
+    expect(card.getAllByText('ENG-10', { exact: true })).toHaveLength(1)
+    expect(card.getByRole('button', { name: 'Linear ticket ENG-10, Blocked on review' })).toBeInTheDocument()
+    expect(card.getByText(/No project/)).toBeInTheDocument()
+    fireEvent.click(card.getByRole('button', { name: /2 Linear tickets/ }))
+    const menu = within(card.getByRole('menu'))
+    expect(menu.getByRole('menuitem', { name: /ENG-11/ })).toBeInTheDocument()
+    expect(menu.getByRole('menuitem', { name: /ENG-12/ })).toBeInTheDocument()
+    expect(menu.queryByRole('menuitem', { name: /ENG-10/ })).toBeNull()
+    const onlyTitle = within(col('Recent · Idle').getByRole('listitem', { name: unverified.title! }))
+    expect(onlyTitle.getByText('ENG-100', { exact: true })).toBeInTheDocument()
+    expect(onlyTitle.getByRole('button', { name: 'Open [ENG-100] Check routes' })).toHaveTextContent(/^Check routes$/)
+    expect(onlyTitle.queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+  })
+
+  it.each([
+    { workspaceSlug: 'example', ticketWorkspace: 'example', opens: true },
+    { workspaceSlug: 'example', ticketWorkspace: 'elsewhere', opens: false },
+    { workspaceSlug: undefined, ticketWorkspace: 'example', opens: false },
+  ])('reuses a created ticket only within the verified workspace ($workspaceSlug, $ticketWorkspace)', ({ workspaceSlug, ticketWorkspace, opens }) => {
+    const issue = { id: 'issue-one', key: 'ENG-10', title: 'Review routes', projectId: null }
+    const url = `https://linear.app/${ticketWorkspace}/issue/ENG-10/review-routes`
+    const root = session({ id: 'created-and-linked', title: 'ENG-10 — Review routes', tickets: [{
+      id: issue.key, title: issue.title, url, status: 'In Progress', statusType: 'started', description: null, updatedAt: null,
+    }] })
+    const links: NonNullable<BoardProps['links']> = {
+      workspaceSlug, book: { entries: { [root.cardKey]: { primary: issue.id, related: [], source: 'manual', startedAt: 0, revision: 1 } }, blocked: [] },
+      issues: new Map([[issue.id, issue]]), projectNames: new Map(), openLinks: vi.fn(),
+    }
+    const onViewSession = vi.fn()
+    const openExternal = vi.fn(async () => {})
+    vi.stubGlobal('orbit', { ...window.orbit, openExternal })
+    const { col } = setup({ outside: [root], links, onViewSession })
+    const card = within(col('Recent · Idle').getByRole('listitem', { name: root.title! }))
+    expect(card.getAllByText(issue.key, { exact: true })).toHaveLength(1)
+    const chip = card.getByRole('button', { name: 'Linear ticket ENG-10, ' + (opens ? 'In Progress' : 'state unknown') })
+    fireEvent.click(chip)
+    expect(openExternal.mock.calls).toEqual(opens ? [[url]] : [])
+    expect(onViewSession).not.toHaveBeenCalled()
+    expect(card.queryByRole('menu')).toBeNull()
   })
 
   it('new output is a marker on the card: seen or not, a session stays in its column', () => {

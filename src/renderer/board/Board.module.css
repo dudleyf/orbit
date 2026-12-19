@@ -287,6 +287,14 @@
   opacity: 1;
 }
 
+.references {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--gap-xs);
+  white-space: nowrap;
+}
+
 /* A card's foot line: one run of text that wraps at spaces, inline parts (the git chip) flowing with its words. Its
    width is what the chip and the icons leave, never less than a few characters: a card too narrow for that wraps the
    foot (the icons drop below) instead of letting the words run under the icons. */
@@ -294,6 +302,12 @@
   display: block;
   flex: 1 1 0;
   min-width: 10ch;
+  overflow-wrap: anywhere;
+}
+
+/* Leave room for the branch and unbroken Git status before fitting the actions beside them. */
+.meta:has([data-git]) {
+  flex: 1 1 9rem;
 }
 
 .meta > svg {

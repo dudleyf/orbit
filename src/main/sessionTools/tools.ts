@@ -370,7 +370,7 @@ async function startSideSession(
             directed?.claim(run)
             scratch?.claim(deps.db, run)
             written()
-          }, signal, directed?.guard)
+          }, { workerSignal: signal, beforeFirstWrite: directed?.guard })
           started.then(() => written(), () => written())
         }))
         return started!
