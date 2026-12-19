@@ -273,7 +273,7 @@ function FixedLabel({
           <VisuallyHidden>{name}</VisuallyHidden>
         </>
       ) : emphasis ? (
-        <Text variant="body-emphasis-sm" tone="inherit" as="span">
+        <Text variant="body-emphasis-sm" tone="inherit" as="span" className={styles.title}>
           {name}
         </Text>
       ) : (
